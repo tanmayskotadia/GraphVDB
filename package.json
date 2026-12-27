@@ -1,0 +1,13 @@
+{
+  "name": "graphvdb",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node deploy/build.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sagemaker-runtime": "3.1197.0",
+    "@vercel/oidc-aws-credentials-provider": "4.0.8"
+  }
+}

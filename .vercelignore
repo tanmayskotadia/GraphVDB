@@ -1,0 +1,8 @@
+build/
+*.exe
+*.cpp
+*.h
+sagemaker/
+tests/
+INTERVIEW_GUIDE.md
+.github/

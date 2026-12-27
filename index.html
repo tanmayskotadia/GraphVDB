@@ -272,14 +272,15 @@ button {
     <!-- TAB: DOCUMENTS -->
     <div class="tab-content" id="tab-docs">
       <div>
-        <div class="sec">Ollama Status</div>
+        <div class="sec">Model status</div>
         <div class="ollama-status" id="ollamaStatus">Checking…</div>
       </div>
       <div>
         <div class="sec">Insert Document</div>
+        <div id="retention" style="font-size:11px;color:var(--text);line-height:1.6">Documents are held in memory until the server stops.</div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <input type="text" id="docTitle" placeholder="Document title / topic…" />
-          <textarea id="docText" placeholder="Paste your notes, textbook excerpt, lecture content…&#10;&#10;Long text is automatically split into overlapping chunks and each chunk gets its own real embedding via Ollama's nomic-embed-text model."></textarea>
+          <textarea id="docText" placeholder="Paste your notes, textbook excerpt, lecture content…&#10;&#10;Long text is automatically split into overlapping chunks and each chunk gets its own real embedding via nomic-embed-text."></textarea>
           <button class="btn-g" id="insertDocBtn" onclick="insertDocument()">⚡ EMBED &amp; INSERT</button>
           <div id="insertStatus" style="font-size:11px;color:var(--muted)"></div>
         </div>
@@ -306,7 +307,7 @@ button {
             </select>
             <button class="btn-g" id="askBtn" onclick="askAI()" style="flex:1">🤖 ASK AI</button>
           </div>
-          <div style="font-size:10px;color:var(--muted)">Uses your inserted documents as context. Answers come from the local LLM.</div>
+          <div style="font-size:10px;color:var(--muted)">Uses your documents as context. Built with Llama 3.2.</div>
         </div>
       </div>
       <div>
@@ -326,7 +327,26 @@ button {
 // ════════════════════════════════════════════════════════════
 //  CONSTANTS
 // ════════════════════════════════════════════════════════════
-const API  = 'http://localhost:8080';
+const API = '';
+const provider = API ? 'SageMaker' : 'Ollama';
+const badge = document.getElementById('ollamaBadge');
+badge.textContent = provider.toUpperCase() + '…';
+let session;
+if (API) {
+  session = sessionStorage.getItem('graphvdb') || crypto.randomUUID().replaceAll('-', '');
+  sessionStorage.setItem('graphvdb', session);
+  document.getElementById('retention').textContent =
+    'Cloud demo • Render and AWS process your text. Use non-sensitive notes. Data clears on restart or after 30 minutes of inactivity. Up to 4 chunks per insert.';
+}
+function apiFetch(url, options = {}) {
+  if (session) options.headers = {...options.headers, 'X-GraphVDB-Session':session};
+  return fetch(url, options);
+}
+function escapeHtml(value) {
+  const span = document.createElement('span');
+  span.textContent = value;
+  return span.innerHTML;
+}
 const DIMS = 16;
 const COL  = { cs:'#00d9ff', math:'#b388ff', food:'#ffb74d', sports:'#69f0ae', doc:'#a6e3a1', default:'#90a4ae' };
 const DIM_COL = ['#00d9ff','#00d9ff','#00d9ff','#00d9ff','#b388ff','#b388ff','#b388ff','#b388ff',
@@ -348,7 +368,7 @@ function switchTab(name) {
   });
   document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('on'));
   document.getElementById('tab-' + name).classList.add('on');
-  if (name === 'docs') loadDocList();
+  if (name === 'docs') { loadDocList(); checkModelStatus(); }
 }
 
 // ════════════════════════════════════════════════════════════
@@ -496,7 +516,7 @@ sc.addEventListener('mousemove', e => {
   if (hoverItem) {
     const col=COL[hoverItem.category]||COL.default;
     tip.style.display='block';tip.style.left=(e.clientX+14)+'px';tip.style.top=(e.clientY-8)+'px';
-    tip.innerHTML=`<span style="color:${col}">[${hoverItem.category}]</span><br>${hoverItem.metadata}`;
+    tip.innerHTML=`<span style="color:${col}">[${escapeHtml(hoverItem.category)}]</span><br>${escapeHtml(hoverItem.metadata)}`;
   } else tip.style.display='none';
 });
 sc.addEventListener('mouseleave',()=>{hoverItem=null;document.getElementById('tip').style.display='none';});
@@ -506,7 +526,7 @@ sc.addEventListener('mouseleave',()=>{hoverItem=null;document.getElementById('ti
 // ════════════════════════════════════════════════════════════
 async function loadItems() {
   try {
-    const r = await fetch(API+'/items');
+    const r = await apiFetch(API+'/items');
     allItems = await r.json();
     if (allItems.length >= 2) {
       const coords = pca2D(allItems.map(v=>v.embedding));
@@ -517,7 +537,9 @@ async function loadItems() {
       bounds={minX:x0-px,maxX:x1+px,minY:y0-py,maxY:y1+py};
     }
     document.getElementById('statsLabel').textContent=allItems.length+' vectors · '+DIMS+' dims';
-  } catch(_) {}
+  } catch(_) {
+    document.getElementById('statsLabel').textContent = 'Server unavailable';
+  }
 }
 
 // ════════════════════════════════════════════════════════════
@@ -534,7 +556,7 @@ async function runSearch() {
   const metric=document.getElementById('metric').value;
   const url=`${API}/search?v=${emb.join(',')}&k=${k}&metric=${metric}&algo=${selAlgo}`;
   try {
-    const r=await fetch(url), data=await r.json();
+    const r=await apiFetch(url), data=await r.json();
     searchResults=data.results||[]; hitIds=new Set(searchResults.map(r=>r.id));
     const us=data.latencyUs||0;
     document.getElementById('latBig').textContent=us<1000?us+' μs':(us/1000).toFixed(2)+' ms';
@@ -548,7 +570,7 @@ async function runSearch() {
       if(sw>0)queryPt={x:sx/sw+(Math.random()-.5)*.015,y:sy/sw+(Math.random()-.5)*.015};
     }
     renderResults(searchResults); drawVecChart(emb);
-  } catch(_){alert('Cannot reach server — is it running on :8080?');}
+  } catch(_){alert('Cannot reach the server. Please retry.');}
 }
 
 document.getElementById('qInput').addEventListener('keydown',e=>{if(e.key==='Enter')runSearch();});
@@ -559,9 +581,9 @@ function renderResults(results) {
     const col=COL[r.category]||COL.default;
     return `<div class="rcard" onmouseenter="hoverItem={id:${r.id}}" onmouseleave="hoverItem=null">
       <div class="rrank">#${i+1} NEAREST</div>
-      <div class="rmeta">${r.metadata}</div>
+      <div class="rmeta">${escapeHtml(r.metadata)}</div>
       <div class="rfoot">
-        <span class="rcat" style="background:${col}18;color:${col};border:1px solid ${col}44">${r.category.toUpperCase()}</span>
+        <span class="rcat" style="background:${col}18;color:${col};border:1px solid ${col}44">${escapeHtml(r.category.toUpperCase())}</span>
         <span class="rdist">dist: ${r.distance.toFixed(5)}</span>
         <button class="del" onclick="deleteItem(${r.id})">✕</button>
       </div>
@@ -589,7 +611,7 @@ async function runBenchmark() {
   const text=document.getElementById('qInput').value.trim()||'binary tree algorithm';
   const emb=textToEmbedding(text),metric=document.getElementById('metric').value;
   try {
-    const r=await fetch(`${API}/benchmark?v=${emb.join(',')}&k=5&metric=${metric}`);
+    const r=await apiFetch(`${API}/benchmark?v=${emb.join(',')}&k=5&metric=${metric}`);
     const d=await r.json();
     document.getElementById('benchSec').style.display='block';
     const mx=Math.max(d.bruteforceUs,d.kdtreeUs,d.hnswUs,1);
@@ -606,7 +628,7 @@ async function runBenchmark() {
 
 async function loadHNSW() {
   try {
-    const r=await fetch(API+'/hnsw-info'), d=await r.json();
+    const r=await apiFetch(API+'/hnsw-info'), d=await r.json();
     const maxN=d.nodesPerLayer[0]||1;
     document.getElementById('layers').innerHTML=d.nodesPerLayer.map((cnt,lyr)=>{
       const pct=Math.max((cnt/maxN)*100,2),edg=d.edgesPerLayer[lyr]||0;
@@ -620,7 +642,7 @@ async function addVector() {
   if(!meta)return;
   const emb=textToEmbedding(meta+' '+cat);
   try {
-    await fetch(API+'/insert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({metadata:meta,category:cat,embedding:emb})});
+    await apiFetch(API+'/insert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({metadata:meta,category:cat,embedding:emb})});
     document.getElementById('addMeta').value='';
     await loadItems();loadHNSW();
   } catch(_) {}
@@ -628,7 +650,7 @@ async function addVector() {
 
 async function deleteItem(id) {
   try {
-    await fetch(`${API}/delete/${id}`,{method:'DELETE'});
+    await apiFetch(`${API}/delete/${id}`,{method:'DELETE'});
     searchResults=searchResults.filter(r=>r.id!==id);hitIds.delete(id);
     renderResults(searchResults);await loadItems();loadHNSW();
   } catch(_) {}
@@ -637,13 +659,12 @@ async function deleteItem(id) {
 // ════════════════════════════════════════════════════════════
 //  DOCUMENT MANAGEMENT
 // ════════════════════════════════════════════════════════════
-async function checkOllamaStatus() {
+async function checkModelStatus() {
   try {
-    const r=await fetch(API+'/status'), d=await r.json();
-    const badge=document.getElementById('ollamaBadge');
+    const r=await apiFetch(API+'/status'), d=await r.json();
     const box=document.getElementById('ollamaStatus');
     if (d.ollamaAvailable) {
-      badge.className='badge ok'; badge.textContent='OLLAMA ✓';
+      badge.className='badge ok'; badge.textContent=provider.toUpperCase()+' ✓';
       box.className='ollama-status ok';
       box.innerHTML=`<span style="color:var(--green)">● Online</span><br>`+
         `Embed: <span style="color:var(--accent)">${d.embedModel}</span><br>`+
@@ -651,15 +672,20 @@ async function checkOllamaStatus() {
         `Dims: <span style="color:var(--muted)">${d.docDims||'(first insert sets this)'}</span><br>`+
         `Documents: <span style="color:var(--text)">${d.docCount}</span>`;
     } else {
-      badge.className='badge err'; badge.textContent='OLLAMA ✗';
+      badge.className='badge err'; badge.textContent=provider.toUpperCase()+' ✗';
       box.className='ollama-status err';
-      box.innerHTML=`<span style="color:var(--red)">● Offline</span><br><br>`+
+      box.innerHTML=API ? 'SageMaker connection unavailable. Try again shortly.' : `<span style="color:var(--red)">● Offline</span><br><br>`+
         `To enable RAG features:<br>`+
         `<span style="color:var(--muted)">1. Install from ollama.com<br>`+
         `2. ollama pull nomic-embed-text<br>`+
         `3. ollama pull llama3.2</span>`;
     }
-  } catch(_) {}
+  } catch(_) {
+    badge.className = 'badge err';
+    badge.textContent = 'RETRY CONNECTION';
+    badge.onclick = () => { checkModelStatus(); loadItems().then(loadHNSW); };
+    document.getElementById('ollamaStatus').textContent = 'Server unavailable. Click the header badge to retry.';
+  }
 }
 
 async function insertDocument() {
@@ -670,29 +696,31 @@ async function insertDocument() {
   if(!title||!text){status.textContent='⚠ Need both a title and text.';return;}
 
   btn.disabled=true; btn.textContent='Embedding…';
-  status.innerHTML='<span style="color:var(--muted)">Calling Ollama nomic-embed-text…</span>';
+  status.innerHTML='<span style="color:var(--muted)">Embedding with nomic-embed-text…</span>';
 
   try {
-    const r=await fetch(API+'/doc/insert',{
+    const r=await apiFetch(API+'/doc/insert',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({title,text})
     });
     const d=await r.json();
     if (d.error) {
-      status.innerHTML=`<span style="color:var(--red)">✗ ${d.error}</span>`;
+      status.innerHTML=`<span style="color:var(--red)">✗ ${escapeHtml(d.error)}</span>`;
     } else {
       status.innerHTML=`<span style="color:var(--green)">✓ Inserted ${d.chunks} chunk(s) · ${d.dims}D embeddings</span>`;
       document.getElementById('docTitle').value='';
       document.getElementById('docText').value='';
 
-          // Insert a 16D fake vector into the visualizer DB so it shows up on the map
+          // The visualizer uses a separate 16D projection of the document.
           const emb16 = textToEmbedding(title + ' ' + text);
-          fetch(API+'/insert', {
+          const marker = await apiFetch(API+'/insert', {
             method:'POST', headers:{'Content-Type':'application/json'},
             body:JSON.stringify({metadata: title, category: 'doc', embedding: emb16})
-          }).then(() => { loadItems().then(loadHNSW); });
+          }).then(r => r.json());
+          if (marker.id) sessionStorage.setItem('marker-' + marker.id, JSON.stringify(d.ids));
+          loadItems().then(loadHNSW);
 
-      loadDocList(); checkOllamaStatus();
+      loadDocList(); checkModelStatus();
     }
   } catch(_) {
     status.innerHTML='<span style="color:var(--red)">✗ Server error</span>';
@@ -702,7 +730,7 @@ async function insertDocument() {
 
 async function loadDocList() {
   try {
-    const r=await fetch(API+'/doc/list'), docs=await r.json();
+    const r=await apiFetch(API+'/doc/list'), docs=await r.json();
     document.getElementById('docCountLabel').textContent=docs.length;
     if (!docs.length) {
       document.getElementById('docList').innerHTML='<div style="color:var(--muted);font-size:11px">No documents yet.</div>';
@@ -710,8 +738,8 @@ async function loadDocList() {
     }
     document.getElementById('docList').innerHTML=docs.map(d=>`
       <div class="dcard">
-        <div class="dcard-title">${d.title}</div>
-        <div class="dcard-preview">${d.preview}</div>
+        <div class="dcard-title">${escapeHtml(d.title)}</div>
+        <div class="dcard-preview">${escapeHtml(d.preview)}</div>
         <div class="dcard-foot">
           <span class="dcard-words">${d.words} words</span>
           <button class="del" onclick="deleteDoc(${d.id})">✕</button>
@@ -722,8 +750,16 @@ async function loadDocList() {
 
 async function deleteDoc(id) {
   try {
-    await fetch(`${API}/doc/delete/${id}`,{method:'DELETE'});
-    loadDocList(); checkOllamaStatus();
+    await apiFetch(`${API}/doc/delete/${id}`,{method:'DELETE'});
+    for (const item of allItems.filter(i => i.category === 'doc')) {
+      const key = 'marker-' + item.id;
+      const ids = JSON.parse(sessionStorage.getItem(key) || '[]');
+      if (!ids.includes(id)) continue;
+      const remaining = ids.filter(n => n !== id);
+      if (remaining.length) sessionStorage.setItem(key, JSON.stringify(remaining));
+      else { sessionStorage.removeItem(key); await deleteItem(item.id); }
+    }
+    loadDocList(); checkModelStatus();
   } catch(_) {}
 }
 
@@ -755,13 +791,8 @@ async function askAI() {
   history.appendChild(thinkDiv);
   history.scrollTop=history.scrollHeight;
 
-  // Update the scatter plot visualizer in the background using the real 768D DB
-  fetch(API+'/doc/search', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({question, k})
-  })
-  .then(res=>res.json())
-  .then(data => {
+  // Reuse retrieval from the answer to avoid a second paid embedding.
+  function showMatches(data) {
     if (data.contexts && data.contexts.length > 0) {
       hitIds = new Set();
       let sx=0, sy=0, sw=0;
@@ -778,7 +809,7 @@ async function askAI() {
       hitIds = new Set();
       // Fallback: If no RAG docs match, visually move the star to the 16D semantic space anyway!
       const emb16 = textToEmbedding(question);
-      fetch(`${API}/search?v=${emb16.join(',')}&k=3&metric=cosine&algo=hnsw`)
+      apiFetch(`${API}/search?v=${emb16.join(',')}&k=3&metric=cosine&algo=hnsw`)
         .then(res2=>res2.json())
         .then(data2 => {
           if (data2.results && data2.results.length>0) {
@@ -791,10 +822,10 @@ async function askAI() {
           }
         }).catch(()=>{});
     }
-  }).catch(()=>{});
+  }
 
   try {
-    const r=await fetch(API+'/doc/ask',{
+    const r=await apiFetch(API+'/doc/ask',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({question,k})
     });
@@ -804,15 +835,16 @@ async function askAI() {
     const aDiv=document.createElement('div'); aDiv.className='chat-a';
 
     if (d.error) {
-      aDiv.innerHTML=`<div class="chat-a-label">ERROR</div><div class="chat-a-text" style="color:var(--red)">${d.error}</div>`;
+      aDiv.innerHTML=`<div class="chat-a-label">ERROR</div><div class="chat-a-text" style="color:var(--red)">${escapeHtml(d.error)}</div>`;
     } else {
+      showMatches(d);
       // Build answer block with typewriter
       aDiv.innerHTML=`<div class="chat-a-label">🤖 ${d.model||'llm'}</div>`+
         `<div class="chat-a-text" id="typeTarget"></div>`+
         `<div class="chat-ctx">`+
           `<div class="chat-ctx-label">RETRIEVED CONTEXT (${d.contexts.length} chunks)</div>`+
-          d.contexts.map((c,i)=>`<span class="ctx-chip" onclick="toggleCtx(${i})">#${i+1} ${c.title} · ${c.distance.toFixed(3)}</span>`+
-            `<div class="ctx-expand" id="ctx-${i}">${c.text}</div>`).join('')+
+          d.contexts.map((c,i)=>`<span class="ctx-chip" onclick="toggleCtx(${i})">#${i+1} ${escapeHtml(c.title)} · ${c.distance.toFixed(3)}</span>`+
+            `<div class="ctx-expand" id="ctx-${i}">${escapeHtml(c.text)}</div>`).join('')+
         `</div>`;
       history.appendChild(aDiv);
 
@@ -833,7 +865,7 @@ async function askAI() {
   } catch(e) {
     thinkDiv.remove();
     const err=document.createElement('div');err.className='chat-a';
-    err.innerHTML='<div class="chat-a-label">ERROR</div><div class="chat-a-text" style="color:var(--red)">Server error — is the backend running?</div>';
+    err.innerHTML='<div class="chat-a-label">ERROR</div><div class="chat-a-text" style="color:var(--red)">The server could not respond. Please retry.</div>';
     history.appendChild(err);
   }
 
@@ -852,7 +884,7 @@ function toggleCtx(i) {
 // ════════════════════════════════════════════════════════════
 resize(); drawFrame();
 loadItems().then(loadHNSW);
-checkOllamaStatus();
+checkModelStatus();
 </script>
 </body>
 </html>

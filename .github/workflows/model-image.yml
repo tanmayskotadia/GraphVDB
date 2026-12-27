@@ -14,7 +14,7 @@ jobs:
           persist-credentials: false
       - name: Build CPU image and verify both models before publishing
         run: |
-          docker build -t graphvdb-models sagemaker
+          docker build --platform linux/amd64 --provenance=false --sbom=false -t graphvdb-models sagemaker
           docker run -d --name models -p 127.0.0.1:18080:8080 --memory=6g --cpus=3 graphvdb-models serve
           trap 'docker logs models' EXIT
           curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:18080/ping
@@ -31,4 +31,4 @@ jobs:
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           image="$registry/graphvdb-models:$GITHUB_SHA"
           docker tag graphvdb-models "$image"
-          docker push "$image"
+          docker push --platform linux/amd64 "$image"

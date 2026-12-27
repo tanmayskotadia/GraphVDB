@@ -15,6 +15,18 @@
 #include <functional>
 #include <fstream>
 #include <climits>
+#include <cstdlib>
+#include <memory>
+#include <regex>
+
+static std::string env(const char* name, const std::string& fallback = "") {
+    const char* value = std::getenv(name);
+    return value && *value ? value : fallback;
+}
+
+static const std::string modelOrigin = env("MODEL_ORIGIN");
+static const bool hosted = !modelOrigin.empty();
+static const std::string appOrigin = env("APP_ORIGIN", "http://localhost:8080");
 
 static const int DIMS = 16;   // demo vectors
 // Doc embeddings dimension is determined at runtime from Ollama's model output
@@ -289,11 +301,14 @@ public:
         for (auto& [nid, nd] : G)
             for (auto& layer : nd.nbrs)
                 layer.erase(std::remove(layer.begin(), layer.end(), id), layer.end());
-        if (entryPt == id) {
-            entryPt = -1;
-            for (auto& [nid, nd] : G) if (nid != id) { entryPt = nid; break; }
-        }
         G.erase(id);
+        if (entryPt == id) {
+            entryPt = topLayer = -1;
+            for (auto& [nid, nd] : G) if (nd.maxLyr > topLayer) {
+                entryPt = nid;
+                topLayer = nd.maxLyr;
+            }
+        }
     }
 
     struct GraphInfo {
@@ -518,10 +533,15 @@ bool parseBody(const std::string& b, std::string& meta,
     return !meta.empty() && !emb.empty();
 }
 
+bool finiteVector(const std::vector<float>& v) {
+    return std::all_of(v.begin(), v.end(), [](float n){ return std::isfinite(n) && std::abs(n) <= 1e10f; });
+}
+
 void cors(httplib::Response& res) {
-    res.set_header("Access-Control-Allow-Origin",  "*");
+    res.set_header("Access-Control-Allow-Origin", appOrigin);
     res.set_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-    res.set_header("Access-Control-Allow-Headers", "Content-Type");
+    res.set_header("Access-Control-Allow-Headers", "Content-Type, X-GraphVDB-Session");
+    res.set_header("Cache-Control", "no-store");
 }
 
 // =====================================================================
@@ -558,9 +578,21 @@ std::vector<std::string> chunkText(const std::string& text,
 //            ollama pull llama3.2
 // =====================================================================
 
-class OllamaClient {
-    std::string host;
-    int         port;
+class ModelClient {
+    const std::string origin = hosted ? modelOrigin : "http://127.0.0.1:11434";
+    const std::string key = env("INFERENCE_KEY");
+
+    void configure(httplib::Client& cli) const {
+        cli.set_connection_timeout(hosted ? 10 : 3, 0);
+        cli.set_read_timeout(160, 0);
+        if (hosted) {
+            cli.set_default_headers({{"Authorization", "Bearer " + key}});
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+            cli.set_ca_cert_path("/etc/ssl/certs/ca-certificates.crt");
+            cli.enable_server_certificate_verification(true);
+#endif
+        }
+    }
 
     // Escape a string for embedding inside a JSON string literal
     std::string esc(const std::string& s) {
@@ -601,38 +633,36 @@ public:
     std::string embedModel = "nomic-embed-text";
     std::string genModel   = "llama3.2";
 
-    OllamaClient(const std::string& h = "127.0.0.1", int p = 11434)
-        : host(h), port(p) {}
-
     bool isAvailable() {
-        httplib::Client cli(host, port);
-        cli.set_connection_timeout(2, 0);
-        auto res = cli.Get("/api/tags");
+        httplib::Client cli(origin);
+        configure(cli);
+        cli.set_read_timeout(10, 0);
+        auto res = cli.Get(hosted ? "/api/inference" : "/api/tags");
         return res && res->status == 200;
     }
 
     // Returns empty vector if Ollama is not running or model not found
     std::vector<float> embed(const std::string& text) {
-        httplib::Client cli(host, port);
-        cli.set_connection_timeout(3, 0);
-        cli.set_read_timeout(30, 0);
+        httplib::Client cli(origin);
+        configure(cli);
         std::string body = "{\"model\":\"" + embedModel + "\",\"prompt\":\"" + esc(text) + "\"}";
-        auto res = cli.Post("/api/embeddings", body, "application/json");
+        auto res = cli.Post(hosted ? "/api/inference" : "/api/embeddings", body, "application/json");
         if (!res || res->status != 200) return {};
-        return parseEmbedding(res->body);
+        auto vector = parseEmbedding(res->body);
+        if (vector.size() != 768) return {};
+        return vector;
     }
 
     // Returns error string if Ollama is unavailable
     std::string generate(const std::string& prompt) {
-        httplib::Client cli(host, port);
-        cli.set_connection_timeout(3, 0);
-        cli.set_read_timeout(180, 0);   // LLMs can be slow
+        httplib::Client cli(origin);
+        configure(cli);
+        cli.set_read_timeout(180, 0);
         std::string body = "{\"model\":\"" + genModel + "\","
                            "\"prompt\":\"" + esc(prompt) + "\","
                            "\"stream\":false}";
-        auto res = cli.Post("/api/generate", body, "application/json");
-        if (!res || res->status != 200)
-            return "ERROR: Ollama unavailable. Run: ollama serve";
+        auto res = cli.Post(hosted ? "/api/inference" : "/api/generate", body, "application/json");
+        if (!res || res->status != 200) return {};
         return parseResponse(res->body);
     }
 };
@@ -707,7 +737,7 @@ public:
         return store.size();
     }
 
-    int getDims() { return dims; }
+    int getDims() { std::lock_guard<std::mutex> lk(mu); return dims; }
 };
 
 // =====================================================================
@@ -763,23 +793,97 @@ void loadDemo(VectorDB& db) {
 //  HTTP SERVER
 // =====================================================================
 
-int main() {
-    VectorDB   db(DIMS);
+struct Workspace {
+    VectorDB db{DIMS};
     DocumentDB docDB;
-    OllamaClient ollama;
+    std::chrono::steady_clock::time_point used;
+    int requests = 0;
+    Workspace() { loadDemo(db); }
+};
 
-    loadDemo(db);
+// A tab's randomly generated key never goes into a URL or browser history.
+// The local app retains its original single workspace.
+class Workspaces {
+    using Clock = std::chrono::steady_clock;
+    std::mutex mutex;
+    std::unordered_map<std::string, std::shared_ptr<Workspace>> sessions;
+    Clock::time_point hour = Clock::now();
+    int requests = 0;
+public:
+    std::shared_ptr<Workspace> acquire(const httplib::Request& req, httplib::Response& res) {
+        std::string id = hosted ? req.get_header_value("X-GraphVDB-Session") : "";
+        if (hosted) {
+            static const std::regex key("[a-f0-9]{32}");
+            bool publicRead = req.method == "GET" && req.path.rfind("/doc/", 0) != 0;
+            if (!(id.empty() && publicRead) && !std::regex_match(id, key)) {
+                res.status = 400;
+                res.set_content(R"({"error":"Missing session key"})", "application/json");
+                return {};
+            }
+        }
+        std::lock_guard<std::mutex> guard(mutex);
+        auto now = Clock::now();
+        if (hosted) {
+            for (auto it = sessions.begin(); it != sessions.end();) {
+                if (now - it->second->used > std::chrono::minutes(30) && it->second.use_count() == 1)
+                    it = sessions.erase(it);
+                else ++it;
+            }
+            if (sessions.size() >= 128 && !sessions.count(id)) {
+                res.status = 429;
+                res.set_content(R"({"error":"Demo is busy. Try again later."})", "application/json");
+                return {};
+            }
+        }
+        auto& space = sessions[id];
+        if (!space) space = std::make_shared<Workspace>();
+        space->used = now;
+        if (hosted && req.method == "POST" && req.path.rfind("/doc/", 0) == 0) {
+            if (now - hour >= std::chrono::hours(1)) {
+                hour = now;
+                requests = 0;
+                for (auto& entry : sessions) entry.second->requests = 0;
+            }
+            if (requests >= 120 || space->requests >= 30) {
+                res.status = 429;
+                res.set_content(R"({"error":"Hourly AI demo limit reached. Try again later."})", "application/json");
+                return {};
+            }
+            ++requests;
+            ++space->requests;
+        }
+        return space;
+    }
+};
 
-    // Check Ollama at startup (non-fatal)
-    bool ollamaUp = ollama.isAvailable();
-    std::cout << "=== VectorDB Engine ===" << std::endl;
-    std::cout << "http://localhost:8080" << std::endl;
-    std::cout << db.size() << " demo vectors | " << DIMS << " dims | HNSW+KD-Tree+BruteForce" << std::endl;
-    std::cout << "Ollama: " << (ollamaUp ? "ONLINE" : "OFFLINE (install from ollama.com)") << std::endl;
-    if (ollamaUp) std::cout << "  embed model: " << ollama.embedModel
-                            << "  gen model: "   << ollama.genModel << std::endl;
+int main() {
+    Workspaces workspaces;
+    ModelClient models;
+    int port = std::stoi(env("PORT", "8080"));
+    if (hosted && (env("INFERENCE_KEY").size() < 32 || modelOrigin.rfind("https://",0) != 0 ||
+                   appOrigin.rfind("https://",0) != 0)) {
+        std::cerr << "Missing HTTPS deployment configuration" << std::endl;
+        return 1;
+    }
+    std::cout << "GraphVDB on port " << port << " using "
+              << (hosted ? "SageMaker" : "local Ollama") << std::endl;
 
     httplib::Server svr;
+    if (hosted) {
+        svr.set_payload_max_length(32768);
+        svr.new_task_queue = [] { return new httplib::ThreadPool(8, 8, 32); };
+    }
+    svr.Get("/healthz", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"ok":true})", "application/json");
+    });
+
+    auto scoped = [&](auto handler) {
+        return [&, handler](const httplib::Request& req, httplib::Response& res) {
+            cors(res);
+            auto space = workspaces.acquire(req, res);
+            if (space) handler(req, res, space->db, space->docDB);
+        };
+    };
 
     // CORS preflight
     svr.Options(".*", [](const httplib::Request&, httplib::Response& res) {
@@ -788,15 +892,16 @@ int main() {
 
     // ── DEMO VECTOR ENDPOINTS ─────────────────────────────────────────
 
-    svr.Get("/search", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Get("/search", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB& db, DocumentDB&) {
         auto q = parseVec(req.get_param_value("v"));
-        if ((int)q.size() != DIMS) {
+        if ((int)q.size() != DIMS || !finiteVector(q)) {
             res.set_content("{\"error\":\"need " + std::to_string(DIMS) + "D vector\"}",
                             "application/json"); return;
         }
         int k = 5;
         try { k = std::stoi(req.get_param_value("k")); } catch (...) {}
+        k = std::clamp(k, 1, 100);
         auto metric = req.get_param_value("metric"); if (metric.empty()) metric = "cosine";
         auto algo   = req.get_param_value("algo");   if (algo.empty())   algo   = "hnsw";
 
@@ -816,28 +921,31 @@ int main() {
            << ",\"algo\":"       << jS(out.algo)
            << ",\"metric\":"     << jS(out.metric) << '}';
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
-    svr.Post("/insert", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Post("/insert", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB& db, DocumentDB&) {
         std::string meta, cat; std::vector<float> emb;
-        if (!parseBody(req.body, meta, cat, emb) || (int)emb.size() != DIMS) {
+        if (!parseBody(req.body, meta, cat, emb) || (int)emb.size() != DIMS || !finiteVector(emb)) {
             res.set_content("{\"error\":\"invalid body\"}", "application/json"); return;
+        }
+        if (hosted && (db.size() >= 100 || meta.size() > 500 || cat.size() > 32)) {
+            res.set_content(R"({"error":"Demo vector limit reached"})", "application/json"); return;
         }
         int id = db.insert(meta, cat, emb, getDistFn("cosine"));
         res.set_content("{\"id\":" + std::to_string(id) + "}", "application/json");
-    });
+    }));
 
-    svr.Delete(R"(/delete/(\d+))", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Delete(R"(/delete/(\d+))", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB& db, DocumentDB&) {
         int id  = std::stoi(req.matches[1]);
         bool ok = db.remove(id);
         res.set_content("{\"ok\":" + std::string(ok ? "true" : "false") + "}",
                         "application/json");
-    });
+    }));
 
-    svr.Get("/items", [&](const httplib::Request&, httplib::Response& res) {
-        cors(res);
+    svr.Get("/items", scoped([&](const httplib::Request&, httplib::Response& res,
+            VectorDB& db, DocumentDB&) {
         auto items = db.all();
         std::ostringstream ss; ss << '[';
         for (size_t i = 0; i < items.size(); i++) {
@@ -850,26 +958,27 @@ int main() {
         }
         ss << ']';
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
-    svr.Get("/benchmark", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Get("/benchmark", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB& db, DocumentDB&) {
         auto q = parseVec(req.get_param_value("v"));
-        if ((int)q.size() != DIMS) {
+        if ((int)q.size() != DIMS || !finiteVector(q)) {
             res.set_content("{\"error\":\"need " + std::to_string(DIMS) + "D vector\"}",
                             "application/json"); return;
         }
         int k = 5; try { k = std::stoi(req.get_param_value("k")); } catch (...) {}
+        k = std::clamp(k, 1, 100);
         auto metric = req.get_param_value("metric"); if (metric.empty()) metric = "cosine";
         auto b = db.benchmark(q, k, metric);
         std::ostringstream ss;
         ss << "{\"bruteforceUs\":" << b.bfUs << ",\"kdtreeUs\":" << b.kdUs
            << ",\"hnswUs\":"       << b.hnswUs << ",\"itemCount\":" << b.n << '}';
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
-    svr.Get("/hnsw-info", [&](const httplib::Request&, httplib::Response& res) {
-        cors(res);
+    svr.Get("/hnsw-info", scoped([&](const httplib::Request&, httplib::Response& res,
+            VectorDB& db, DocumentDB&) {
         auto gi = db.hnswInfo();
         std::ostringstream ss;
         ss << "{\"topLayer\":" << gi.topLayer << ",\"nodeCount\":" << gi.nodeCount
@@ -896,14 +1005,14 @@ int main() {
         }
         ss << "]}";
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
     // ── DOCUMENT + RAG ENDPOINTS ──────────────────────────────────────
 
     // POST /doc/insert  {"title":"...","text":"..."}
     // Chunks the text, embeds each chunk via Ollama, stores in DocumentDB
-    svr.Post("/doc/insert", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Post("/doc/insert", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& docDB) {
         auto title = extractStr(req.body, "title");
         auto text  = extractStr(req.body, "text");
         if (title.empty() || text.empty()) {
@@ -911,16 +1020,16 @@ int main() {
         }
 
         auto chunks = chunkText(text, 250, 30);
+        if (hosted && (chunks.size() > 4 || docDB.size() + chunks.size() > 24 || title.size() > 300 || text.size() > 16000)) {
+            res.set_content(R"({"error":"Use a shorter title or document. Limit 4 chunks per insert and 24 per session."})", "application/json"); return;
+        }
         std::vector<int> ids;
 
         for (int i = 0; i < (int)chunks.size(); i++) {
-            auto emb = ollama.embed(chunks[i]);
+            auto emb = models.embed(chunks[i]);
             if (emb.empty()) {
-                res.set_content(
-                    "{\"error\":\"Ollama unavailable. "
-                    "Install from https://ollama.com then run: "
-                    "ollama pull nomic-embed-text && ollama pull llama3.2\"}",
-                    "application/json");
+                for (int id : ids) docDB.remove(id);
+                res.set_content(R"({"error":"Embedding unavailable. Please retry in a moment."})", "application/json");
                 return;
             }
             std::string chunkTitle = (chunks.size() > 1)
@@ -935,20 +1044,20 @@ int main() {
         ss << "],\"chunks\":" << chunks.size()
            << ",\"dims\":"    << docDB.getDims() << '}';
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
     // DELETE /doc/delete/123
-    svr.Delete(R"(/doc/delete/(\d+))", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Delete(R"(/doc/delete/(\d+))", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& docDB) {
         int id  = std::stoi(req.matches[1]);
         bool ok = docDB.remove(id);
         res.set_content("{\"ok\":" + std::string(ok ? "true" : "false") + "}",
                         "application/json");
-    });
+    }));
 
     // GET /doc/list
-    svr.Get("/doc/list", [&](const httplib::Request&, httplib::Response& res) {
-        cors(res);
+    svr.Get("/doc/list", scoped([&](const httplib::Request&, httplib::Response& res,
+            VectorDB&, DocumentDB& docDB) {
         auto docs = docDB.all();
         std::ostringstream ss; ss << '[';
         for (size_t i = 0; i < docs.size(); i++) {
@@ -964,21 +1073,21 @@ int main() {
         }
         ss << ']';
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
     // POST /doc/search {"question":"...","k":3}
     // Fast retrieval for the UI visualizer
-    svr.Post("/doc/search", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Post("/doc/search", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& docDB) {
         auto question = extractStr(req.body, "question");
-        int  k        = extractInt(req.body, "k", 3);
-        if (question.empty()) {
+        int  k        = std::clamp(extractInt(req.body, "k", 3), 1, 5);
+        if (question.empty() || question.size() > 2000) {
             res.set_content("{\"error\":\"need question\"}", "application/json"); return;
         }
 
-        auto qEmb = ollama.embed(question);
+        auto qEmb = models.embed(question);
         if (qEmb.empty()) {
-            res.set_content("{\"error\":\"Ollama unavailable\"}", "application/json"); return;
+            res.set_content("{\"error\":\"Embedding unavailable. Please retry.\"}", "application/json"); return;
         }
 
         auto hits = docDB.search(qEmb, k);
@@ -993,22 +1102,22 @@ int main() {
         }
         ss << "]}";
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
     // POST /doc/ask  {"question":"...","k":3}
     // Full RAG pipeline: embed → retrieve → generate
-    svr.Post("/doc/ask", [&](const httplib::Request& req, httplib::Response& res) {
-        cors(res);
+    svr.Post("/doc/ask", scoped([&](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& docDB) {
         auto question = extractStr(req.body, "question");
-        int  k        = extractInt(req.body, "k", 3);
-        if (question.empty()) {
+        int  k        = std::clamp(extractInt(req.body, "k", 3), 1, 5);
+        if (question.empty() || question.size() > 2000) {
             res.set_content("{\"error\":\"need question\"}", "application/json"); return;
         }
 
         // Step 1: embed the question
-        auto qEmb = ollama.embed(question);
+        auto qEmb = models.embed(question);
         if (qEmb.empty()) {
-            res.set_content("{\"error\":\"Ollama unavailable\"}", "application/json"); return;
+            res.set_content("{\"error\":\"Embedding unavailable. Please retry.\"}", "application/json"); return;
         }
 
         // Step 2: retrieve top-k relevant chunks
@@ -1031,12 +1140,15 @@ int main() {
             "Answer:";
 
         // Step 4: generate answer
-        auto answer = ollama.generate(prompt);
+        auto answer = models.generate(prompt);
+        if (answer.empty()) {
+            res.set_content(R"({"error":"Generation unavailable. Please retry in a moment."})", "application/json"); return;
+        }
 
         // Step 5: return everything
         std::ostringstream ss;
         ss << "{\"answer\":" << jS(answer)
-           << ",\"model\":"  << jS(ollama.genModel)
+           << ",\"model\":"  << jS(models.genModel)
            << ",\"contexts\":[";
         for (size_t i = 0; i < hits.size(); i++) {
             if (i) ss << ',';
@@ -1047,35 +1159,37 @@ int main() {
         }
         ss << "],\"docCount\":" << docDB.size() << '}';
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
     // GET /status
-    svr.Get("/status", [&](const httplib::Request&, httplib::Response& res) {
-        cors(res);
-        bool up = ollama.isAvailable();
+    svr.Get("/status", scoped([&](const httplib::Request&, httplib::Response& res,
+            VectorDB& db, DocumentDB& docDB) {
+        bool up = models.isAvailable();
         std::ostringstream ss;
         ss << "{\"ollamaAvailable\":"  << (up ? "true" : "false")
-           << ",\"embedModel\":"       << jS(ollama.embedModel)
-           << ",\"genModel\":"         << jS(ollama.genModel)
+           << R"(,"provider":)" << jS(hosted ? "SageMaker" : "Ollama")
+           << ",\"embedModel\":"       << jS(models.embedModel)
+           << ",\"genModel\":"         << jS(models.genModel)
            << ",\"docCount\":"         << docDB.size()
            << ",\"docDims\":"          << docDB.getDims()
            << ",\"demoDims\":"         << DIMS
            << ",\"demoCount\":"        << db.size() << '}';
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
-    svr.Get("/stats", [&](const httplib::Request&, httplib::Response& res) {
-        cors(res);
+    svr.Get("/stats", scoped([&](const httplib::Request&, httplib::Response& res,
+            VectorDB& db, DocumentDB&) {
         std::ostringstream ss;
         ss << "{\"count\":"      << db.size()
            << ",\"dims\":"       << DIMS
            << ",\"algorithms\":[\"bruteforce\",\"kdtree\",\"hnsw\"]"
            << ",\"metrics\":[\"euclidean\",\"cosine\",\"manhattan\"]}";
         res.set_content(ss.str(), "application/json");
-    });
+    }));
 
     // Serve index.html
     svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
+        if (hosted) { res.set_content(R"({"service":"GraphVDB"})", "application/json"); return; }
         std::ifstream f("index.html");
         if (!f.is_open()) { res.status = 404; return; }
         res.set_content(
@@ -1084,6 +1198,5 @@ int main() {
             "text/html");
     });
 
-    svr.listen("0.0.0.0", 8080);
-    return 0;
+    return svr.listen(hosted ? "0.0.0.0" : "127.0.0.1", port) ? 0 : 1;
 }
