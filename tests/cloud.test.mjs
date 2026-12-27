@@ -7,11 +7,12 @@ import gateway from '../api/inference.js';
 
 test('do not accept anonymous model requests or arbitrary model names', async () => {
   process.env.INFERENCE_KEY = randomBytes(32).toString('hex');
-  process.env.AWS_ROLE_ARN = 'test-role';
+  delete process.env.AWS_ROLE_ARN;
   const url = 'https://example.invalid/api/inference';
   const headers = {authorization: 'Bearer ' + process.env.INFERENCE_KEY};
   assert.equal((await gateway.fetch(new Request(url))).status, 401);
-  assert.equal((await gateway.fetch(new Request(url, {headers}))).status, 200);
+  assert.equal((await gateway.fetch(new Request(url, {headers}))).status, 503);
+  process.env.AWS_ROLE_ARN = 'test-role';
   for (const input of [{model:'unapproved',prompt:'hi'}, {model:'llama3.2',prompt:''}, null]) {
     const req = new Request(url, {method:'POST', headers, body:JSON.stringify(input)});
     assert.equal((await gateway.fetch(req)).status, 400);

@@ -1,5 +1,39 @@
 # VectorDB — Build a Vector Database from Scratch in C++
 
+**[Open GraphVDB](https://graphvdb.vercel.app)** · [Backend health](https://graphvdb-api.onrender.com/healthz)
+
+A demo search works as soon as Render is awake. To try document Q&A, add a title and some text under **Documents**, click **Embed & Insert**, then switch to **Ask AI**. The first request after an idle period can take longer while the services start.
+
+Use non-sensitive sample text in the hosted demo. The browser sends your text to Render, which calls a server-side Vercel function to reach AWS SageMaker. Each browser tab uses a random session key. Documents and custom vectors are held in memory and can disappear when Render sleeps, restarts, or deploys. The server expires inactive sessions after 30 minutes. Keep a separate copy of your documents.
+
+## Hosted deployment
+
+| Component | Where it runs | Configuration |
+|---|---|---|
+| Web UI | Vercel | `npm run build` inserts the public `BACKEND_URL` into `dist/index.html` |
+| Vector search and RAG | Render Docker web service | The root Dockerfile builds the C++17 server with OpenSSL. Set `APP_ORIGIN` and `MODEL_ORIGIN` to the HTTPS Vercel origin. Use `/healthz` for readiness. |
+| Model access | Vercel function | `api/inference.js` authenticates Render and uses Vercel OIDC with `AWS_ROLE_ARN`. The role can describe and invoke only `graphvdb-inference`. |
+| Models | SageMaker Serverless, US East (N. Virginia) | A private CPU container serves `nomic-embed-text` and `llama3.2` through the SageMaker invocation API. |
+
+Set the same randomly generated `INFERENCE_KEY` of at least 32 characters in the Render service and Vercel production environment. Use the providers' secret settings. Never include it in frontend code or Git. In the cloud, the C++ API expects a random 32-character lowercase hexadecimal `X-GraphVDB-Session` header for writes and document requests. The web UI generates it automatically. The local application uses Ollama directly and needs no cloud settings.
+
+The hosted demo accepts up to four chunks per insert and 24 chunks per session. Each process allows up to 30 document POST requests per session and 120 in total per hourly window. These limits reset when the process restarts. AWS charges can still accrue for inference, storage and related services.
+
+### Deployment checks
+
+```sh
+npm ci
+npm test
+python tests/smoke.py https://graphvdb-api.onrender.com
+# Add --ai to test paid inference with a temporary sample.
+```
+
+The manual **Build SageMaker image** GitHub Actions workflow uses the `GRAPHVDB_BUILD_ROLE` repository variable and GitHub OIDC to publish a tested Linux image to private ECR. It leaves the running endpoint unchanged. To release a new model image, create a SageMaker model from its single-platform image tag, create a new serverless endpoint configuration, and update the endpoint. Keep the previous configuration until the live AI test passes.
+
+Built with [Llama 3.2](https://www.llama.com/llama3_2/license/) and [Nomic Embed Text](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5). Model licenses are separate from this repository's MIT license.
+
+## Local version
+
 A fully working **Vector Database** built from scratch in C++ with a web UI.  
 Implements **HNSW**, **KD-Tree**, and **Brute Force** search algorithms side-by-side, plus a **RAG pipeline** powered by a local LLM via Ollama.
 

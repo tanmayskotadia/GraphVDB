@@ -1,9 +1,28 @@
 import { timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SageMakerRuntimeClient, InvokeEndpointCommand } from '@aws-sdk/client-sagemaker-runtime';
+import { SageMakerClient, DescribeEndpointCommand } from '@aws-sdk/client-sagemaker';
 import { awsCredentialsProvider } from '@vercel/oidc-aws-credentials-provider';
 
-let client;
+const EndpointName = 'graphvdb-inference';
+let client, control, readyUntil = 0;
+function options() {
+  return {
+    region: 'us-east-1',
+    credentials: awsCredentialsProvider({ roleArn: process.env.AWS_ROLE_ARN }),
+    maxAttempts: 1
+  };
+}
+
+async function checkEndpoint() {
+  if (Date.now() < readyUntil) return true;
+  control ??= new SageMakerClient(options());
+  const {EndpointStatus} = await control.send(new DescribeEndpointCommand({EndpointName}));
+  if (EndpointStatus !== 'InService') return false;
+  readyUntil = Date.now() + 30000;
+  return true;
+}
+
 function authorized(request) {
   const key = process.env.INFERENCE_KEY;
   if (!key || key.length < 32) return false;
@@ -13,16 +32,12 @@ function authorized(request) {
 }
 
 async function invoke(input) {
-  client ??= new SageMakerRuntimeClient({
-    region: 'us-east-1',
-    credentials: awsCredentialsProvider({roleArn: process.env.AWS_ROLE_ARN}),
-    maxAttempts: 1
-  });
+  client ??= new SageMakerRuntimeClient(options());
   // On-demand endpoints can return ModelNotReady during a cold start.
   for (let attempt = 0; ; ++attempt) {
     try {
       const result = await client.send(new InvokeEndpointCommand({
-        EndpointName: 'graphvdb-inference', ContentType: 'application/json',
+        EndpointName, ContentType: 'application/json',
         Accept: 'application/json', Body: Buffer.from(JSON.stringify(input))
       }));
       return JSON.parse(new TextDecoder().decode(result.Body));
@@ -38,7 +53,12 @@ export default {
     if (!authorized(request)) return new Response(null, {status: 401});
     if (!process.env.AWS_ROLE_ARN) return new Response(null, {status: 503});
     if (request.method === 'GET') {
-      return Response.json({provider:'SageMaker'}, {headers:{'Cache-Control':'no-store'}});
+      const ready = await checkEndpoint().catch(e => {
+        console.error('SageMaker readiness failed', e.name, e.$metadata?.httpStatusCode);
+        return false;
+      });
+      return Response.json({provider:'SageMaker', ready},
+        {status: ready ? 200 : 503, headers:{'Cache-Control':'no-store'}});
     }
     if (request.method !== 'POST') return new Response(null, {status: 405});
     const input = await request.json().catch(() => null);
