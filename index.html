@@ -43,6 +43,17 @@ header h1 {
 .badge.ok { border-color: var(--green); color: var(--green); background: rgba(166,227,161,.1); }
 .badge.err { border-color: var(--red); color: var(--red); background: rgba(243,139,168,.1); }
 #statsLabel { margin-left: auto; font-size: 11px; color: var(--muted); }
+.repo-link {
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  color: var(--text); font-size: 12px; text-decoration: none;
+  padding: 3px 0 3px 12px; border-left: 1px solid var(--border);
+}
+.repo-link:hover, .repo-link:focus-visible { color: var(--cs); text-decoration: underline; }
+@media (max-width: 800px) {
+  header { flex-wrap: wrap; row-gap: 6px; }
+  .repo-link { order: -1; margin-left: auto; }
+  header h1 { order: -2; }
+}
 
 /* ── LAYOUT ── */
 .layout { display: flex; flex: 1; overflow: hidden; }
@@ -166,6 +177,12 @@ button {
   <span class="badge">BRUTE FORCE</span>
   <span class="badge" id="ollamaBadge">OLLAMA…</span>
   <span id="statsLabel">loading…</span>
+  <a class="repo-link" href="https://github.com/tanmayskotadia/GraphVDB" target="_blank" rel="noopener noreferrer" aria-label="GraphVDB on GitHub (opens in a new tab)">
+    GitHub
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 12 12 4M5 4h7v7"/>
+    </svg>
+  </a>
 </header>
 
 <div class="layout">
