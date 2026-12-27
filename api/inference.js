@@ -42,7 +42,7 @@ async function invoke(input) {
       }));
       return JSON.parse(new TextDecoder().decode(result.Body));
     } catch (e) {
-      if (attempt >= 6 || !['ModelNotReadyException', 'ServiceUnavailable', 'ThrottlingException'].includes(e.name)) throw e;
+      if (attempt >= 12 || !['ModelNotReadyException', 'ModelNotReady', 'ServiceUnavailable', 'ThrottlingException'].includes(e.name)) throw e;
       await delay(Math.min(8000, 1000 * 2 ** attempt));
     }
   }
@@ -62,7 +62,7 @@ export default {
     }
     if (request.method !== 'POST') return new Response(null, {status: 405});
     const input = await request.json().catch(() => null);
-    if (!['nomic-embed-text','llama3.2'].includes(input?.model) ||
+    if (!['nomic-embed-text','llama3.2:1b','llama3.2'].includes(input?.model) ||
         typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 32000) {
       return new Response(null, {status: 400});
     }

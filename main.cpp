@@ -631,7 +631,7 @@ class ModelClient {
 
 public:
     std::string embedModel = "nomic-embed-text";
-    std::string genModel   = "llama3.2";
+    std::string genModel   = hosted ? "llama3.2:1b" : "llama3.2";
 
     bool isAvailable() {
         httplib::Client cli(origin);

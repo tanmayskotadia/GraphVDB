@@ -2,16 +2,35 @@
 import json
 import subprocess
 import time
+from threading import Event, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 
 
-def ollama(path, payload=None):
+ready = Event()
+options = {"num_ctx": 2048, "num_predict": 96, "temperature": 0.2, "num_thread": 2}
+
+
+def ollama(path, payload=None, timeout=None):
     body = None if payload is None else json.dumps(payload).encode()
     req = Request("http://127.0.0.1:11434/api/" + path, body,
                   {"Content-Type": "application/json"})
-    with urlopen(req, timeout=53 if body else 2) as response:
+    with urlopen(req, timeout=timeout or (53 if body else 2)) as response:
         return json.load(response)
+
+
+def warmup():
+    # Load weights in the startup window, outside the per-invocation deadline.
+    try:
+        ollama("generate", {"model": "llama3.2:1b", "prompt": "Hi", "stream": False,
+                            "options": {**options, "num_predict": 1}}, timeout=130)
+        print("Llama loaded")
+        result = ollama("embeddings", {"model": "nomic-embed-text", "prompt": "Hi"}, timeout=40)
+        if len(result["embedding"]) == 768:
+            print("Embeddings ready")
+            ready.set()
+    except Exception as error:
+        print("Model startup failed", type(error).__name__, str(error)[:120])
 
 
 def invoke(data):
@@ -23,10 +42,9 @@ def invoke(data):
         if len(vector) != 768:
             raise RuntimeError("Unexpected dimensions")
         return {"embedding": vector}
-    if data.get("model") == "llama3.2":
+    if data.get("model") in ("llama3.2", "llama3.2:1b"):
         generated = ollama("generate", {
-            "model": "llama3.2", "prompt": text, "stream": False,
-            "options": {"num_ctx": 4096, "num_predict": 128, "temperature": 0.2},
+            "model": "llama3.2:1b", "prompt": text, "stream": False, "options": options,
         })
         return {"response": generated["response"]}
     raise ValueError("Unknown model")
@@ -46,14 +64,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {})
         try:
             models = {m["name"] for m in ollama("tags")["models"]}
-            ready = {"llama3.2:latest", "nomic-embed-text:latest"} <= models
+            healthy = ready.is_set() and {"llama3.2:1b", "nomic-embed-text:latest"} <= models
         except Exception:
-            ready = False
-        self.reply(200 if ready else 503, {"ready": ready})
+            healthy = False
+        self.reply(200 if healthy else 503, {"ready": healthy})
 
     def do_POST(self):
         if self.path != "/invocations":
             return self.reply(404, {})
+        if not ready.is_set():
+            return self.reply(503, {"error": "Starting models"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 1 <= size <= 160000:
@@ -79,6 +99,7 @@ if __name__ == "__main__":
                     break
                 except OSError:
                     time.sleep(0.1)
+            Thread(target=warmup, daemon=True).start()
             server.serve_forever()
         finally:
             process.terminate()

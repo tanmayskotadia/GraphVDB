@@ -13,7 +13,7 @@ Use non-sensitive sample text in the hosted demo. The browser sends your text to
 | Web UI | Vercel | `npm run build` inserts the public `BACKEND_URL` into `dist/index.html` |
 | Vector search and RAG | Render Docker web service | The root Dockerfile builds the C++17 server with OpenSSL. Set `APP_ORIGIN` and `MODEL_ORIGIN` to the HTTPS Vercel origin. Use `/healthz` for readiness. |
 | Model access | Vercel function | `api/inference.js` authenticates Render and uses Vercel OIDC with `AWS_ROLE_ARN`. The role can describe and invoke only `graphvdb-inference`. |
-| Models | SageMaker Serverless, US East (N. Virginia) | A private CPU container serves `nomic-embed-text` and `llama3.2` through the SageMaker invocation API. |
+| Models | SageMaker Serverless, US East (N. Virginia) | A private CPU container serves `nomic-embed-text` and `llama3.2:1b` within the 3 GB memory quota. Local Ollama still uses the default 3B model. |
 
 Set the same randomly generated `INFERENCE_KEY` of at least 32 characters in the Render service and Vercel production environment. Use the providers' secret settings. Never include it in frontend code or Git. In the cloud, the C++ API expects a random 32-character lowercase hexadecimal `X-GraphVDB-Session` header for writes and document requests. The web UI generates it automatically. The local application uses Ollama directly and needs no cloud settings.
 
