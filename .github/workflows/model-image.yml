@@ -1,0 +1,34 @@
+name: Build SageMaker image
+on: workflow_dispatch
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Build CPU image and verify both models before publishing
+        run: |
+          docker build -t graphvdb-models sagemaker
+          docker run -d --name models -p 127.0.0.1:18080:8080 --memory=6g --cpus=3 graphvdb-models serve
+          trap 'docker logs models' EXIT
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:18080/ping
+          curl -fsS --max-time 60 -d '{"model":"nomic-embed-text","prompt":"hello"}' http://127.0.0.1:18080/invocations | jq -e '.embedding | length == 768'
+          curl -fsS --max-time 60 -d '{"model":"llama3.2","prompt":"Say hello in two words."}' http://127.0.0.1:18080/invocations | jq -e '.response | length > 0'
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
+        with:
+          role-to-assume: ${{ vars.GRAPHVDB_BUILD_ROLE }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Publish immutable image
+        run: |
+          registry=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          image="$registry/graphvdb-models:$GITHUB_SHA"
+          docker tag graphvdb-models "$image"
+          docker push "$image"

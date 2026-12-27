@@ -16,3 +16,11 @@ bin/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local and cloud build files
+node_modules/
+dist/
+.vercel/
+.env
+.env.*
+__pycache__/
