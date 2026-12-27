@@ -165,23 +165,21 @@ You should see both models listed.
 Open **PowerShell** and run:
 
 ```powershell
-git clone https://github.com/YOUR_USERNAME/VectorDB.git
-cd VectorDB
+git clone https://github.com/tanmayskotadia/GraphVDB.git
+cd GraphVDB
 ```
-
-*(Replace `YOUR_USERNAME` with the actual GitHub username)*
 
 ---
 
 ### Step 5 — Compile the C++ Server
 
-Inside the `VectorDB` folder, run:
+Run this command inside the `GraphVDB` folder on Windows 10 or later.
 
 ```powershell
-g++ -std=c++17 -O2 main.cpp -o db -lws2_32
+g++ -std=c++17 -D_WIN32_WINNT=0x0A00 -O2 -static main.cpp -o db.exe -lws2_32 -lcrypt32
 ```
 
-This produces `db.exe`. It takes about 10–20 seconds.
+This produces `db.exe`. The Windows version flag makes the file APIs used by `httplib.h` available to MinGW.
 
 > **Troubleshooting:**
 > - `g++: command not found` → MSYS2 not in PATH, redo Step 1 point 5

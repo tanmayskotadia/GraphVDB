@@ -870,6 +870,9 @@ int main() {
 
     httplib::Server svr;
     if (hosted) {
+        // Render handles browser keep-alive. Use a fresh upstream connection
+        // so a bodyless DELETE cannot stall the next request to this server.
+        svr.set_keep_alive_max_count(1);
         svr.set_payload_max_length(32768);
         svr.new_task_queue = [] { return new httplib::ThreadPool(8, 8, 32); };
     }
