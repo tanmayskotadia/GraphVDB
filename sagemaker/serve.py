@@ -1,7 +1,10 @@
 """SageMaker HTTP contract for GraphVDB's two bundled CPU models."""
 import json
+import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
@@ -19,9 +22,36 @@ def ollama(path, payload=None, timeout=None):
         return json.load(response)
 
 
+def prefetch_weights(directory):
+    # Serverless fetches container image blocks on demand. Read independent
+    # ranges concurrently so Ollama can load from the OS page cache.
+    def read_range(path, start, count):
+        with path.open("rb", buffering=0) as f:
+            f.seek(start)
+            while count:
+                n = len(f.read(min(count, 1024 * 1024)))
+                if not n:
+                    raise OSError("Incomplete model blob")
+                count -= n
+
+    span = 8 * 1024 * 1024
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        jobs = []
+        for path in sorted(directory.glob("sha256-*")):
+            size = path.stat().st_size
+            if size >= span:
+                for start in range(0, size, span):
+                    jobs.append(pool.submit(read_range, path, start, min(span, size - start)))
+        for job in jobs:
+            job.result()
+
+
 def warmup():
     # Load weights in the startup window, outside the per-invocation deadline.
     try:
+        start = time.monotonic()
+        prefetch_weights(Path(os.environ["OLLAMA_MODELS"]) / "blobs")
+        print("Weights cached in", round(time.monotonic() - start, 2), "s")
         ollama("generate", {"model": "llama3.2:1b", "prompt": "Hi", "stream": False,
                             "options": {**options, "num_predict": 1}}, timeout=130)
         print("Llama loaded")
