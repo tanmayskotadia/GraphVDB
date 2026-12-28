@@ -1,0 +1,167 @@
+"""Collection contract on a disposable server. No external data or services."""
+import json
+import sys
+from http.client import HTTPConnection
+
+
+def version(result):
+    return {k: result[k] for k in ("instanceId", "revision")}
+
+
+def run(port):
+    count = 0
+
+    def call(method, path, data=None, status=200):
+        nonlocal count
+        client = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            body = data if isinstance(data, str) else json.dumps(data) if data is not None else None
+            client.request(method, path, body, {"Content-Type": "application/json"})
+            reply = client.getresponse()
+            raw = reply.read()
+            assert reply.status == status, (method, path, status, reply.status, raw[:500])
+            count += 1
+            if method == "OPTIONS":
+                assert "PUT" in reply.getheader("Access-Control-Allow-Methods")
+                return
+            result = json.loads(raw)
+            if status >= 400:
+                assert result["code"] and result["field"] and result["message"], result
+            return result
+        finally:
+            client.close()
+
+    def create(name, dimension=2, metric="euclidean"):
+        data = dict(name=name, dimension=dimension, source="fixture", metric=metric)
+        result = call("POST", "/collections", data)
+        assert result["count"] == result["revision"] == result["highestId"] == 0
+        return "/collections/" + result["collectionId"], version(result)
+
+    demo = call("GET", "/items?versioned=1")
+    assert demo["localCollections"]
+    for bad in ('null', '{}x', '{"dimension":2.}', '{"a":1,"a":2}', '{}'+chr(0),
+                '{"nested":{"a":1,"\\u0061":2}}', '{"dimension":1e999}', '[]', '{"name":NaN}'):
+        call("POST", "/collections", bad, 400)
+    for dim in (0, -1, 1.5, "2", True):
+        call("POST", "/collections", dict(name="bad", source="test", metric="cosine", dimension=dim), 400)
+    assert not call("GET", "/collections")["collections"]
+    base, start = create("demo2")
+    vectors = base + "/vectors"
+    call("GET", "/collections/missing/vectors", status=404)
+    call("OPTIONS", vectors + "/1", status=204)
+    rows = [dict(id=1, vector=[1, 0], category="cs", metadata="first"),
+            dict(id=2, vector=[3, 0], category="math", metadata="second")]
+    for bad in ([], rows + [dict(vector=[2])], [rows[0]]*2, [dict(vector=[0, "1"])],
+                [dict(vector=[True, 0])], [dict(vector=[1e100, 0])], [dict(id=0, vector=[1, 2])]):
+        call("POST", vectors, dict(start, records=bad), 400)
+    assert call("GET", vectors)["highestId"] == 0
+    first = call("POST", vectors, dict(start, records=rows))
+    assert first["ids"] == [1, 2] and first["revision"] == 1
+    call("POST", vectors, dict(start, records=rows), 409)
+    assert call("GET", vectors)["records"] == [dict(row, position=i) for i, row in enumerate(rows, 1)]
+    wide, stamp = create("wide", 768, "cosine")
+    for v in ([1]*16, [0]*768):
+        call("POST", wide+"/vectors", dict(stamp, records=[dict(vector=v)]), 400)
+    ok = call("POST", wide+"/vectors", dict(stamp, records=[dict(vector=[1]*768)]*3))
+    assert ok["revision"] == 1 and ok["ids"] == [1,2,3]
+    assert call("GET", "/items?versioned=1") == demo
+    assert len(call("GET", "/collections")["collections"]) == 2
+    print("PASS W1, page 40 create/insert, strict JSON and isolated 768D")
+    # Page 40 uses KD-Tree for Phase 04. Preserve requested order and partial errors.
+    def search(stamp, algorithm="bruteforce", status=200, **extra):
+        body = dict(stamp, algorithm=algorithm, vector=[0, 0], k=2, metric="euclidean")
+        body.update(extra)
+        return call("POST", base+"/search", body, status)
+
+    def build(stamp, kind="kdtree", **extra):
+        body = dict(stamp, type=kind, metric="euclidean", seed=42)
+        body.update(extra)
+        result = call("POST", base+"/indexes", body)
+        assert result["state"] == "Ready" and version(result) == stamp
+        listed = call("GET", base+"/indexes")["indexes"]
+        assert listed[-1] == result
+        return result["buildId"]
+
+    def compare(stamp):
+        return call("POST", base+"/compare", dict(stamp, vector=[0, 0], k=2, metric="euclidean",
+                    methods=[dict(algorithm="bruteforce"),dict(algorithm="kdtree")]))["methods"]
+
+    stamp = version(first)
+    assert search(stamp)["results"][0]["id"] == 1
+    assert search(stamp, "kdtree", 409)["code"] == "build_unavailable"
+    assert compare(stamp)[1]["status"] == "error"
+    tree = build(stamp)
+    graph = build(stamp, "hnsw", M=4, efConstruction=10)
+    for result, algorithm in zip(compare(stamp), ["bruteforce","kdtree"]):
+        assert version(result) == stamp and result["algorithm"] == algorithm
+        assert result["recall"] == 1 and result["missingIds"] == [] and result["exact"]
+        assert [(r["id"],r["distance"]) for r in result["results"]] == [(1,1),(2,3)]
+        if algorithm == "kdtree":
+            assert result["buildId"] == tree
+    assert search(stamp, "hnsw", efSearch=1)["effectiveEfSearch"] == 2
+    assert search(stamp, "hnsw", buildId=graph)["buildId"] == graph
+    search(stamp, "hnsw", 400, buildId=tree)
+    search(stamp, "kdtree", 400, metric="manhattan", buildId=tree)
+    search(stamp, "unknown", 400)
+    search(stamp, "bruteforce", 400, sourceId=1)
+    search(stamp, status=400, metric="cosine")
+    for k in (0, 101, 1.1):
+        search(stamp, status=400, k=k)
+    for algorithm in ("bruteforce","kdtree","hnsw"):
+        by_id = call("POST",base+"/search",dict(stamp,sourceId=1,excludeId=1,k=2,algorithm=algorithm))
+        assert by_id["shortfall"] == 1 and [h["id"] for h in by_id["results"]] == [2]
+        assert search(stamp,algorithm,filter=dict(category="math"))["results"][0]["id"] == 2
+    call("POST", vectors, dict(stamp, records=[dict(vector=[7,8]),dict(vector=[2])]),400)
+    assert search(stamp,"kdtree")["buildId"] == tree
+    print("PASS page 40 search/compare, method identity, validation, exclusion and ready indexes")
+    updated = dict(rows[0], vector=[4, 0])
+    call("PUT", vectors+"/1", dict(start, record=updated), 409)
+    call("PUT", vectors+"/1", dict(version(first), record=rows[1]), 400)
+    call("PUT", vectors+"/1", dict(version(first), record=dict(vector=[1, 2])), 400)
+    call("DELETE", vectors+"/1", dict(version(first), instanceId=ok["instanceId"]), 409)
+    second = call("PUT", vectors+"/1", dict(version(first), record=updated))
+    assert second["record"] == dict(updated, position=1) and second["revision"] == 2
+    assert search(stamp,status=409)["code"] == "version_conflict"
+    partial = compare(version(second))
+    assert [r["id"] for r in partial[0]["results"]] == [2,1]
+    assert partial[1]["code"] == "stale_build"
+    assert all(b["state"] == "Stale" for b in call("GET",base+"/indexes")["indexes"])
+    assert build(version(second)) != tree
+    assert [r["id"] for r in compare(version(second))[1]["results"]] == [2,1]
+    third = call("DELETE", vectors+"/2", version(second))
+    assert third["revision"] == 3 and third["highestId"] == 2
+    call("DELETE", vectors+"/2", version(third), 404)
+    call("POST", vectors, dict(version(third), records=[rows[1]]), 400)
+    assert search(version(third),"kdtree",409)["code"] == "stale_build"
+    assert build(version(third)) != tree
+    assert [h["id"] for h in search(version(third),"kdtree")["results"]] == [1]
+    zero = call("POST",vectors,dict(version(third),records=[dict(vector=[0,0])]))
+    for kind in ("kdtree","hnsw"):
+        call("POST",base+"/indexes",dict(version(zero),type=kind,metric="cosine"),400)
+    assert search(version(zero))["results"][0]["id"] == 3
+    assert zero["ids"] == [3] and zero["revision"] == 4
+    print("PASS replacements, stale edits, repeated delete and allocation")
+    groups, stamp = create("two groups")
+    empty = call("POST",groups+"/compare",dict(stamp,vector=[0,0],k=3,
+                 methods=[dict(algorithm="bruteforce")]))["methods"][0]
+    assert empty["results"] == [] and empty["recall"] is None and empty["shortfall"] == 3
+    data = call("POST",groups+"/vectors",dict(stamp,records=[dict(vector=[i//5,0]) for i in range(10)]))
+    settings = dict(version(data),type="hnsw",metric="euclidean")
+    good = call("POST",groups+"/indexes",settings)
+    assert good["state"] == "Ready"
+    for seed in range(1,33):
+        attempt = call("POST",groups+"/indexes",dict(settings,M=2,efConstruction=20,seed=seed))
+        if attempt["state"] == "Failed":
+            break
+    assert attempt["state"] == "Failed" and attempt["message"]
+    result = call("POST",groups+"/search",dict(version(data),algorithm="hnsw",k=2,sourceId=1,
+                  buildId=good["buildId"]))
+    assert result["buildId"] == good["buildId"] and len(result["results"]) == 2
+    call("POST",groups+"/search",dict(version(data),algorithm="hnsw",k=2,sourceId=1,
+         buildId=attempt["buildId"]),409)
+    print("PASS failed graph preserves ready build", good["buildId"], "failed seed",seed)
+    print("PASS collection HTTP", count, "requests")
+
+
+if __name__ == "__main__":
+    run(int(sys.argv[1]))

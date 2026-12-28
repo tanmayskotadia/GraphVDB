@@ -2,6 +2,8 @@ build/
 *.exe
 *.cpp
 *.h
+*.hpp
+demo.json
 sagemaker/
 tests/
 INTERVIEW_GUIDE.md

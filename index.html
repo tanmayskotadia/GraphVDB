@@ -16,7 +16,7 @@
   --sports: #69f0ae;
   --accent: #6c63ff;
   --text:   #cdd6f4;
-  --muted:  #4a4a6a;
+  --muted:  #9292b2;
   --red:    #f38ba8;
   --green:  #a6e3a1;
 }
@@ -71,11 +71,15 @@ header h1 {
 
 /* ── COMMON COMPONENTS ── */
 .sec { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
-input[type=text], select, textarea {
+input[type=text], input[type=number], select, textarea {
   width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
   padding: 9px 11px; border-radius: 6px; font-family: inherit; font-size: 12px; outline: none; transition: border-color .2s;
 }
-input[type=text]:focus, select:focus, textarea:focus { border-color: var(--accent); }
+input[type=text]:focus, input[type=number]:focus, select:focus, textarea:focus { border-color: var(--accent); }
+#graphSettings summary { cursor:pointer; font-size:12px; color:var(--text); }
+#graphSettings label { display:flex; align-items:center; justify-content:space-between; margin:8px 0; font-size:11px; }
+#graphSettings input { width:42%; padding:6px 8px; }
+#graphStatus { margin-bottom:8px; }
 textarea { resize: vertical; min-height: 100px; line-height: 1.5; }
 select option { background: var(--card); }
 input[type=range] { width: 100%; accent-color: var(--accent); background: transparent; border: none; padding: 0; }
@@ -94,12 +98,33 @@ button {
 .btn-g:disabled { opacity: .5; cursor: wait; }
 
 .algo-row { display: flex; gap: 5px; }
-.algo-btn { flex: 1; padding: 7px 4px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); font-size: 10px; cursor: pointer; text-align: center; transition: all .2s; letter-spacing: .5px; font-family: inherit; }
+.algo-btn { white-space:nowrap; flex:1 auto; width:auto; min-width:0; padding:7px 2px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); font-size: 10px; cursor: pointer; text-align: center; transition: all .2s; letter-spacing: .5px; font-family: inherit; }
 .algo-btn.on { border-color: var(--accent); color: var(--accent); background: rgba(108,99,255,.12); }
 
 .legend { display: flex; flex-direction: column; gap: 5px; }
 .leg-row { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+
+/* ── DEMO QUERY ── */
+.query-controls { display:flex; flex-direction:column; gap:8px; }
+.query-controls [hidden] { display:none; }
+#coordinates { min-height:74px; }
+.hint, #queryMessage, #queryVector, .neighbors { font-size:11px; line-height:1.55; overflow-wrap:anywhere; }
+.hint, .neighbors { color:var(--muted); }
+#queryMessage { color:var(--food); }
+#queryMessage:empty { display:none; }
+#queryVector { margin:6px 0; }
+#benchSec { order:-1; }
+#benchBars { gap:12px; }
+.blabel { gap:6px; }
+#tab-search > div { flex-shrink:0; }
+@media (max-width: 820px) {
+  body { overflow:auto; height:auto; }
+  .layout { display:grid; grid-template-columns: minmax(0,1fr); }
+  .left-panel, .right-panel { width:100%; }
+  .center-panel { height:320px; }
+  .query-controls { gap:6px; }
+}
 
 /* ── RESULTS ── */
 .results { display: flex; flex-direction: column; gap: 7px; }
@@ -166,17 +191,46 @@ button {
 ::-webkit-scrollbar { width: 3px; }
 ::-webkit-scrollbar-track { background: var(--bg); }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+#openCollections { width:auto; padding:5px 10px; }
+#collections {
+  margin:auto; width:min(800px,94vw); max-height:92vh; padding:24px;
+  color:var(--text); background:var(--card); border:1px solid var(--border);
+  border-radius:14px; font-size:12px; line-height:1.5; overflow-wrap:anywhere;
+}
+#collections::backdrop { background:rgba(0,0,12,.74); }
+#collections [hidden] { display:none; }
+#collections h2 { font-size:17px; flex:1; }
+#collections summary { cursor:pointer; color:var(--muted); }
+#collections h3 { color:var(--cs); font-size:13px; margin:12px 0; }
+#collections label { display:block; color:var(--muted); margin:8px 0 4px; flex:1; }
+#collections label :is(input:not([type=checkbox]),select) { display:block; margin-top:4px; }
+#collections :is(input,select,textarea):focus { outline:1px solid var(--cs); }
+#collections textarea { resize:vertical; }
+#collections .c-row { display:flex; align-items:center; gap:10px; margin:10px 0; }
+#collections .c-row > * { min-width:0; }
+#collections .c-row button { width:auto; flex-shrink:0; }
+#cWorkspace .c-row button { flex:1; }
+#collections .c-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 24px; }
+#collections .c-grid section { min-width:0; }
+#cVersion, #cStatus { color:var(--green); }
+#cStatus[data-error=true], #cDelete, #cResults .missing { color:var(--red); }
+#cResults > div, #cIndexes > div { border-top:1px solid var(--border); padding:8px 0; }
+#cResults strong { color:var(--text); }
+#cIndexes { max-height:140px; overflow:auto; }
+@media (max-width:620px) {
+  #collections .c-grid { grid-template-columns:1fr; }
+  #collections .c-row { flex-wrap:wrap; }
+}
 </style>
 </head>
 <body>
 
 <header>
   <h1>GraphVDB</h1>
-  <span class="badge hl">HNSW</span>
-  <span class="badge">KD-TREE</span>
-  <span class="badge">BRUTE FORCE</span>
-  <span class="badge" id="ollamaBadge">OLLAMA…</span>
+  <span id="algorithmBadges" style="display:contents"></span>
+  <span class="badge" id="ollamaBadge">Checking model…</span>
   <span id="statsLabel">loading…</span>
+  <button class="btn-s" id="openCollections" hidden>Collections</button>
   <a class="repo-link" href="https://github.com/tanmayskotadia/GraphVDB" target="_blank" rel="noopener noreferrer" aria-label="GraphVDB on GitHub (opens in a new tab)">
     GitHub
     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -191,58 +245,58 @@ button {
   <div class="left-panel">
     <div>
       <div class="sec">Query (Demo Vectors)</div>
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <input type="text" id="qInput" placeholder="binary tree, sushi, basketball…" />
-        <button class="btn-p" onclick="runSearch()">⚡ SEARCH</button>
+      <div class="query-controls">
+        <select id="queryMode" aria-label="Query source">
+          <option value="keyword">Keywords</option>
+          <option id="numericMode" value="numeric">Coordinates</option>
+          <option value="stored">Use stored vector</option>
+        </select>
+        <input type="text" id="qInput" aria-label="Keywords" placeholder="Enter keywords" />
+        <textarea id="coordinates" hidden aria-label="Numeric coordinates"></textarea>
+        <select id="sourceId" hidden aria-label="Stored vector"></select>
+        <select id="excludeId" aria-label="Exclude a vector"><option value="">No exclusion</option></select>
+        <div id="eligibility" class="hint" hidden></div>
       </div>
     </div>
     <div>
       <div class="sec">Algorithm</div>
-      <div class="algo-row">
-        <div class="algo-btn on" data-algo="hnsw"      onclick="setAlgo(this)">HNSW</div>
-        <div class="algo-btn"   data-algo="kdtree"     onclick="setAlgo(this)">KD-TREE</div>
-        <div class="algo-btn"   data-algo="bruteforce" onclick="setAlgo(this)">BRUTE</div>
-      </div>
+      <div class="algo-row" id="algorithms"></div>
     </div>
     <div>
       <div class="sec">Distance Metric</div>
-      <select id="metric">
-        <option value="cosine">Cosine Similarity</option>
-        <option value="euclidean">Euclidean Distance</option>
-        <option value="manhattan">Manhattan Distance</option>
-      </select>
+      <select id="metric" aria-label="Distance metric"></select>
     </div>
     <div>
-      <div class="sec">Top-K: <span id="kLabel">5</span></div>
-      <input type="range" id="kSlider" min="1" max="10" value="5"
-             oninput="document.getElementById('kLabel').textContent=this.value">
+      <div class="sec">Top-K: <span id="kLabel"></span></div>
+      <input type="range" id="kSlider" aria-label="Top K" min="1">
+      <div class="hint">Lower distances are closer.</div>
+    </div>
+    <details id="graphSettings">
+      <summary>HNSW settings</summary>
+      <label>M <input type="number" id="M" required></label>
+      <label>efConstruction <input type="number" id="efConstruction" required></label>
+      <label>efSearch <input type="number" id="efSearch" required></label>
+      <div class="hint">M and efConstruction change the graph. Adjust efSearch to explore more or fewer candidates.</div>
+      <div class="hint" id="graphHint"></div>
+    </details>
+    <div class="query-controls">
+      <button class="btn-p" onclick="runSearch()">⚡ SEARCH</button>
+      <button class="btn-s" onclick="runBenchmark()">▶ COMPARE ALL ALGOS</button>
+      <div id="queryMessage" role="status" aria-live="polite"></div>
+      <button class="btn-s" id="buildGraph" hidden>Build graph and retry</button>
+      <button class="btn-s" id="refreshDemo" hidden onclick="refreshDemo()">Refresh vectors</button>
     </div>
     <div>
       <div class="sec">Category Legend</div>
-      <div class="legend">
-        <div class="leg-row"><div class="dot" style="background:var(--cs);box-shadow:0 0 5px var(--cs)"></div>CS / Algorithms</div>
-        <div class="leg-row"><div class="dot" style="background:var(--math);box-shadow:0 0 5px var(--math)"></div>Mathematics</div>
-        <div class="leg-row"><div class="dot" style="background:var(--food);box-shadow:0 0 5px var(--food)"></div>Food &amp; Cooking</div>
-        <div class="leg-row"><div class="dot" style="background:var(--sports);box-shadow:0 0 5px var(--sports)"></div>Sports &amp; Games</div>
-        <div class="leg-row"><div class="dot" style="background:var(--green);box-shadow:0 0 5px var(--green)"></div>Documents (RAG)</div>
-      </div>
+      <div class="legend" id="legend"></div>
     </div>
     <div>
       <div class="sec">Insert Demo Vector</div>
       <div style="display:flex;flex-direction:column;gap:6px">
         <input type="text" id="addMeta" placeholder="Description…" />
-        <select id="addCat">
-          <option value="cs">CS / Algorithms</option>
-          <option value="math">Mathematics</option>
-          <option value="food">Food &amp; Cooking</option>
-          <option value="sports">Sports &amp; Games</option>
-        </select>
+        <select id="addCat" aria-label="Demo category"></select>
         <button class="btn-s" onclick="addVector()">+ INSERT</button>
       </div>
-    </div>
-    <div>
-      <div class="sec">Benchmark</div>
-      <button class="btn-s" onclick="runBenchmark()">▶ COMPARE ALL ALGOS</button>
     </div>
   </div>
 
@@ -265,21 +319,25 @@ button {
         <div class="lat-sub" id="latSub">No query yet</div>
       </div>
       <div>
+        <div class="sec">Query coordinates</div>
+        <div id="queryVector">—</div>
+        <canvas id="vecCvs" height="76"></canvas>
+      </div>
+      <div>
         <div class="sec">Top Matches</div>
         <div class="results" id="results">
           <div style="color:var(--muted);font-size:11px">Run a search to see results…</div>
         </div>
       </div>
-      <div>
-        <div class="sec">Query Embedding (16D)</div>
-        <canvas id="vecCvs" height="76"></canvas>
-      </div>
       <div id="benchSec" style="display:none">
         <div class="sec">Algorithm Comparison</div>
+        <div class="hint" id="benchSummary"></div>
         <div class="bench" id="benchBars"></div>
       </div>
       <div>
         <div class="sec">HNSW Graph Layers</div>
+        <div id="graphStatus" class="hint"></div>
+        <div id="diagnostics" class="hint"></div>
         <div class="layers" id="layers">
           <div style="color:var(--muted);font-size:11px">Loading…</div>
         </div>
@@ -297,15 +355,15 @@ button {
         <div id="retention" style="font-size:11px;color:var(--text);line-height:1.6">Documents are held in memory until the server stops.</div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <input type="text" id="docTitle" placeholder="Document title / topic…" />
-          <textarea id="docText" placeholder="Paste your notes, textbook excerpt, lecture content…&#10;&#10;Long text is automatically split into overlapping chunks and each chunk gets its own real embedding via nomic-embed-text."></textarea>
+          <textarea id="docText" placeholder="Paste your notes, textbook excerpt, lecture content…&#10;&#10;Long text is split into overlapping chunks for embedding."></textarea>
           <button class="btn-g" id="insertDocBtn" onclick="insertDocument()">⚡ EMBED &amp; INSERT</button>
           <div id="insertStatus" style="font-size:11px;color:var(--muted)"></div>
         </div>
       </div>
       <div>
-        <div class="sec">Stored Documents (<span id="docCountLabel">0</span>)</div>
+        <div class="sec">Stored Documents (<span id="docCountLabel">…</span>)</div>
         <div class="doc-list" id="docList">
-          <div style="color:var(--muted);font-size:11px">No documents yet. Insert some above.</div>
+          <div style="color:var(--muted);font-size:11px">Loading…</div>
         </div>
       </div>
     </div>
@@ -315,16 +373,12 @@ button {
       <div>
         <div class="sec">Ask a Question</div>
         <div style="display:flex;flex-direction:column;gap:8px">
-          <textarea id="ragQuestion" rows="3" placeholder="What is dynamic programming?&#10;Explain the main idea of HNSW.&#10;How does the recipe differ from…"></textarea>
+          <textarea id="ragQuestion" rows="3" placeholder="Ask about your documents…"></textarea>
           <div style="display:flex;gap:6px">
-            <select id="ragK" style="width:auto;flex-shrink:0">
-              <option value="2">Top 2</option>
-              <option value="3" selected>Top 3</option>
-              <option value="5">Top 5</option>
-            </select>
+            <select id="ragK" aria-label="Document matches" style="width:auto;flex-shrink:0"></select>
             <button class="btn-g" id="askBtn" onclick="askAI()" style="flex:1">🤖 ASK AI</button>
           </div>
-          <div style="font-size:10px;color:var(--muted)">Uses your documents as context. Built with Llama 3.2.</div>
+          <div id="ragHint" class="hint">Uses your documents as context.</div>
         </div>
       </div>
       <div>
@@ -338,6 +392,80 @@ button {
   </div><!-- end right-panel -->
 </div><!-- end layout -->
 
+<dialog id="collections" aria-labelledby="collectionsTitle">
+  <div class="c-row">
+    <h2 id="collectionsTitle">Local collections</h2>
+    <button class="btn-s" id="closeCollections">Close</button>
+  </div>
+  <div class="hint">In memory on this server. Restarting the server clears these records.</div>
+  <div class="c-row">
+    <select id="collectionPicker" aria-label="Collection"></select>
+    <button class="btn-s" id="refreshCollections">Refresh</button>
+    <button class="btn-s" id="newCollection">New collection</button>
+  </div>
+  <form id="createCollection">
+    <div class="c-grid">
+      <label>Name<input id="cName" type="text" required></label>
+      <label>Dimensions<input id="cDims" type="number" min="1" required></label>
+      <label>Vector source<input id="cSource" type="text" required></label>
+      <label>Default metric<select id="cDefaultMetric"></select></label>
+    </div>
+    <button class="btn-p">Create collection</button>
+  </form>
+  <div id="cStatus" class="hint" role="status"></div>
+  <button id="cRetry" class="btn-s" hidden>Retry with latest revision</button>
+  <section id="cWorkspace" hidden>
+    <div class="c-row">
+      <strong id="cVersion"></strong>
+      <span id="cSourceInfo" class="hint"></span>
+    </div>
+    <div class="c-grid">
+      <section>
+        <h3>Records</h3>
+        <label>Action<select id="cEdit"></select></label>
+        <label id="cEntryLabel" for="cVectors"></label>
+        <textarea id="cVectors" rows="4" spellcheck="false"></textarea>
+        <label>Metadata<input type="text" id="cMetadata"></label>
+        <label>Category<input type="text" id="cCategory"></label>
+        <div class="c-row">
+          <button class="btn-p" id="cSave">Insert batch</button>
+          <button class="btn-s" id="cDelete" hidden>Delete</button>
+        </div>
+      </section>
+      <section>
+        <h3>Find neighbors</h3>
+        <label>Query source<select id="cQuerySource"></select></label>
+        <textarea id="cQuery" aria-label="Query vector" rows="2" spellcheck="false"></textarea>
+        <label id="cExcludeBox" hidden><input type="checkbox" id="cExclude"> Exclude this ID</label>
+        <div class="c-row">
+          <label>Metric<select id="cMetric"></select></label>
+          <label>Top K<input type="number" min="1" id="cK"></label>
+        </div>
+        <div class="c-row">
+          <label>Algorithm<select id="cMethod"></select></label>
+          <label id="cBreadth">efSearch<input type="number" min="1" id="cEf"></label>
+        </div>
+        <details id="cGraphOptions" hidden>
+          <summary>Build settings</summary>
+          <div class="c-row">
+            <label>M<input type="number" id="cM"></label>
+            <label>efConstruction<input type="number" id="cConstruction"></label>
+          </div>
+          <label>Seed<input type="number" id="cSeed" min="0"></label>
+        </details>
+        <button class="btn-s" id="cBuild" hidden>Build index</button>
+        <div class="c-row">
+          <button class="btn-p" id="cSearch">Search</button>
+          <button class="btn-s" id="cCompare">Compare all</button>
+        </div>
+      </section>
+    </div>
+    <div id="cResults" aria-live="polite"></div>
+    <h3>Index builds</h3>
+    <div id="cIndexes" class="hint"></div>
+  </section>
+</dialog>
+
 <div id="tip"></div>
 
 <script>
@@ -345,15 +473,12 @@ button {
 //  CONSTANTS
 // ════════════════════════════════════════════════════════════
 const API = '';
-const provider = API ? 'SageMaker' : 'Ollama';
 const badge = document.getElementById('ollamaBadge');
-badge.textContent = provider.toUpperCase() + '…';
+let demo;
 let session;
 if (API) {
   session = sessionStorage.getItem('graphvdb') || crypto.randomUUID().replaceAll('-', '');
   sessionStorage.setItem('graphvdb', session);
-  document.getElementById('retention').textContent =
-    'Cloud demo • Render and AWS process your text. Use non-sensitive notes. Data clears on restart or after 30 minutes of inactivity. Up to 4 chunks per insert.';
 }
 function apiFetch(url, options = {}) {
   if (session) options.headers = {...options.headers, 'X-GraphVDB-Session':session};
@@ -364,16 +489,16 @@ function escapeHtml(value) {
   span.textContent = value;
   return span.innerHTML;
 }
-const DIMS = 16;
-const COL  = { cs:'#00d9ff', math:'#b388ff', food:'#ffb74d', sports:'#69f0ae', doc:'#a6e3a1', default:'#90a4ae' };
-const DIM_COL = ['#00d9ff','#00d9ff','#00d9ff','#00d9ff','#b388ff','#b388ff','#b388ff','#b388ff',
-                 '#ffb74d','#ffb74d','#ffb74d','#ffb74d','#69f0ae','#69f0ae','#69f0ae','#69f0ae'];
+const palette=['#00d9ff','#b388ff','#ffb74d','#69f0ae'];
+const overlayColor='#a6e3a1', categoryColors=new Map();
+const colorOf=item=>item.overlay?overlayColor:categoryColors.get(item.category)||'#90a4ae';
 
 // ════════════════════════════════════════════════════════════
 //  STATE
 // ════════════════════════════════════════════════════════════
+let documents = [], docLoadId = 0;
 let allItems = [], pcaPoints = [], hitIds = new Set(), queryPt = null;
-let hoverItem = null, pulse = 0, selAlgo = 'hnsw', searchResults = [];
+let hoverItem = null, pulse = 0, selAlgo, searchResults = [];
 
 // ════════════════════════════════════════════════════════════
 //  TABS
@@ -385,52 +510,96 @@ function switchTab(name) {
   });
   document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('on'));
   document.getElementById('tab-' + name).classList.add('on');
-  if (name === 'docs') { loadDocList(); checkModelStatus(); }
+  if (name === 'docs' || name === 'rag') { loadDocList(); checkModelStatus(); }
 }
 
 // ════════════════════════════════════════════════════════════
-//  TEXT → 16-D EMBEDDING (for demo vectors)
-// ════════════════════════════════════════════════════════════
-const KW = {
-  cs:     ['algorithm','data','tree','graph','array','linked','hash','stack','queue','sort','binary','dynamic','programming','recursion','complexity','pointer','node','search','insert','bfs','dfs','heap','trie'],
-  math:   ['calculus','matrix','probability','theorem','integral','derivative','linear','algebra','equation','function','prime','modular','combinatorics','permutation','eigenvalue','statistics','proof'],
-  food:   ['food','pizza','sushi','ramen','pasta','recipe','cook','eat','restaurant','dish','ingredient','flavor','spice','noodle','bread','croissant','taco','fish','rice','soup'],
-  sports: ['sport','basketball','football','tennis','chess','swim','game','play','score','team','athlete','competition','match','tournament','olympic','dribble','tackle','serve']
-};
+function configureDemo(config) {
+  const encoder=config?.encoder;
+  if (!encoder || !Number.isInteger(config.dimension) ||
+      config.dimension!==encoder.weights.length*encoder.groups.length ||
+      !config.algorithms.includes(config.defaultAlgorithm) ||
+      !config.metrics.includes(config.defaultMetric))
+    throw new Error('Invalid demo configuration. Refresh the vectors.');
+  const initial=!demo;
+  demo=config;
+  cachedInput=undefined;
+  const metric=el('metric').value, category=el('addCat').value;
+  optionsFor('metric',config.metrics,m=>m[0].toUpperCase()+m.slice(1)+' distance');
+  el('metric').value=config.metrics.includes(metric)?metric:config.defaultMetric;
+  if (!config.algorithms.includes(selAlgo)) selAlgo=config.defaultAlgorithm;
+  el('algorithms').replaceChildren();
+  el('algorithmBadges').replaceChildren();
+  for (const key of config.algorithms) {
+    const button=document.createElement('button');
+    button.className='algo-btn'+(key===selAlgo?' on':'');
+    button.dataset.algo=key;
+    button.textContent=methodNames[key] || key;
+    button.setAttribute('aria-pressed',String(key===selAlgo));
+    button.onclick=()=>setAlgo(button);
+    el('algorithms').append(button);
+    const tag=document.createElement('span');
+    tag.className='badge'+(key===config.defaultAlgorithm?' hl':'');
+    tag.textContent=button.textContent.toUpperCase();
+    el('algorithmBadges').append(tag);
+  }
+  el('kSlider').max=config.maxK;
+  if (initial) el('kSlider').value=String(config.defaultK);
+  el('kLabel').textContent=el('kSlider').value;
+  el('numericMode').textContent=config.dimension+' coordinates';
+  el('coordinates').placeholder=config.dimension+' numbers separated by commas or spaces';
+  el('qInput').placeholder=encoder.groups.map(g=>g.keywords[0]).filter(Boolean).join(', ');
+  el('addCat').replaceChildren(...encoder.groups.map(g=>new Option(g.label,g.id)));
+  if (encoder.groups.some(g=>g.id===category)) el('addCat').value=category;
+  categoryColors.clear();
+  el('legend').replaceChildren();
+  const addLegend=(label,color)=>{
+    const line=document.createElement('div'), dot=document.createElement('div');
+    line.className='leg-row';
+    dot.className='dot';
+    dot.style.background=color;
+    line.append(dot,label);
+    el('legend').append(line);
+  };
+  encoder.groups.forEach((group,i)=>{
+    const color=palette[i%palette.length];
+    categoryColors.set(group.id,color);
+    addLegend(group.label,color);
+  });
+  addLegend('Documents (RAG)',overlayColor);
+  const doc=config.documents;
+  const k=Number(el('ragK').value);
+  optionsFor('ragK',Array.from({length:doc.maxK},(_,i)=>i+1),n=>'Top '+n);
+  el('ragK').value=String(k>0 && k<=doc.maxK?k:doc.defaultK);
+  el('ragHint').textContent='Uses your documents as context with '+doc.genModel+'.';
+  if (doc.idleMinutes) el('retention').textContent=
+    `Cloud demo · Render and AWS process your text. Use non-sensitive notes. Data clears on restart or after ${doc.idleMinutes} minutes of inactivity. Up to ${doc.chunksPerInsert} chunks per insert.`;
+}
 
 function textToEmbedding(text) {
-  const t = text.toLowerCase(), ws = t.split(/\s+/);
-  const s = {cs:0,math:0,food:0,sports:0};
-  for (const w of ws)
-    for (const [cat, kws] of Object.entries(KW))
-      for (const kw of kws) if (w.includes(kw)||kw.startsWith(w)) { s[cat]+=0.35; break; }
-  const mx = Math.max(...Object.values(s), 0.01);
-  const n = v => Math.min(v/mx*0.88, 0.94);
-  const jitter = () => (Math.random()-.5)*.04;
-  const emb = new Array(16).fill(0.08);
-  const fill = (i,score) => {
-    if (score<.01) return;
-    const b = n(score);
-    emb[i]=Math.max(.05,b+jitter()); emb[i+1]=Math.max(.05,b+jitter());
-    emb[i+2]=Math.max(.05,b*.92+jitter()); emb[i+3]=Math.max(.05,b*.87+jitter());
-  };
-  fill(0,s.cs); fill(4,s.math); fill(8,s.food); fill(12,s.sports);
-  return emb;
+  if (!demo) throw new Error('Refresh the vectors before encoding a query.');
+  const {groups,weights,baseline,floor}=demo.encoder;
+  const words=text.toLowerCase().split(/\s+/).filter(Boolean);
+  const scores=groups.map(g=>words.filter(word=>g.keywords.some(
+    keyword=>word.includes(keyword.toLowerCase())||keyword.toLowerCase().startsWith(word))).length);
+  const max=Math.max(1,...scores);
+  return scores.flatMap(score=>weights.map(weight=>score ? Math.max(floor,weight*score/max) : baseline));
 }
 
 // ════════════════════════════════════════════════════════════
 //  PCA
 // ════════════════════════════════════════════════════════════
+let projectQuery = () => [0,0];
 function pca2D(embs) {
   const n = embs.length, d = embs[0].length;
-  if (n < 2) return embs.map(() => [0,0]);
   const mean = new Array(d).fill(0);
   for (const e of embs) for (let i=0;i<d;i++) mean[i]+=e[i]/n;
   const X = embs.map(e => e.map((v,i)=>v-mean[i]));
   function powerIter(X,excl) {
-    let v = new Array(d).fill(0).map(()=>Math.random()-.5);
+    let v = Array.from({length:d}, (_,i)=>Math.sin((i+1)*(excl ? 2 : 1)));
     if (excl) { let dot=v.reduce((s,vi,i)=>s+vi*excl[i],0); v=v.map((vi,i)=>vi-dot*excl[i]); }
     let nrm = Math.sqrt(v.reduce((s,vi)=>s+vi*vi,0));
+    if (nrm<1e-10) return new Array(d).fill(0);
     v = v.map(vi=>vi/nrm);
     for (let it=0;it<200;it++) {
       const Xv=X.map(xi=>xi.reduce((s,xij,j)=>s+xij*v[j],0));
@@ -445,7 +614,8 @@ function pca2D(embs) {
     return v;
   }
   const pc1=powerIter(X,null), pc2=powerIter(X,pc1);
-  return X.map(x=>[x.reduce((s,v,i)=>s+v*pc1[i],0),x.reduce((s,v,i)=>s+v*pc2[i],0)]);
+  projectQuery = e => [pc1,pc2].map(axis=>axis.reduce((s,v,i)=>s+v*(e[i]-mean[i]),0));
+  return embs.map(projectQuery);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -489,7 +659,7 @@ function drawFrame() {
   }
   for (const pt of pcaPoints) {
     const [cx,cy]=w2c(pt.x,pt.y);
-    const col=COL[pt.item.category]||COL.default;
+    const col=colorOf(pt.item);
     const isHit=hitIds.has(pt.item.id), r=isHit?10:7;
     if (isHit) {
       const pr=r+7+Math.sin(pulse)*3.5;
@@ -514,9 +684,9 @@ function drawFrame() {
     ctx.shadowBlur=0;ctx.restore();
     ctx.fillStyle='#aaaacc';ctx.font='10px Fira Code,monospace';ctx.fillText('query',qx+16,qy+4);
   }
-  if (!pcaPoints.length) {
+  if (!pcaPoints.length && !queryPt) {
     ctx.fillStyle='#1a1a38';ctx.font='13px Fira Code,monospace';ctx.textAlign='center';
-    ctx.fillText('Connecting to VectorDB…',sc.width/2,sc.height/2);ctx.textAlign='left';
+    ctx.fillText(demoVersion ? 'No demo vectors' : 'Connecting to VectorDB…',sc.width/2,sc.height/2);ctx.textAlign='left';
   }
   pulse+=0.05;
   requestAnimationFrame(drawFrame);
@@ -531,7 +701,7 @@ sc.addEventListener('mousemove', e => {
   }
   const tip=document.getElementById('tip');
   if (hoverItem) {
-    const col=COL[hoverItem.category]||COL.default;
+    const col=colorOf(hoverItem);
     tip.style.display='block';tip.style.left=(e.clientX+14)+'px';tip.style.top=(e.clientY-8)+'px';
     tip.innerHTML=`<span style="color:${col}">[${escapeHtml(hoverItem.category)}]</span><br>${escapeHtml(hoverItem.metadata)}`;
   } else tip.style.display='none';
@@ -541,67 +711,318 @@ sc.addEventListener('mouseleave',()=>{hoverItem=null;document.getElementById('ti
 // ════════════════════════════════════════════════════════════
 //  LOAD DEMO ITEMS
 // ════════════════════════════════════════════════════════════
+const el = id => document.getElementById(id);
+const methodNames = {bruteforce:'Brute Force', kdtree:'KD-Tree', hnsw:'HNSW'};
+let graphDefaults;
+const graphFields=['M','efConstruction','efSearch'];
+let cachedInput, cachedVector, demoVersion, requestId=0, loadId=0;
+let activeAction=null, plotBounds=bounds, lastInstance;
+
+function message(text, refresh=false) {
+  el('queryMessage').textContent=text;
+  el('refreshDemo').hidden=!refresh;
+}
+
+async function demoJSON(path, options) {
+  const response=await apiFetch(API+path, options);
+  let data;
+  try { data=await response.json(); }
+  catch { throw new Error(`Invalid JSON from the server (HTTP ${response.status}).`); }
+  if (!response.ok || data?.error) {
+    const error=new Error(data?.error || `Request failed (HTTP ${response.status}).`);
+    error.status=response.status;
+    error.code=data?.code;
+    error.buildRequired=data?.buildRequired;
+    throw error;
+  }
+  return data;
+}
+
+function clearResults(note='', keepQuery=false) {
+  ++requestId;
+  el('diagnostics').textContent='';
+  el('buildGraph').hidden=true;
+  searchResults=[]; hitIds.clear();
+  if (!keepQuery) {
+    activeAction=null;
+    queryPt=null;
+    bounds=plotBounds;
+    el('queryVector').textContent='—';
+    const canvas=el('vecCvs');
+    canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+  }
+  el('benchSec').style.display='none';
+  el('benchBars').innerHTML='';
+  el('benchSummary').textContent='';
+  el('latBig').textContent='—';
+  el('latSub').textContent=note || 'No query yet';
+  el('results').innerHTML='';
+  message(note);
+}
+
+function showEligibility() {
+  const source=el('sourceId').value;
+  const stored=el('queryMode').value==='stored';
+  el('eligibility').hidden=!stored || !source;
+  if (!allItems.some(item=>String(item.id)===source)) {
+    el('eligibility').textContent=`ID ${source} is unavailable.`;
+    return;
+  }
+  el('eligibility').textContent=source===el('excludeId').value
+    ? `ID ${source} is excluded.` : `ID ${source} is eligible.`;
+}
+
+function updateChoices(select, placeholder) {
+  const previous=select.value;
+  select.replaceChildren(new Option(placeholder,''));
+  for (const row of allItems) select.append(new Option(`ID ${row.id} · ${row.metadata}`,String(row.id)));
+  if (previous && !allItems.some(row=>String(row.id)===previous))
+    select.append(new Option(`ID ${previous} · unavailable`,previous));
+  select.value=previous;
+}
+
 async function loadItems() {
+  const id=++loadId;
   try {
-    const r = await apiFetch(API+'/items');
-    allItems = await r.json();
-    if (allItems.length >= 2) {
-      const coords = pca2D(allItems.map(v=>v.embedding));
-      pcaPoints = allItems.map((item,i)=>({x:coords[i][0],y:coords[i][1],item}));
-      let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
-      for (const p of pcaPoints){x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y);}
-      const px=(x1-x0)*.18||.1,py=(y1-y0)*.18||.1;
-      bounds={minX:x0-px,maxX:x1+px,minY:y0-py,maxY:y1+py};
+    const data=await demoJSON('/items?versioned=1');
+    if (id!==loadId) return;
+    if (!data?.instanceId || !Number.isSafeInteger(data.revision) || !Array.isArray(data.items) ||
+        data.items.some(row=>row.embedding?.length!==data.demo?.dimension))
+      throw new Error('The server returned an invalid vector list.');
+    const replaced=lastInstance && data.instanceId!==lastInstance;
+    if (replaced || (demoVersion && data.revision!==demoVersion.revision))
+      clearResults('Dataset changed. Run Search or Compare again.');
+    // IDs can be recycled in a different workspace. Never select a replacement silently.
+    if (replaced) {
+      el('sourceId').value=el('excludeId').value='';
+      ++docLoadId;
+      documents=[];
+      el('docList').replaceChildren();
+      el('docCountLabel').textContent='';
     }
-    document.getElementById('statsLabel').textContent=allItems.length+' vectors · '+DIMS+' dims';
-  } catch(_) {
-    document.getElementById('statsLabel').textContent = 'Server unavailable';
+    lastInstance=data.instanceId;
+    demoVersion={instanceId:data.instanceId,revision:data.revision};
+    allItems=data.items.sort((a,b)=>a.id-b.id);
+    configureDemo(data.demo);
+    configureGraph(data.hnswDefaults);
+    el("openCollections").hidden=!data.localCollections;
+    updateChoices(el('sourceId'),'Choose a stored vector');
+    updateChoices(el('excludeId'),'No exclusion');
+    showEligibility();
+    pcaPoints=[];
+    projectQuery=()=>[0,0];
+    plotBounds={minX:-1,maxX:1,minY:-1,maxY:1};
+    if (allItems.length) {
+      const coords=pca2D(allItems.map(v=>v.embedding));
+      pcaPoints=allItems.map((item,i)=>({x:coords[i][0],y:coords[i][1],item}));
+      const xs=coords.map(c=>c[0]), ys=coords.map(c=>c[1]);
+      const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+      const px=(x1-x0)*.18||.1, py=(y1-y0)*.18||.1;
+      plotBounds={minX:x0-px,maxX:x1+px,minY:y0-py,maxY:y1+py};
+    }
+    projectDocuments();
+    bounds=plotBounds;
+    el('statsLabel').textContent=`${allItems.length} vectors · ${demo.dimension} dims · rev ${data.revision}`;
+  } catch (error) {
+    if (id!==loadId) return;
+    clearResults();
+    demoVersion=null;
+    el('statsLabel').textContent='Vectors unavailable';
+    el('graphHint').textContent=el('graphStatus').textContent=el('layers').textContent='';
+    message(error.message,true);
   }
 }
 
-// ════════════════════════════════════════════════════════════
-//  DEMO SEARCH
-// ════════════════════════════════════════════════════════════
-function setAlgo(el) {
-  document.querySelectorAll('.algo-btn').forEach(b=>b.classList.remove('on'));
-  el.classList.add('on'); selAlgo=el.dataset.algo;
+async function refreshDemo() {
+  message('');
+  await loadItems();
+  if (demoVersion) await loadHNSW();
 }
 
-async function runSearch() {
-  const text=document.getElementById('qInput').value.trim(); if(!text)return;
-  const emb=textToEmbedding(text),k=parseInt(document.getElementById('kSlider').value);
-  const metric=document.getElementById('metric').value;
-  const url=`${API}/search?v=${emb.join(',')}&k=${k}&metric=${metric}&algo=${selAlgo}`;
-  try {
-    const r=await apiFetch(url), data=await r.json();
-    searchResults=data.results||[]; hitIds=new Set(searchResults.map(r=>r.id));
-    const us=data.latencyUs||0;
-    document.getElementById('latBig').textContent=us<1000?us+' μs':(us/1000).toFixed(2)+' ms';
-    document.getElementById('latSub').textContent=selAlgo.toUpperCase()+'  ·  '+metric+'  ·  k='+k;
-    if (searchResults.length>0){
-      let sx=0,sy=0,sw=0;
-      for (let i=0;i<Math.min(3,searchResults.length);i++){
-        const pt=pcaPoints.find(p=>p.item.id===searchResults[i].id);
-        if(pt){const w=1/(i+1);sx+=pt.x*w;sy+=pt.y*w;sw+=w;}
-      }
-      if(sw>0)queryPt={x:sx/sw+(Math.random()-.5)*.015,y:sy/sw+(Math.random()-.5)*.015};
+async function afterWrite() {
+  clearResults('Dataset changed. Run Search or Compare again.');
+  await loadItems();
+  if (demoVersion) await loadHNSW();
+}
+
+function setAlgo(button) {
+  if (selAlgo===button.dataset.algo) return;
+  document.querySelectorAll('.algo-btn').forEach(b=>{
+    b.classList.toggle('on',b===button);
+    b.setAttribute('aria-pressed',String(b===button));
+  });
+  selAlgo=button.dataset.algo;
+  clearResults();
+}
+
+function numericVector(input) {
+  const tokens=input.split(/\s*,\s*|\s+/);
+  const values=tokens.map(Number);
+  if (tokens.length!==demo.dimension || tokens.some(t=>!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) ||
+      values.some(v=>!Number.isFinite(v) || Math.abs(v)>demo.coordinateLimit))
+    throw new Error(`Enter exactly ${demo.dimension} finite numbers with magnitude at most ${demo.coordinateLimit}.`);
+  return values;
+}
+
+function buildRequest() {
+  if (!demoVersion) throw new Error('Refresh the vectors before searching.');
+  const mode=el('queryMode').value;
+  const k=Number(el('kSlider').value), metric=el('metric').value;
+  const params=new URLSearchParams({...demoVersion,k,metric});
+  if (mode==='stored') {
+    const id=el('sourceId').value;
+    if (!id) throw new Error('Choose a stored vector.');
+    params.set('sourceId',id);
+  } else {
+    const input=mode==='keyword'
+      ? el('qInput').value.trim().toLowerCase().replace(/\s+/g,' ')
+      : el('coordinates').value.trim();
+    if (!input) throw new Error(mode==='keyword' ? 'Enter a keyword to search.' : `Enter ${demo.dimension} coordinates.`);
+    const key=mode+':'+input;
+    if (key!==cachedInput) {
+      cachedVector=mode==='keyword' ? textToEmbedding(input) : numericVector(input);
+      cachedInput=key;
     }
-    renderResults(searchResults); drawVecChart(emb);
-  } catch(_){alert('Cannot reach the server. Please retry.');}
+    params.set('v',cachedVector.join(','));
+  }
+  if (el('excludeId').value) params.set('excludeId',el('excludeId').value);
+  return {params,k,metric,algo:selAlgo,vector:mode==='stored'?null:cachedVector,...demoVersion};
 }
 
-document.getElementById('qInput').addEventListener('keydown',e=>{if(e.key==='Enter')runSearch();});
+const formatDistance = d => Number(d.toPrecision(7)).toString();
+const elapsed = us => us<1000 ? us+' μs' : (us/1000).toFixed(2)+' ms';
+const methodLabel = m => methodNames[m.algo]+' · '+(m.exact?'Exact':'Approximate')
+  +(m.hnsw ? ` \u00b7 efSearch ${m.hnsw.effectiveEfSearch}` : '')
+  +(m.fullTraversal ? ' \u00b7 Full traversal' : '');
+
+function renderComparison(data) {
+  const max=Math.max(1,...data.methods.map(m=>m.latencyUs));
+  const colors={bruteforce:'var(--red)',kdtree:'#89dceb',hnsw:'var(--math)'};
+  el('benchSummary').textContent=`${data.metric} · k=${data.k} · rev ${data.revision}`;
+  el('benchBars').innerHTML=data.methods.map(method=>{
+    const hits=method.results.map((r,i)=>`#${i+1} ID ${r.id} · ${formatDistance(r.distance)}`);
+    return `<div class="brow">
+      <div class="blabel"><span style="color:${colors[method.algo]}">${methodLabel(method)}</span><span>${elapsed(method.latencyUs)}</span></div>
+      <div class="btrack"><div class="bfill" style="width:${Math.max(2,method.latencyUs/max*100)}%;background:${colors[method.algo]}"></div></div>
+      <div class="neighbors">${hits.join('<br>') || 'No eligible vectors'}</div>
+    </div>`;
+  }).join('');
+  el('benchSec').style.display='block';
+}
+
+function showQuery(data, method) {
+  searchResults=method.results;
+  hitIds=new Set(searchResults.map(r=>r.id));
+  el('latBig').textContent=elapsed(method.latencyUs);
+  el('latSub').textContent=`${methodLabel(method)} · ${data.metric} · k=${data.k} · rev ${data.revision}`;
+  el('queryVector').textContent=data.vector.join(', ');
+  const [x,y]=projectQuery(data.vector);
+  queryPt={x,y};
+  const b=plotBounds;
+  bounds={minX:Math.min(b.minX,x),maxX:Math.max(b.maxX,x),
+          minY:Math.min(b.minY,y),maxY:Math.max(b.maxY,y)};
+  renderResults(searchResults);
+  drawVecChart(data.vector);
+}
+
+async function runQuery(compare,build=false) {
+  clearResults('',true);
+  const id=requestId;
+  activeAction=compare?'compare':'search';
+  switchTab('search');
+  message(compare?'Comparing…':'Searching…');
+  try {
+    const q=buildRequest();
+    if (compare || q.algo==='hnsw') {
+      for (const [key,value] of graphParams(true)) q.params.set(key,value);
+      q.params.set('diagnostics','1');
+      if (build) q.params.set('build','1');
+    }
+    if (!compare) q.params.set('algo',q.algo);
+    const data=await demoJSON((compare?'/benchmark?':'/search?')+q.params);
+    if (id!==requestId) return;
+    if (data?.instanceId!==q.instanceId || data.revision!==q.revision)
+      throw Object.assign(new Error('Dataset version mismatch. Refresh the vectors.'),{status:409});
+    const rows=compare?data.methods:[data];
+    if (data.k!==q.k || data.metric!==q.metric ||
+        (data.sourceId ?? 0)!==Number(q.params.get('sourceId')) ||
+        (data.excludeId ?? 0)!==Number(q.params.get('excludeId')) ||
+        !Array.isArray(data.vector) ||
+        data.vector.length!==demo.dimension || !data.vector.every(Number.isFinite) ||
+        (q.vector && data.vector.some((n,i)=>Math.fround(n)!==Math.fround(q.vector[i]))) ||
+        !Array.isArray(rows) || rows.length!==(compare?demo.algorithms.length:1) ||
+        new Set(rows.map(m=>m.algo)).size!==rows.length ||
+        !rows.every(m=>demo.algorithms.includes(m.algo) && typeof m.exact==='boolean' &&
+          Number.isFinite(m.latencyUs) && Array.isArray(m.results) &&
+          m.results.length<=q.k && new Set(m.results.map(r=>r.id)).size===m.results.length &&
+          m.results.every(r=>Number.isInteger(r.id) &&
+            r.id!==data.excludeId && Number.isFinite(r.distance))))
+      throw new Error('Invalid query response. Please retry.');
+    const selected=rows.find(m=>m.algo===q.algo);
+    if (!selected) throw new Error('The server returned a different algorithm.');
+    if (compare || q.algo==='hnsw')
+      renderGraph(rows.find(m=>m.algo==='hnsw')?.hnsw,q.params);
+    showQuery(data,selected);
+    if (compare) renderComparison(data);
+    el('tab-search').scrollTop=0;
+    message('');
+  } catch (error) {
+    if (id!==requestId) return;
+    clearResults();
+    if (error.buildRequired) {
+      resetGraph();
+      el('buildGraph').hidden=false;
+      el('buildGraph').onclick=()=>runQuery(compare,true);
+    }
+    message(error.message,!demoVersion || error.status===409 || error.status===404);
+    if (error.status===409 || error.status===404) {
+      await loadItems();
+    }
+  }
+}
+
+function runSearch() { return runQuery(false); }
+function runBenchmark() { return runQuery(true); }
+
+el('queryMode').addEventListener('change',()=>{
+  const mode=el('queryMode').value;
+  el('qInput').hidden=mode!=='keyword';
+  el('coordinates').hidden=mode!=='numeric';
+  el('sourceId').hidden=mode!=='stored';
+  showEligibility();
+  clearResults();
+});
+for (const id of [...graphFields,'metric']) {
+  el(id).addEventListener(id==='metric'?'change':'input',()=>{
+    clearResults();
+    if (id!=='efSearch' && graphDefaults) resetGraph();
+  });
+}
+for (const id of ['sourceId','excludeId']) {
+  el(id).addEventListener('change',()=>{showEligibility();clearResults();});
+}
+for (const id of ['qInput','coordinates']) {
+  el(id).addEventListener('input',()=>clearResults());
+}
+el('qInput').addEventListener('keydown',e=>{if(e.key==='Enter')runSearch();});
+el('kSlider').addEventListener('input',()=>{
+  el('kLabel').textContent=el('kSlider').value;
+  clearResults(activeAction ? 'Adjusting k…' : '', !!activeAction);
+});
+el('kSlider').addEventListener('change',()=>{
+  if (activeAction) return runQuery(activeAction==='compare');
+});
 
 function renderResults(results) {
   if (!results||!results.length){document.getElementById('results').innerHTML='<div style="color:var(--muted);font-size:11px">No results</div>';return;}
   document.getElementById('results').innerHTML=results.map((r,i)=>{
-    const col=COL[r.category]||COL.default;
+    const col=colorOf(r);
     return `<div class="rcard" onmouseenter="hoverItem={id:${r.id}}" onmouseleave="hoverItem=null">
-      <div class="rrank">#${i+1} NEAREST</div>
+      <div class="rrank">#${i+1}  ·  ID ${r.id}</div>
       <div class="rmeta">${escapeHtml(r.metadata)}</div>
       <div class="rfoot">
         <span class="rcat" style="background:${col}18;color:${col};border:1px solid ${col}44">${escapeHtml(r.category.toUpperCase())}</span>
-        <span class="rdist">dist: ${r.distance.toFixed(5)}</span>
+        <span class="rdist">dist: ${formatDistance(r.distance)}</span>
         <button class="del" onclick="deleteItem(${r.id})">✕</button>
       </div>
     </div>`;
@@ -612,142 +1033,203 @@ function drawVecChart(emb) {
   const vc=document.getElementById('vecCvs'),W=vc.parentElement.clientWidth;
   vc.width=W;const vx=vc.getContext('2d');
   vx.clearRect(0,0,W,76);vx.fillStyle='#07070f';vx.fillRect(0,0,W,76);
-  const bw=(W-4)/DIMS;
-  for (let i=0;i<DIMS;i++){
-    const h=emb[i]*58,x=2+i*bw,col=DIM_COL[i];
-    vx.shadowColor=col;vx.shadowBlur=5;vx.fillStyle=col+'aa';vx.fillRect(x+1,63-h,bw-2,h);
+  const bw=(W-4)/demo.dimension;
+  const scale=emb.reduce((s,v)=>Math.max(s,Math.abs(v)),1), signed=emb.some(v=>v<0);
+  for (let i=0;i<demo.dimension;i++){
+    const group=demo.encoder.groups[Math.floor(i/demo.encoder.weights.length)];
+    const h=emb[i]/scale*(signed?28:58),x=2+i*bw,col=categoryColors.get(group.id);
+    vx.shadowColor=col;vx.shadowBlur=5;vx.fillStyle=col+'aa';vx.fillRect(x+1,(signed?34:63)-h,bw-2,h);
   }
   vx.shadowBlur=0;vx.font='8px monospace';vx.textAlign='center';
-  [['CS',0],['MATH',4],['FOOD',8],['SPORT',12]].forEach(([lbl,gi],i)=>{
-    vx.fillStyle=Object.values(COL)[i]+'77';vx.fillText(lbl,2+(gi+1.5)*bw,74);
+  const width=demo.encoder.weights.length*bw;
+  demo.encoder.groups.forEach(({id},i)=>{
+    vx.fillStyle=categoryColors.get(id)+'77';
+    vx.fillText(id.toUpperCase(),2+(i+.5)*width,74,width);
   });
   vx.textAlign='left';
 }
 
-async function runBenchmark() {
-  const text=document.getElementById('qInput').value.trim()||'binary tree algorithm';
-  const emb=textToEmbedding(text),metric=document.getElementById('metric').value;
-  try {
-    const r=await apiFetch(`${API}/benchmark?v=${emb.join(',')}&k=5&metric=${metric}`);
-    const d=await r.json();
-    document.getElementById('benchSec').style.display='block';
-    const mx=Math.max(d.bruteforceUs,d.kdtreeUs,d.hnswUs,1);
-    document.getElementById('benchBars').innerHTML=[
-      {lbl:'Brute Force',us:d.bruteforceUs,col:'#f38ba8'},
-      {lbl:'KD-Tree',    us:d.kdtreeUs,    col:'#89dceb'},
-      {lbl:'HNSW',       us:d.hnswUs,      col:'#b388ff'},
-    ].map(({lbl,us,col})=>{
-      const pct=Math.max((us/mx)*100,2),disp=us<1000?us+' μs':(us/1000).toFixed(2)+' ms';
-      return `<div class="brow"><div class="blabel"><span style="color:${col}">${lbl}</span><span style="color:var(--muted)">${disp}</span></div><div class="btrack"><div class="bfill" style="width:${pct}%;background:${col}"></div></div></div>`;
-    }).join('');
-  } catch(_) {}
+function configureGraph(defaults) {
+  if (!defaults || !graphFields.every(key=>Number.isInteger(defaults[key])))
+    throw new Error('Graph settings unavailable. Refresh the vectors.');
+  graphDefaults=defaults;
+  for (const key of graphFields) {
+    const field=el(key);
+    if (!field.value) field.value=String(defaults[key]);
+    field.min=key==='M'?defaults.minM:1;
+    field.max=key==='M'?defaults.maxM:defaults.maxBreadth;
+  }
+  resetGraph();
+}
+
+function resetGraph() {
+  el('efConstruction').min=el('M').value;
+  el('layers').textContent='';
+  el('graphStatus').textContent='';
+  el('graphHint').textContent=allItems.length>graphDefaults.autoBuildLimit
+    ? 'A missing or outdated graph needs an explicit build.'
+    : 'Search or Compare will load a matching graph.';
+}
+
+function graphParams(search=false) {
+  const params=new URLSearchParams({metric:el('metric').value});
+  for (const key of graphFields) {
+    if (!search && key==='efSearch') continue;
+    const field=el(key), value=Number(field.value);
+    if (!field.value || !Number.isInteger(value) || value<Number(field.min) || value>Number(field.max)) {
+      el('graphSettings').open=true;
+      throw new Error(`Enter a whole number from ${field.min} to ${field.max} for ${key}.`);
+    }
+    params.set(key,value);
+  }
+  return params;
+}
+
+function renderGraph(g,params) {
+  if (!g?.buildId || g.instanceId!==demoVersion.instanceId || g.revision!==demoVersion.revision ||
+      g.metric!==params.get('metric') || g.M!==Number(params.get('M')) ||
+      g.efConstruction!==Number(params.get('efConstruction')) ||
+      (params.has('efSearch') && (g.efSearch!==Number(params.get('efSearch')) ||
+        !Number.isInteger(g.effectiveEfSearch))) ||
+      !g.nodesPerLayer?.every(Number.isInteger) || !g.edgesPerLayer?.every(Number.isInteger))
+    throw new Error('Graph settings changed. Retry your search.');
+  const ready=`${g.metric} · M ${g.M} · efConstruction ${g.efConstruction}`;
+  el('graphHint').textContent='Ready · '+ready;
+  el('graphStatus').textContent=`${ready} · built in ${elapsed(g.buildUs)} · seed ${g.seed} · Build ${g.buildId}`
+    +(g.unreachable ? ` · ${g.unreachable} unreachable from the base entry` : '');
+  const maxN=g.nodesPerLayer[0];
+  el('layers').innerHTML=maxN ? g.nodesPerLayer.map((cnt,lyr)=>{
+    const pct=Math.max((cnt/maxN)*100,2),edg=g.edgesPerLayer[lyr];
+    return `<div class="lrow"><div class="lnum">L${lyr}</div><div class="ltrack"><div class="lfill" style="width:${pct}%"></div></div><div class="lcount">${cnt}n · ${edg}e</div></div>`;
+  }).join('') : 'Empty graph';
+  const t=g.diagnostics;
+  if (t) el('diagnostics').textContent=`Untimed replay · ${t.visitedNodes} nodes visited · ${t.distanceCount} distances · ${t.stopReason}`;
 }
 
 async function loadHNSW() {
+  const id=loadId, query=requestId;
   try {
-    const r=await apiFetch(API+'/hnsw-info'), d=await r.json();
-    const maxN=d.nodesPerLayer[0]||1;
-    document.getElementById('layers').innerHTML=d.nodesPerLayer.map((cnt,lyr)=>{
-      const pct=Math.max((cnt/maxN)*100,2),edg=d.edgesPerLayer[lyr]||0;
-      return `<div class="lrow"><div class="lnum">L${lyr}</div><div class="ltrack"><div class="lfill" style="width:${pct}%"></div></div><div class="lcount">${cnt}n · ${edg}e</div></div>`;
-    }).join('')||'<div style="color:var(--muted);font-size:11px">Empty</div>';
-  } catch(_) {}
+    const params=graphParams();
+    const graph=await demoJSON('/hnsw-info?'+params);
+    if (id===loadId && query===requestId) renderGraph(graph,params);
+  } catch(error) {
+    if (id===loadId && query===requestId) el('graphStatus').textContent=error.message;
+  }
+}
+
+async function insertDemoVector(metadata,category,embedding) {
+  const result=await demoJSON('/insert',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({metadata,category,embedding})
+  });
+  if (!Number.isInteger(result?.id)) throw new Error('Invalid insert response.');
+  await afterWrite();
+  return result.id;
 }
 
 async function addVector() {
-  const meta=document.getElementById('addMeta').value.trim(),cat=document.getElementById('addCat').value;
-  if(!meta)return;
-  const emb=textToEmbedding(meta+' '+cat);
+  const input=el('addMeta'), meta=input.value.trim();
+  if (!meta) return message('Enter a description to insert a vector.');
+  const cat=el('addCat').value;
   try {
-    await apiFetch(API+'/insert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({metadata:meta,category:cat,embedding:emb})});
-    document.getElementById('addMeta').value='';
-    await loadItems();loadHNSW();
-  } catch(_) {}
+    await insertDemoVector(meta,cat,textToEmbedding(meta+' '+cat));
+    if (input.value.trim()===meta) input.value='';
+  } catch(error) { message(error.message,true); }
 }
 
 async function deleteItem(id) {
   try {
-    await apiFetch(`${API}/delete/${id}`,{method:'DELETE'});
-    searchResults=searchResults.filter(r=>r.id!==id);hitIds.delete(id);
-    renderResults(searchResults);await loadItems();loadHNSW();
-  } catch(_) {}
+    // Give the local HTTP reader an explicit body length on keep-alive connections.
+    const data=await demoJSON('/delete/'+id,{method:'DELETE',body:API ? undefined : '{}'});
+    if (!data?.ok) {
+      await loadItems();
+      return message('This vector no longer exists.',true);
+    }
+    await afterWrite();
+  } catch(error) { message(error.message,true); }
 }
 
 // ════════════════════════════════════════════════════════════
 //  DOCUMENT MANAGEMENT
 // ════════════════════════════════════════════════════════════
+let modelRequest=0;
 async function checkModelStatus() {
+  const request=++modelRequest;
+  const box=el('ollamaStatus');
   try {
-    const r=await apiFetch(API+'/status'), d=await r.json();
-    const box=document.getElementById('ollamaStatus');
+    const d=await demoJSON('/status');
+    if (request!==modelRequest) return;
+    const provider=d.provider || demo?.documents.provider || 'Model';
+    badge.className=d.ollamaAvailable?'badge ok':'badge err';
+    badge.textContent=provider.toUpperCase()+(d.ollamaAvailable?' ✓':' ✗');
+    box.className='ollama-status '+(d.ollamaAvailable?'ok':'err');
+    box.style.whiteSpace='pre-line';
+    const settings=d.embedModel && d.genModel ? d : demo?.documents;
     if (d.ollamaAvailable) {
-      badge.className='badge ok'; badge.textContent=provider.toUpperCase()+' ✓';
-      box.className='ollama-status ok';
-      box.innerHTML=`<span style="color:var(--green)">● Online</span><br>`+
-        `Embed: <span style="color:var(--accent)">${d.embedModel}</span><br>`+
-        `Generate: <span style="color:var(--accent)">${d.genModel}</span><br>`+
-        `Dims: <span style="color:var(--muted)">${d.docDims||'(first insert sets this)'}</span><br>`+
-        `Documents: <span style="color:var(--text)">${d.docCount}</span>`;
+      box.textContent=`Online\nEmbed · ${d.embedModel}\nGenerate · ${d.genModel}\nDimensions · ${d.docDims||'Awaiting insert'}\nDocuments · ${d.docCount}`;
     } else {
-      badge.className='badge err'; badge.textContent=provider.toUpperCase()+' ✗';
-      box.className='ollama-status err';
-      box.innerHTML=API ? 'SageMaker connection unavailable. Try again shortly.' : `<span style="color:var(--red)">● Offline</span><br><br>`+
-        `To enable RAG features:<br>`+
-        `<span style="color:var(--muted)">1. Install from ollama.com<br>`+
-        `2. ollama pull nomic-embed-text<br>`+
-        `3. ollama pull llama3.2</span>`;
+      box.textContent=provider+' is offline. Vector search is available independently.';
+      if (!API && settings) box.textContent+=`\nCheck that ${settings.embedModel} and ${settings.genModel} are installed.`;
     }
   } catch(_) {
-    badge.className = 'badge err';
-    badge.textContent = 'RETRY CONNECTION';
-    badge.onclick = () => { checkModelStatus(); loadItems().then(loadHNSW); };
-    document.getElementById('ollamaStatus').textContent = 'Server unavailable. Click the header badge to retry.';
+    if (request!==modelRequest) return;
+    badge.className='badge err';
+    badge.textContent='RETRY CONNECTION';
+    box.textContent='Server unavailable. Click the header badge to retry.';
   }
 }
+badge.onclick=()=>{ checkModelStatus(); if (!demoVersion) refreshDemo(); };
 
 async function insertDocument() {
   const title=document.getElementById('docTitle').value.trim();
   const text=document.getElementById('docText').value.trim();
   const btn=document.getElementById('insertDocBtn');
   const status=document.getElementById('insertStatus');
+  status.style.color='';
   if(!title||!text){status.textContent='⚠ Need both a title and text.';return;}
 
   btn.disabled=true; btn.textContent='Embedding…';
-  status.innerHTML='<span style="color:var(--muted)">Embedding with nomic-embed-text…</span>';
+  status.textContent=demo ? 'Embedding with '+demo.documents.embedModel+'…' : 'Embedding…';
 
   try {
-    const r=await apiFetch(API+'/doc/insert',{
+    const d=await demoJSON('/doc/insert',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({title,text})
     });
-    const d=await r.json();
-    if (d.error) {
-      status.innerHTML=`<span style="color:var(--red)">✗ ${escapeHtml(d.error)}</span>`;
-    } else {
-      status.innerHTML=`<span style="color:var(--green)">✓ Inserted ${d.chunks} chunk(s) · ${d.dims}D embeddings</span>`;
-      document.getElementById('docTitle').value='';
-      document.getElementById('docText').value='';
-
-          // The visualizer uses a separate 16D projection of the document.
-          const emb16 = textToEmbedding(title + ' ' + text);
-          const marker = await apiFetch(API+'/insert', {
-            method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({metadata: title, category: 'doc', embedding: emb16})
-          }).then(r => r.json());
-          if (marker.id) sessionStorage.setItem('marker-' + marker.id, JSON.stringify(d.ids));
-          loadItems().then(loadHNSW);
-
-      loadDocList(); checkModelStatus();
+    if (!Number.isInteger(d?.chunks) || d.chunks<1 || !Number.isInteger(d.dims) || d.dims<1)
+      throw new Error('Invalid insert response. Refresh documents before retrying.');
+    status.style.color='var(--green)';
+    status.textContent=`✓ Inserted ${d.chunks} chunk(s) · ${d.dims}D embeddings`;
+    if (el('docTitle').value.trim()===title && el('docText').value.trim()===text) {
+      el('docTitle').value='';
+      el('docText').value='';
     }
-  } catch(_) {
-    status.innerHTML='<span style="color:var(--red)">✗ Server error</span>';
+    await loadDocList(); checkModelStatus();
+  } catch(error) {
+    status.style.color='var(--red)';
+    status.textContent=error.message;
   }
   btn.disabled=false; btn.textContent='⚡ EMBED & INSERT';
 }
 
+// Project chunks onto the demo axes only after fitting PCA to demo vectors.
+function projectDocuments() {
+  pcaPoints=pcaPoints.filter(pt=>!pt.chunkId);
+  if (!demoVersion) return;
+  for (const doc of documents) {
+    const [x,y]=projectQuery(textToEmbedding(doc.title+' '+doc.preview));
+    pcaPoints.push({x,y,chunkId:doc.id,item:{id:'chunk-'+doc.id,overlay:true,category:'Document',metadata:doc.title}});
+  }
+}
+
 async function loadDocList() {
+  const token=++docLoadId;
   try {
-    const r=await apiFetch(API+'/doc/list'), docs=await r.json();
+    const docs=await demoJSON('/doc/list');
+    if (token!==docLoadId) return;
+    if (!Array.isArray(docs)) throw new Error('Invalid document list.');
+    documents=docs;
+    projectDocuments();
     document.getElementById('docCountLabel').textContent=docs.length;
     if (!docs.length) {
       document.getElementById('docList').innerHTML='<div style="color:var(--muted);font-size:11px">No documents yet.</div>';
@@ -762,22 +1244,22 @@ async function loadDocList() {
           <button class="del" onclick="deleteDoc(${d.id})">✕</button>
         </div>
       </div>`).join('');
-  } catch(_) {}
+  } catch(error) {
+    if (token!==docLoadId) return;
+    el('docCountLabel').textContent='?';
+    el('docList').textContent=error.message;
+  }
 }
 
 async function deleteDoc(id) {
   try {
-    await apiFetch(`${API}/doc/delete/${id}`,{method:'DELETE'});
-    for (const item of allItems.filter(i => i.category === 'doc')) {
-      const key = 'marker-' + item.id;
-      const ids = JSON.parse(sessionStorage.getItem(key) || '[]');
-      if (!ids.includes(id)) continue;
-      const remaining = ids.filter(n => n !== id);
-      if (remaining.length) sessionStorage.setItem(key, JSON.stringify(remaining));
-      else { sessionStorage.removeItem(key); await deleteItem(item.id); }
-    }
-    loadDocList(); checkModelStatus();
-  } catch(_) {}
+    const result=await demoJSON('/doc/delete/'+id,{method:'DELETE',body:API ? undefined : '{}'});
+    documents=documents.filter(doc=>doc.id!==id);
+    hitIds.delete('chunk-'+id);
+    projectDocuments();
+    el('insertStatus').textContent=result.ok?'':'This chunk is no longer available.';
+    await loadDocList(); checkModelStatus();
+  } catch(error) { el('insertStatus').textContent=error.message; }
 }
 
 // ════════════════════════════════════════════════════════════
@@ -789,7 +1271,7 @@ document.getElementById('ragQuestion').addEventListener('keydown',e=>{
 
 async function askAI() {
   const question=document.getElementById('ragQuestion').value.trim();
-  if(!question)return;
+  if (!question || el('askBtn').disabled) return;
   const k=parseInt(document.getElementById('ragK').value);
   const btn=document.getElementById('askBtn');
   btn.disabled=true; btn.textContent='Thinking…';
@@ -809,87 +1291,341 @@ async function askAI() {
   history.scrollTop=history.scrollHeight;
 
   // Reuse retrieval from the answer to avoid a second paid embedding.
+  const plotRequest=requestId, docRequest=docLoadId;
   function showMatches(data) {
+    if (!demoVersion || requestId!==plotRequest || docRequest!==docLoadId) return;
     if (data.contexts && data.contexts.length > 0) {
       hitIds = new Set();
       let sx=0, sy=0, sw=0;
       data.contexts.forEach((ctx, i) => {
-        // Match the RAG chunk title back to the visualizer document metadata
-        const pt = pcaPoints.find(p => p.item.category === 'doc' && ctx.title.startsWith(p.item.metadata));
+        const pt = pcaPoints.find(p => p.chunkId===ctx.id);
         if (pt) {
           hitIds.add(pt.item.id);
           const w = 1/(i+1); sx += pt.x*w; sy += pt.y*w; sw += w;
         }
       });
-      if (sw > 0) queryPt = {x: sx/sw + (Math.random()-.5)*.015, y: sy/sw + (Math.random()-.5)*.015};
+      if (sw > 0) queryPt = {x:sx/sw, y:sy/sw};
     } else {
       hitIds = new Set();
-      // Fallback: If no RAG docs match, visually move the star to the 16D semantic space anyway!
-      const emb16 = textToEmbedding(question);
-      apiFetch(`${API}/search?v=${emb16.join(',')}&k=3&metric=cosine&algo=hnsw`)
-        .then(res2=>res2.json())
-        .then(data2 => {
-          if (data2.results && data2.results.length>0) {
-            let sx=0,sy=0,sw=0;
-            for (let i=0;i<Math.min(3,data2.results.length);i++) {
-              const pt=pcaPoints.find(p=>p.item.id===data2.results[i].id);
-              if(pt){const w=1/(i+1);sx+=pt.x*w;sy+=pt.y*w;sw+=w;}
-            }
-            if(sw>0) queryPt={x:sx/sw+(Math.random()-.5)*.015,y:sy/sw+(Math.random()-.5)*.015};
-          }
-        }).catch(()=>{});
+      const [x,y]=projectQuery(textToEmbedding(question));
+      queryPt={x,y};
     }
   }
 
   try {
-    const r=await apiFetch(API+'/doc/ask',{
+    const d=await demoJSON('/doc/ask',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({question,k})
     });
-    const d=await r.json();
+    if (typeof d?.answer!=='string' || !Array.isArray(d.contexts))
+      throw new Error('Invalid answer from the server. Please retry.');
     thinkDiv.remove();
-
     const aDiv=document.createElement('div'); aDiv.className='chat-a';
+    showMatches(d);
+    // Build answer block with typewriter
+    aDiv.innerHTML=`<div class="chat-a-label">🤖 ${escapeHtml(d.model||'llm')}</div>`+
+      `<div class="chat-a-text" id="typeTarget"></div>`+
+      `<div class="chat-ctx">`+
+        `<div class="chat-ctx-label">RETRIEVED CONTEXT (${d.contexts.length} chunks)</div>`+
+        d.contexts.map((c,i)=>`<span class="ctx-chip" onclick="toggleCtx(${i})">#${i+1} ${escapeHtml(c.title)} · ${c.distance.toFixed(3)}</span>`+
+          `<div class="ctx-expand" id="ctx-${i}">${escapeHtml(c.text)}</div>`).join('')+
+      `</div>`;
+    history.appendChild(aDiv);
 
-    if (d.error) {
-      aDiv.innerHTML=`<div class="chat-a-label">ERROR</div><div class="chat-a-text" style="color:var(--red)">${escapeHtml(d.error)}</div>`;
-    } else {
-      showMatches(d);
-      // Build answer block with typewriter
-      aDiv.innerHTML=`<div class="chat-a-label">🤖 ${d.model||'llm'}</div>`+
-        `<div class="chat-a-text" id="typeTarget"></div>`+
-        `<div class="chat-ctx">`+
-          `<div class="chat-ctx-label">RETRIEVED CONTEXT (${d.contexts.length} chunks)</div>`+
-          d.contexts.map((c,i)=>`<span class="ctx-chip" onclick="toggleCtx(${i})">#${i+1} ${escapeHtml(c.title)} · ${c.distance.toFixed(3)}</span>`+
-            `<div class="ctx-expand" id="ctx-${i}">${escapeHtml(c.text)}</div>`).join('')+
-        `</div>`;
-      history.appendChild(aDiv);
-
-      // Typewriter effect
-      const target=aDiv.querySelector('#typeTarget');
-      target.classList.add('typing');
-      const full=d.answer; let i=0;
-      const timer=setInterval(()=>{
-        if(i>=full.length){clearInterval(timer);target.classList.remove('typing');return;}
-        const chunk=full.slice(i,i+3); target.textContent+=chunk; i+=3;
-        history.scrollTop=history.scrollHeight;
-      },18);
-    }
-
-    if (!d.error) { /* already appended above */ }
-    else history.appendChild(aDiv);
-
+    // Typewriter effect
+    const target=aDiv.querySelector('#typeTarget');
+    target.classList.add('typing');
+    const full=d.answer; let i=0;
+    const timer=setInterval(()=>{
+      if(i>=full.length){clearInterval(timer);target.classList.remove('typing');return;}
+      const chunk=full.slice(i,i+3); target.textContent+=chunk; i+=3;
+      history.scrollTop=history.scrollHeight;
+    },18);
+    if (el('ragQuestion').value.trim()===question) el('ragQuestion').value='';
   } catch(e) {
     thinkDiv.remove();
     const err=document.createElement('div');err.className='chat-a';
-    err.innerHTML='<div class="chat-a-label">ERROR</div><div class="chat-a-text" style="color:var(--red)">The server could not respond. Please retry.</div>';
+    err.textContent='Error · '+e.message;
     history.appendChild(err);
   }
-
-  document.getElementById('ragQuestion').value='';
   btn.disabled=false; btn.textContent='🤖 ASK AI';
   history.scrollTop=history.scrollHeight;
 }
+
+// Local numeric data stays separate from the demo projection and its requests.
+const collectionPanel=el('collections');
+let catalog, currentCollection;
+const valueOf=id=>el(id).value;
+const collectionPath=()=>'/collections/'+encodeURIComponent(currentCollection.collectionId);
+const collectionVersion=()=>({instanceId:currentCollection.instanceId,revision:currentCollection.revision});
+
+function collectionMessage(message='',error=false) {
+  el('cStatus').textContent=message;
+  el('cStatus').dataset.error=String(error);
+}
+function clearCollectionOutput() {
+  el('cResults').replaceChildren();
+  el('cRetry').hidden=true;
+  collectionMessage();
+}
+function optionsFor(id,values,label=x=>x) {
+  el(id).replaceChildren(...values.map(x=>new Option(label(x),x)));
+}
+function editorMode() {
+  const editing=!!valueOf('cEdit');
+  el('cSave').textContent=editing?'Update record':'Insert batch';
+  el('cDelete').hidden=!editing;
+  el('cEntryLabel').textContent=currentCollection.dimension+' coordinates '+(editing?'for this record':'per line, separated by commas');
+}
+function sourceMode() {
+  const stored=!!valueOf('cQuerySource');
+  el('cQuery').hidden=stored;
+  el('cExcludeBox').hidden=!stored;
+}
+function methodMode() {
+  const method=valueOf('cMethod');
+  el('cBuild').hidden=!catalog.indexTypes.includes(method);
+  el('cBreadth').hidden=el('cGraphOptions').hidden=method!=='hnsw';
+}
+function resetEditor() {
+  el('cEdit').value='';
+  el('cVectors').value=el('cMetadata').value=el('cCategory').value='';
+  editorMode();
+}
+
+async function loadCollection(id,preserve=false) {
+  if (!preserve) {
+    // A failed switch must never send edits to the previously selected collection.
+    currentCollection=null;
+    el('cWorkspace').hidden=true;
+  }
+  const base='/collections/'+encodeURIComponent(id);
+  const [view,state]=await Promise.all([demoJSON(base+'/vectors'),demoJSON(base+'/indexes')]);
+  if (state.instanceId!==view.instanceId || state.revision!==view.revision)
+    throw new Error('Collection changed while refreshing. Refresh again.');
+  if (view.collectionId!==id || state.collectionId!==id)
+    throw new Error('Unexpected collection. Refresh and try again.');
+  if (preserve && view.instanceId!==currentCollection.instanceId) {
+    currentCollection=null;
+    el('cWorkspace').hidden=true;
+    throw new Error('This collection was replaced. Refresh to load the new records.');
+  }
+  const edit=preserve?valueOf('cEdit'):'', source=preserve?valueOf('cQuerySource'):'';
+  currentCollection=view;
+  el('cWorkspace').hidden=false;
+  el('createCollection').hidden=true;
+  el('cVersion').textContent=`${view.count} vectors · ${view.dimension}D · rev ${view.revision}`;
+  el('cSourceInfo').textContent=view.source+' · '+view.metric+' default';
+  for (const [control,placeholder,selected] of [['cEdit','Add records',edit],['cQuerySource','Enter coordinates',source]]) {
+    const select=el(control);
+    select.replaceChildren(new Option(placeholder,''));
+    for (const row of view.records)
+      select.append(new Option('ID '+row.id+(row.metadata?' · '+row.metadata:''),String(row.id)));
+    if (selected && !view.records.some(row=>String(row.id)===selected))
+      select.append(new Option('ID '+selected+' · unavailable',selected));
+    select.value=selected;
+  }
+  if (!preserve) {
+    resetEditor();
+    el('cQuery').value='';
+    el('cExclude').checked=false;
+    el('cMetric').value=view.metric;
+    el('cMethod').selectedIndex=0;
+    el('cK').value=catalog.defaultK;
+    el('cK').max=catalog.maxK;
+    el('cEf').value=graphDefaults.efSearch;
+    el('cEf').max=graphDefaults.maxBreadth;
+    el('cM').min=graphDefaults.minM;
+    el('cM').max=graphDefaults.maxM;
+    el('cM').value=graphDefaults.M;
+    el('cConstruction').value=graphDefaults.efConstruction;
+    el('cConstruction').max=graphDefaults.maxBreadth;
+    el('cSeed').value=catalog.defaultSeed;
+    el('cSeed').max=catalog.maxSeed;
+  }
+  el('cQuery').placeholder='Enter '+view.dimension+' coordinates';
+  editorMode(); sourceMode(); methodMode();
+  el('cResults').replaceChildren();
+  const list=el('cIndexes');
+  list.replaceChildren();
+  if (!state.indexes.length) list.textContent='No indexes yet. Brute Force is available.';
+  for (const b of state.indexes.reverse()) {
+    const line=document.createElement('div');
+    line.textContent=`${methodNames[b.type]} · ${b.metric} · ${b.state} · rev ${b.revision} · ${elapsed(b.buildUs)}`
+      +(b.type==='hnsw'?` \u00b7 M ${b.M} \u00b7 efConstruction ${b.efConstruction} \u00b7 seed ${b.seed}`:'')
+      +(b.message?' \u00b7 '+b.message:'')+' \u00b7 '+b.buildId;
+    list.append(line);
+  }
+}
+
+async function loadCatalog(selected) {
+  catalog=await demoJSON('/collections');
+  optionsFor('cDefaultMetric',catalog.metrics);
+  optionsFor('cMetric',catalog.metrics);
+  optionsFor('cMethod',catalog.algorithms,key=>methodNames[key]);
+  el('cSource').value=catalog.defaultSource;
+  const picker=el('collectionPicker');
+  picker.replaceChildren(...catalog.collections.map(c=>new Option(c.name,c.collectionId)));
+  if (selected && catalog.collections.some(c=>c.collectionId===selected)) picker.value=selected;
+  if (picker.value) await loadCollection(picker.value);
+  else {
+    currentCollection=null;
+    el('createCollection').hidden=false;
+    el('cWorkspace').hidden=true;
+  }
+}
+
+async function collectionAction(action) {
+  if (collectionPanel.inert) return;
+  collectionPanel.inert=true;
+  clearCollectionOutput();
+  try { await action(); }
+  catch (error) {
+    if (error.code==='version_conflict' && currentCollection) {
+      const previous=currentCollection;
+      try {
+        await loadCollection(previous.collectionId,true);
+        collectionMessage('Collection changed. Latest revision '+currentCollection.revision+'. Review your inputs.',true);
+        if (previous.instanceId===currentCollection.instanceId) {
+          el('cRetry').hidden=false;
+          el('cRetry').onclick=()=>collectionAction(action);
+        }
+      } catch (refreshError) { collectionMessage(refreshError.message,true); }
+    } else collectionMessage(error.message,true);
+  } finally { collectionPanel.inert=false; }
+}
+
+function sendCollection(path,method,body) {
+  return demoJSON(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+}
+
+function vectorLine(line) {
+  const tokens=line.trim().split(/\s*,\s*|\s+/);
+  if (tokens.length!==currentCollection.dimension ||
+      tokens.some(x=>!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(x) || !Number.isFinite(Number(x))))
+    throw new Error('Enter exactly '+currentCollection.dimension+' finite numbers per vector.');
+  return tokens.map(Number);
+}
+
+async function changeCollection(remove=false) {
+  const id=valueOf('cEdit');
+  const body=collectionVersion();
+  if (remove && !id) throw new Error('Select a record first.');
+  if (!remove) {
+    const records=valueOf('cVectors').trim().split(/\r?\n/).map(line=>({
+      vector:vectorLine(line),metadata:valueOf('cMetadata'),category:valueOf('cCategory')
+    }));
+    if (id && records.length!==1) throw new Error('Update one vector at a time.');
+    if (id) body.record=records[0];
+    else body.records=records;
+  }
+  const path=collectionPath()+'/vectors'+(id?'/'+id:'');
+  const result=await sendCollection(path,remove?'DELETE':id?'PUT':'POST',body);
+  resetEditor();
+  await loadCollection(currentCollection.collectionId,true);
+  collectionMessage(remove?'Deleted ID '+result.id:id?'Updated ID '+result.id:'Inserted IDs '+result.ids.join(', '));
+}
+
+async function buildIndex() {
+  const type=valueOf('cMethod');
+  collectionMessage('Building '+methodNames[type]+'…');
+  const body={...collectionVersion(),type,metric:valueOf('cMetric')};
+  if (type==='hnsw') {
+    if (!valueOf('cSeed')) throw new Error('Enter a seed.');
+    Object.assign(body,{M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),
+      seed:Number(valueOf('cSeed'))});
+  }
+  const result=await sendCollection(collectionPath()+'/indexes','POST',body);
+  await loadCollection(currentCollection.collectionId,true);
+  collectionMessage(methodNames[type]+' · '+result.state+(result.message?' \u00b7 '+result.message:''),result.state!=='Ready');
+}
+
+async function queryCollection(compare) {
+  const source=Number(valueOf('cQuerySource'));
+  const body={...collectionVersion(),metric:valueOf('cMetric'),k:Number(valueOf('cK'))};
+  if (source) {
+    body.sourceId=source;
+    if (el('cExclude').checked) body.excludeId=source;
+  } else body.vector=vectorLine(valueOf('cQuery'));
+  const method=algorithm=>algorithm==='hnsw'?{algorithm,efSearch:Number(valueOf('cEf'))}:{algorithm};
+  if (compare) body.methods=catalog.algorithms.map(method);
+  else Object.assign(body,method(valueOf('cMethod')));
+  const response=await sendCollection(collectionPath()+(compare?'/compare':'/search'),'POST',body);
+  if (response.instanceId!==body.instanceId || response.revision!==body.revision)
+    throw Object.assign(new Error('Collection version changed.'),{code:'version_conflict'});
+  const results=el('cResults');
+  for (const row of compare?response.methods:[response]) {
+    const line=document.createElement('div');
+    const title=document.createElement('strong');
+    title.textContent=methodNames[row.algorithm];
+    line.append(title);
+    if (row.status==='error') {
+      line.className='missing';
+      line.append(' · '+row.message);
+    } else {
+      line.append(' · '+(row.exact?'Exact':'Approximate')+' · '+elapsed(row.latencyUs));
+      if (row.effectiveEfSearch) line.append(' · efSearch '+row.effectiveEfSearch);
+      if (row.recall!=null) line.append(' · Recall '+(row.recall*100).toFixed(1)+'%');
+      if (row.shortfall) line.append(' · Short by '+row.shortfall);
+      if (row.missingIds?.length) line.append(' · Missed IDs '+row.missingIds.join(', '));
+      const neighbors=document.createElement('div');
+      neighbors.textContent=row.results.map(r=>'ID '+r.id+' ('+formatDistance(r.distance)+')').join(' · ') || 'No matches';
+      line.append(neighbors);
+      if (row.buildId) {
+        const build=document.createElement('div');
+        build.className='hint';
+        build.textContent='Build '+row.buildId;
+        line.append(build);
+      }
+    }
+    results.append(line);
+  }
+}
+
+el('openCollections').onclick=()=>{
+  collectionPanel.showModal();
+  collectionAction(()=>loadCatalog(valueOf('collectionPicker')));
+};
+el('closeCollections').onclick=()=>collectionPanel.close();
+el('newCollection').onclick=()=>{
+  clearCollectionOutput();
+  el('createCollection').hidden=false;
+  el('cWorkspace').hidden=true;
+  el('cName').focus();
+};
+el('collectionPicker').onchange=()=>collectionAction(()=>loadCollection(valueOf('collectionPicker')));
+el('refreshCollections').onclick=()=>collectionAction(()=>loadCatalog(valueOf('collectionPicker')));
+el('createCollection').onsubmit=event=>{
+  event.preventDefault();
+  collectionAction(async()=>{
+    const created=await sendCollection('/collections','POST',{
+      name:valueOf('cName').trim(),dimension:Number(valueOf('cDims')),
+      metric:valueOf('cDefaultMetric'),source:valueOf('cSource').trim()
+    });
+    el('cName').value=el('cDims').value='';
+    await loadCatalog(created.collectionId);
+  });
+};
+el('cEdit').onchange=()=>{
+  clearCollectionOutput();
+  const item=currentCollection.records.find(row=>String(row.id)===valueOf('cEdit'));
+  resetEditor();
+  if (item) {
+    el('cEdit').value=String(item.id);
+    el('cVectors').value=item.vector.join(', ');
+    el('cCategory').value=item.category;
+    el('cMetadata').value=item.metadata;
+    editorMode();
+  }
+};
+el('cQuerySource').onchange=sourceMode;
+el('cMethod').onchange=methodMode;
+el('cWorkspace').addEventListener('input',clearCollectionOutput);
+el('cSave').onclick=()=>collectionAction(()=>changeCollection());
+el('cDelete').onclick=()=>collectionAction(()=>changeCollection(true));
+el('cBuild').onclick=()=>collectionAction(buildIndex);
+el('cSearch').onclick=()=>collectionAction(()=>queryCollection(false));
+el('cCompare').onclick=()=>collectionAction(()=>queryCollection(true));
 
 function toggleCtx(i) {
   const el=document.getElementById('ctx-'+i);
@@ -900,7 +1636,7 @@ function toggleCtx(i) {
 //  BOOT
 // ════════════════════════════════════════════════════════════
 resize(); drawFrame();
-loadItems().then(loadHNSW);
+refreshDemo();
 checkModelStatus();
 </script>
 </body>

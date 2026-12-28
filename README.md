@@ -46,7 +46,7 @@ Implements **HNSW**, **KD-Tree**, and **Brute Force** search algorithms side-by-
 | Feature | Description |
 |---|---|
 | **3 Search Algorithms** | HNSW (production-grade), KD-Tree, Brute Force — run all three and compare speed |
-| **3 Distance Metrics** | Cosine similarity, Euclidean distance, Manhattan distance |
+| **3 Distance Metrics** | Cosine distance, Euclidean distance, Manhattan distance |
 | **16D Demo Vectors** | 20 pre-loaded semantic vectors across 4 categories (CS, Math, Food, Sports) |
 | **2D PCA Scatter Plot** | Live visualization of semantic space — watch clusters form |
 | **Real Document Embedding** | Paste any text → Ollama embeds it with `nomic-embed-text` (768D) |
@@ -180,6 +180,9 @@ g++ -std=c++17 -D_WIN32_WINNT=0x0A00 -O2 -static main.cpp -o db.exe -lws2_32 -lc
 ```
 
 This produces `db.exe`. The Windows version flag makes the file APIs used by `httplib.h` available to MinGW.
+Keep `main.cpp`, `vector_engine.h`, `collections.h`, `collection_api.h`, `httplib.h` and `json.hpp` together. The server still compiles from one translation unit. Strict collection requests use the vendored [nlohmann JSON 3.11.3 header](https://github.com/nlohmann/json/releases/tag/v3.11.3) with its [MIT notice](json.LICENSE.MIT). No system JSON package is required.
+
+For a local Linux build, use `g++ -std=c++17 -O2 -pthread main.cpp -o graphvdb`. The hosted Docker build also enables OpenSSL and links libssl and libcrypto.
 
 > **Troubleshooting:**
 > - `g++: command not found` → MSYS2 not in PATH, redo Step 1 point 5
@@ -196,18 +199,14 @@ ollama serve
 ```
 *(If Ollama is already in the system tray, skip this)*
 
-**Terminal 2** — Start the VectorDB server:
+**Terminal 2** — Start the server from the project folder containing `index.html` and `demo.json`.
 ```powershell
 ./db
 ```
 
-You should see:
+With the default port and local model configuration, the server prints
 ```
-=== VectorDB Engine ===
-http://localhost:8080
-20 demo vectors | 16 dims | HNSW+KD-Tree+BruteForce
-Ollama: ONLINE
-  embed model: nomic-embed-text  gen model: llama3.2
+GraphVDB on port 8080 using local Ollama
 ```
 
 **Open your browser** and go to:
@@ -215,29 +214,97 @@ Ollama: ONLINE
 http://localhost:8080
 ```
 
+### Optional configuration
+
+Vector search and local numeric collections work without Ollama. Set environment variables in the server terminal before starting the process. Restarting clears in-memory changes.
+
+- The default [demo.json](demo.json) contains the 20 starter items and the keyword encoder. To use a different dataset, copy the file and set `$env:GRAPHVDB_DEMO_FILE = 'my-demo.json'`. Use a unique ID for each group and reference that ID in each item's category. The number of groups times the number of weights determines the required vector length. The server validates the file at startup. The browser reads the settings and records from the API. Only include public data in a hosted demo.
+- Local model settings default to `OLLAMA_URL=http://127.0.0.1:11434`, `OLLAMA_EMBED_MODEL=nomic-embed-text`, `OLLAMA_EMBED_DIMS=768` and `OLLAMA_GEN_MODEL=llama3.2`. Set the embedding dimension to the output width of the chosen model. The hosted inference gateway uses its own approved models.
+
 ---
+
+## Offline regression checks
+
+From the repository root, run the following with Python 3 and a C++17 `g++` toolchain. No models, cloud credentials or Python packages are required.
+
+```sh
+python tests/phase00.py
+```
+
+Each run creates a fresh directory under `build/evidence/`. It compiles the engine tests, the normal server and a separate test server, uses disposable loopback ports and stops its own processes. A failed build or check exits nonzero. The existing `db.exe` is never used.
+
+- `tests/vector_tests.cpp` exercises the engine without HTTP. It checks known neighbors, distances, ties, empty indexes, versioning, exclusions, stored-vector precision and deletion.
+- `tests/collection_tests.cpp` checks isolation, competing writes, superseded builds, pinned reads, resets and balanced-tree rankings. `tests/collection_api.py` exercises the collection endpoints against the real server. The browser suite includes `tests/collection_browser.py` for the local controls, conflict retries and document overlays.
+- `tests/hnsw_tests.cpp` removes successive entry points until the graph is empty, compares survivors with a fresh graph and checks build reuse. It prints every missed ID against Brute Force on the same 48 seeded queries at four search breadths. The document fixture also exercises the nine-to-ten chunk transition directly with fixed vectors.
+- `tests/exact_tests.cpp` compares Brute Force and KD-Tree against an independent full scan on E1–E3 and 128 seeded datasets. It checks IDs in order and allows an absolute distance error of 0.00001. On a mismatch it prints the seed, insertion order, query, exclusions and both rankings.
+- `tests/vector_api.py` checks the starter IDs, 20 × 16 dimensions, all nine method and metric pairs, the HNSW default, graph and benchmark fields, malformed queries, stale requests and temporary writes. It never calls `/status`. To target a separate fresh disposable instance, run `python tests/vector_api.py http://127.0.0.1:18080` with its actual port.
+- `tests/rag_api.py` launches `tests/rag_server.cpp` with a loopback model double. It checks the original document responses, prompt, session isolation, quotas and model downtime. It runs the existing AI smoke test against that double. The 768D inputs and Bluebird 47 response are synthetic. This does not measure model quality.
+
+The JavaScript gateway, query and static build tests run separately with `npm test` after `npm ci`. They write `dist/index.html` using a test origin. Rebuild with the intended `BACKEND_URL` before using that output. Run `node --test tests/query.test.mjs` for just the inline UI handlers, including delayed replies and errors. The Python runner retains its Phase 00 filename and runs the expanded native and HTTP regression suites.
+
+For the browser regression suite, use Python Playwright and an installed Chrome browser. This dependency is only used for testing. The suite checks the KD-Tree traversal label in Search and Compare on both builds.
+
+```powershell
+python -m pip install playwright
+python tests/phase01.py --channel chrome
+```
+
+Use `--channel msedge` for Edge or omit the flag for Playwright's installed Chromium. The suite builds both servers and a separate static page under `build/evidence/phase01-browser-*/`. It runs headlessly with fresh browser sessions, redirects the static page's test API origin to loopback and simulates a model outage. It saves query responses and screenshots for each page. The tests cover repeated requests, stored IDs, exclusions, numeric input, delayed replies, writes, deleted sources and reloads.
+
+For focused builds, these commands assume an empty `build/check` directory. The engine needs no HTTP or TLS libraries.
+
+```powershell
+g++ -std=c++17 -O2 tests/vector_tests.cpp -o build/check/vector_tests.exe
+./build/check/vector_tests.exe
+g++ -std=c++17 -O2 tests/exact_tests.cpp -o build/check/exact_tests.exe
+./build/check/exact_tests.exe
+g++ -std=c++17 -D_WIN32_WINNT=0x0A00 -O2 -static tests/rag_server.cpp -o build/check/rag_server.exe -lws2_32 -lcrypt32
+python tests/rag_api.py build/check/rag_server.exe
+```
+
+For the Linux production build with OpenSSL development headers, use the same source inputs and compiler flags as the Dockerfile.
+
+```sh
+g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto -o build/check/graphvdb
+```
 
 ## Using the Application
 
 ### Tab 1: Search (Demo Vectors)
 
-- Type any concept in the search box: `binary tree`, `sushi`, `basketball`, `calculus`
-- Choose your algorithm: **HNSW**, **KD-Tree**, or **Brute Force**
-- Choose distance metric: **Cosine**, **Euclidean**, or **Manhattan**
-- Click **⚡ SEARCH** — results appear with distances, the matching point glows on the scatter plot
-- Click **▶ COMPARE ALL ALGOS** to run all 3 algorithms and compare their speed
+1. Choose **Keywords**, **16 coordinates** or **Use stored vector**. Try `binary tree`, enter 16 comma- or space-separated numbers, or choose an ID. Keywords ignore capitalization and repeated whitespace.
+2. Optionally exclude a record. A stored query includes its own record unless you exclude that ID.
+3. Choose **HNSW**, **KD-Tree** or **Brute Force**. Set the distance metric and the number of neighbors. Lower distances are closer.
+4. Click **Search** to see the query coordinates, revision, method and ranked IDs. Changing the slider reuses the vector and reruns the active action.
+5. Click **Compare All Algos** to see all three rankings and timings for the same query and data. The selected method supplies the detailed cards. After a write or a version conflict, run a new search or comparison.
 
-**The scatter plot** shows all 20 vectors projected to 2D using PCA. Notice how the 4 semantic categories (CS, Math, Food, Sports) form distinct clusters — this is what "semantic similarity" looks like visually.
+Brute Force and KD-Tree return exact results for all three metrics. They rank by distance, then by smaller ID on a tie. Both skip the excluded ID before ranking and return all eligible records when fewer than k remain. HNSW is approximate and remains the default.
+
+Open **HNSW settings** to adjust the graph. A different metric, M, construction breadth or seed needs a matching build. Each workspace keeps up to six recent builds for its current revision. After a write, the next graph request uses the surviving records. Through 100 vectors this is automatic. Above that size, select **Build graph and retry** or run **Brute Force** separately.
+
+Changing **efSearch** reuses the current build. Try 10, 25, 50 and 100 with the same stored ID and compare the ranked IDs with Brute Force. The method label shows the effective breadth. The graph panel reports construction time and an untimed replay with distinct visited nodes, distance evaluations and the base-layer stop reason. The search timer excludes both construction and replay.
+
+**The scatter plot** fits PCA to the current demo records. Its legend uses the groups from the active configuration. The starter dataset has 20 vectors in four categories.
+
+### Local collections
+
+Open **Collections** in the local header. Create a named collection with its dimension, vector source and default metric. Each collection has its own records and ID sequence. Numeric collections work without a model. They live in memory until the local server stops. Hosted sessions keep the legacy demo and document tools.
+
+1. Enter one vector per line, with comma-separated coordinates. Metadata and category apply to the whole batch. To replace or delete one record, select its ID under **Action**.
+2. Enter query coordinates or select a stored ID. Brute Force works immediately. Select KD-Tree or HNSW and click **Build index** for the selected metric. Adjust the optional graph settings before building.
+3. Select **Search** for one method or **Compare all** for ordered results and recall. Missing and stale indexes appear alongside the methods that succeeded. Rebuild after a write. If another writer wins, review the latest revision and retained draft before choosing **Retry with latest revision**.
 
 ### Tab 2: Documents (Real Embeddings)
 
-This uses Ollama to generate **real 768-dimensional embeddings** from any text.
+Document markers are display-only overlays keyed by chunk ID. Opening Documents loads the current chunks. Adding or removing chunks leaves the demo vectors, revision, PCA axes and search rankings unchanged.
+
+The default local setup uses Ollama to generate 768-dimensional embeddings.
 
 1. Type a title (e.g., `Operating Systems Notes`)
 2. Paste any text — lecture notes, textbook paragraphs, Wikipedia articles
 3. Click **⚡ EMBED & INSERT**
 4. Long documents are automatically split into overlapping 250-word chunks
-5. Each chunk gets its own embedding and is stored in a separate HNSW index
+5. The server validates every chunk's embedding before storing the batch in the document collection. A failed embedding leaves the collection unchanged.
 
 ### Tab 3: Ask AI (RAG Pipeline)
 
@@ -245,15 +312,16 @@ This uses Ollama to generate **real 768-dimensional embeddings** from any text.
 2. Type a question about your documents
 3. Click **🤖 ASK AI**
 
-What happens behind the scenes:
+With the default local models, retrieval works as follows.
 ```
 1. Your question → embedded with nomic-embed-text (768D vector)
-2. HNSW search → finds 3 most semantically similar chunks
+2. Cosine search → scans below 10 chunks and uses HNSW from 10 onward
+   Up to 3 chunks by default, with distance at most 0.7
 3. Retrieved chunks → sent as context to llama3.2
-4. llama3.2 → generates an answer based only on your documents
+4. llama3.2 → answers with relevant context or general knowledge
 ```
 
-The answer streams in with a typewriter effect. Click the **context chips** to see exactly which chunks the AI used.
+The page displays the returned answer with a typewriter effect. Click the **context chips** to inspect the chunks sent to the model.
 
 ---
 
@@ -262,6 +330,8 @@ The answer streams in with a typewriter effect. Click the **context chips** to s
 The server exposes a full REST API at `http://localhost:8080`.
 
 ### Demo Vector Endpoints
+
+Search defaults to HNSW, cosine distance and five results. Lower distances are closer. The legacy demo returns a cosine distance of 1 if either vector has zero or near-zero norm.
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -273,6 +343,65 @@ The server exposes a full REST API at `http://localhost:8080`.
 | `GET` | `/hnsw-info` | HNSW graph structure and layer stats |
 | `GET` | `/stats` | Database statistics |
 
+#### HNSW parameters
+
+`/items?versioned=1` returns `hnswDefaults` with the starting values, limits and automatic build cutoff. Use `/hnsw-info`, `/search` or `/benchmark` with optional construction settings.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `metric` | cosine | Use cosine, euclidean or manhattan for both links and queries |
+| `M` | 16 | 2–64 connections per upper layer, twice as many at the base |
+| `efConstruction` | 200 | Build breadth from M through 4096 |
+| `seed` | 42 | Unsigned 32-bit level generator seed |
+| `build` | 0 | Set to 1 to allow a missing build above the automatic cutoff |
+
+On the two query routes, `efSearch` accepts 1–4096 and defaults to 50. Effective breadth is at least k plus one when excluding an ID, or at least k otherwise. Use `diagnostics=1` to replay the search after timing. For example, `/benchmark?sourceId=1&metric=euclidean&efSearch=25&diagnostics=1` returns graph details under the HNSW method's `hnsw` field. A single search returns the same field at the top level.
+
+Each build reports its ID, workspace, revision, settings, construction time, entry point and layers. `payloadBytes` counts vector coordinates and stored links only. `components` counts weakly connected base-layer groups. `unreachable` counts nodes that directed base links cannot reach from the entry. A disconnected candidate is discarded without evicting a working graph. HTTP 422 with `buildRequired: true` means a current build needs explicit permission. An invalid graph returns HTTP 422 with the reason.
+
+#### Repeat a search against the same data
+
+Get `/items?versioned=1` for the item list, `instanceId` and `revision` under one lock. Plain `/items` still returns the original array with coordinates rounded to four decimals. `/stats` also reports the version. The instance changes with the workspace lifetime. Each successful demo insert or delete increments its revision, including the starter inserts.
+
+The versioned response includes a `demo` object with the dimension, encoder, algorithms, metrics, defaults, limits and document model settings. Both `/search` and `/benchmark` take exactly one of `v` (one comma-separated number per dimension, 16 by default) or `sourceId` (a positive ID resolved at full precision). Optional fields include `excludeId`, `k` (1–100, default 5), `metric`, `instanceId` and `revision`. Send both version fields to detect a reset even when counts and revisions coincide. Search selects one `algo`, while the benchmark runs all three.
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+$view = Invoke-RestMethod "$base/items?versioned=1"
+$query = "sourceId=1&excludeId=1&metric=euclidean&k=3&instanceId=$($view.instanceId)&revision=$($view.revision)"
+Invoke-RestMethod "$base/search?$query&algo=hnsw"
+Invoke-RestMethod "$base/benchmark?$query"
+```
+
+Both responses include `vector`, `metric`, `k`, the version and any supplied IDs. Search returns `algo`, `exact`, `fullTraversal`, `latencyUs` and ordered `results`. Compare includes those fields in each entry of `methods` and retains the legacy timing and count fields. The server sets `fullTraversal` when KD-Tree visits both branches for cosine distance.
+
+The demo rejects malformed requests with HTTP 400, missing IDs with 404 and stale versions with 409. Errors include an `error` message. Refresh the item list before retrying a changed dataset.
+
+### Local collection API
+
+Use JSON bodies. `GET /collections` returns the catalog, supported algorithms, metrics and defaults. Create with `POST /collections` and a body such as `{"name":"demo2","dimension":2,"source":"fixture","metric":"euclidean"}`. Use the returned `collectionId` for the base path `/collections/{collectionId}`. Names must be unique in a workspace.
+
+Include the last returned `instanceId` and `revision` at the top level of every request body below, including DELETE. The GET routes need no body. Retrieve fresh state on a conflict. A new instance invalidates older handles even at an equal revision.
+
+| Route under the base path | Additional fields and behavior |
+| --- | --- |
+| `GET /vectors` | Collection details with count, highest ID and complete records including insertion position |
+| `POST /vectors` | `records` is a nonempty array of objects containing `vector` and optional `id`, `category` and `metadata`. Returns `ids` in batch order. |
+| `PUT /vectors/{id}` | `record` contains the full replacement vector, category and metadata. The ID and insertion position stay fixed. |
+| `DELETE /vectors/{id}` | Retires the ID. A second delete at the new revision returns 404 without a write. |
+| `POST /indexes` | `type` is `kdtree` or `hnsw`. Supply `metric` and optionally `seed`. HNSW also accepts `M` and `efConstruction`. |
+| `GET /indexes` | Lists build IDs, source versions, settings and states. Building, Ready, Stale and Failed are distinct. |
+| `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. |
+| `POST /compare` | Replace the algorithm fields with an ordered `methods` array, for example `[{"algorithm":"bruteforce"},{"algorithm":"kdtree"}]`. Each method can include its search settings. |
+
+Both query operations accept `metric` (defaults to the collection metric), `excludeId` and an optional exact category `filter` such as `{"category":"cs"}`. Results report the executed algorithm, version, exactness, actual result count as `effectiveK`, shortfall, distances and build ID when applicable. HNSW can return fewer matches within its breadth. Compare computes recall against the eligible Brute Force IDs and returns `missingIds`. An empty reference has null recall.
+
+Each successful batch, replacement or delete advances the revision once. Explicit positive IDs must exceed the previous high-water mark. Automatic IDs follow any explicit IDs reserved in that batch. Inputs must fit finite float32 coordinates at the declared dimension. Cosine rejects zero vectors, including during builds on data originally stored with another metric.
+
+Build requests wait for completion while other clients can read status and publish changes. Only a validated build matching the current instance and revision can become Ready. A failed build reports a message. An earlier compatible build stays usable. Queries without a build ID select the latest ready match for the algorithm and metric.
+
+Invalid input returns 400, missing resources 404 and stale versions, duplicate names or unavailable builds 409. Errors include `code`, `field` and `message`. Compare keeps successful rows and reports missing builds per method. See [the executable API examples](tests/collection_api.py).
+
 ### Document & RAG Endpoints
 
 | Method | Endpoint | Body | Description |
@@ -280,6 +409,7 @@ The server exposes a full REST API at `http://localhost:8080`.
 | `POST` | `/doc/insert` | `{"title":"...","text":"..."}` | Embed and store document |
 | `GET` | `/doc/list` | — | List all stored documents |
 | `DELETE` | `/doc/delete/:id` | — | Delete document chunk |
+| `POST` | `/doc/search` | `{"question":"...","k":3}` | Retrieve chunk IDs, titles and distances without generating an answer |
 | `POST` | `/doc/ask` | `{"question":"...","k":3}` | RAG: retrieve + generate |
 | `GET` | `/status` | — | Ollama status and model info |
 
@@ -303,22 +433,28 @@ curl -X POST http://localhost:8080/doc/ask `
 
 ```
 VectorDB/
-├── main.cpp        ← C++ backend (HNSW, KD-Tree, BruteForce, REST API, RAG)
+├── main.cpp        ← HTTP handlers, workspaces, document store and model client
+├── demo.json       ← Starter vectors, category labels and keyword encoder settings
+├── collections.h   ← Versioned records, immutable builds and pinned queries
+├── collection_api.h ← Local collection handlers and strict input validation
+├── json.hpp        ← Pinned nlohmann JSON header
+├── vector_engine.h ← Metrics, BruteForce, KDTree, HNSW and VectorDB
+├── tests/          ← Engine, HTTP, model fixtures, smoke and gateway checks
 ├── httplib.h       ← Single-header HTTP server library (cpp-httplib)
 ├── index.html      ← Frontend (PCA scatter plot, chat UI, benchmark)
 └── README.md       ← This file
 ```
 
-### Architecture (main.cpp)
+### Architecture
 
 ```
-BruteForce          O(N·d)      Exact, baseline
-KDTree              O(log N)    Exact, axis-aligned partitioning
+BruteForce          Exact scan with a bounded heap of up to k neighbors
+KDTree              Exact spatial search with full traversal for cosine
 HNSW                O(log N)    Approximate, multilayer small-world graph
 
 VectorDB            Unified interface over all 3 (16D demo vectors)
-DocumentDB          HNSW-only index for real Ollama embeddings (768D)
-OllamaClient        HTTP client → /api/embeddings + /api/generate
+DocumentDB          BruteForce and HNSW for 768D document embeddings
+ModelClient         HTTP client for local Ollama or the hosted inference gateway
 ```
 
 ---
@@ -329,7 +465,7 @@ OllamaClient        HTTP client → /api/embeddings + /api/generate
 
 Nodes are inserted into a multilayer graph. Each node randomly gets assigned a maximum layer. Layer 0 has all nodes with many connections; higher layers have fewer nodes (exponentially fewer) with longer-range connections.
 
-**Insert:** Start at the top layer, greedily find the nearest node, drop a layer, repeat. At each layer from your assigned max down to 0, run a beam search (ef_construction=200) and connect to the M nearest neighbors bidirectionally.
+**Insertion** starts with a greedy descent. From the new node's highest shared layer down to the base, the build explores candidates using efConstruction. It adds links in both directions and prunes each node to the layer capacity. Pruning can leave one-way links.
 
 **Search:** Same greedy descent from top layer. At layer 0, expand to ef nearest candidates using a priority queue.
 
@@ -337,13 +473,11 @@ Nodes are inserted into a multilayer graph. Each node randomly gets assigned a m
 
 ### KD-Tree (K-Dimensional Tree)
 
-Binary space partitioning. Each node splits space along one dimension (cycling through all dimensions). Search prunes entire subtrees when the closest possible point in that subtree can't beat the current best — the "ball within hyperslab" check.
+Each node splits the data along one axis. For Euclidean and Manhattan distance, the tree can skip the far branch when the heap is full and the gap to the split exceeds the worst retained distance. On equality it checks both branches because a smaller ID could win the tie.
 
-**Weakness:** Degrades with high dimensions (curse of dimensionality). Works well for ≤20D, becomes close to brute force at 768D.
+For cosine distance, two points with very different coordinates can point in the same direction. The tree visits both branches and the website shows **Full traversal**.
 
-### Why HNSW Wins at High Dimensions
-
-KD-Tree pruning relies on axis-aligned distance bounds. In high dimensions, almost all the space is near the boundary of the hypersphere — no subtrees get pruned. HNSW's graph-based approach doesn't have this problem.
+As dimensions increase, the split bound can become less useful. Compare timings on your own data before choosing an index.
 
 ---
 
@@ -365,9 +499,9 @@ If llama3.2 is too slow on your laptop, switch to the 1B model:
 ollama pull llama3.2:1b
 ```
 
-Then edit [main.cpp](main.cpp) line where `genModel` is set:
-```cpp
-std::string genModel = "llama3.2:1b";   // change this
+Start the local server with the new model in the same PowerShell session.
+```powershell
+$env:OLLAMA_GEN_MODEL = 'llama3.2:1b'
+./db
 ```
-Recompile and restart.
 

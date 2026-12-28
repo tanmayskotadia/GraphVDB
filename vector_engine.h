@@ -1,0 +1,752 @@
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <mutex>
+#include <list>
+#include <memory>
+#include <limits>
+#include <iostream>
+#include <unordered_set>
+#include <queue>
+#include <random>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+// =====================================================================
+//  DATA TYPES
+// =====================================================================
+
+struct VectorItem {
+    int id;
+    std::string metadata;
+    std::string category;
+    std::vector<float> emb;
+    std::uint64_t position = 0;
+};
+
+using Record = std::shared_ptr<const VectorItem>;
+
+using Score = long double;
+using DistFn = Score (*)(const std::vector<float>&, const std::vector<float>&);
+using Neighbor = std::pair<Score, int>; // Distance, then stable ID.
+
+inline void validateVector(const std::vector<float>& v, size_t dims) {
+    if (v.empty() || v.size() != dims ||
+        !std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); }))
+        throw std::invalid_argument("Expected " + std::to_string(dims) + " finite coordinates");
+}
+
+// Keep float32 storage. Accumulate and rank without rounding to display precision.
+inline Score euclidean(const std::vector<float>& a, const std::vector<float>& b) {
+    if (a.size() != b.size()) throw std::invalid_argument("Dimension mismatch");
+    Score sum = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const Score d = Score(a[i]) - b[i];
+        sum += d*d;
+    }
+    if (!std::isfinite(sum)) throw std::invalid_argument("Nonfinite coordinate");
+    return std::sqrt(sum);
+}
+
+inline Score cosineDistance(const std::vector<float>& a, const std::vector<float>& b, bool legacy) {
+    if (a.size() != b.size()) throw std::invalid_argument("Dimension mismatch");
+    Score dot = 0, na = 0, nb = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const Score x = a[i], y = b[i];
+        dot += x*y;
+        na += x*x;
+        nb += y*y;
+    }
+    if (!std::isfinite(na) || !std::isfinite(nb)) throw std::invalid_argument("Nonfinite coordinate");
+    if (legacy && (na < 1e-9 || nb < 1e-9)) return 1;
+    if (na == 0 || nb == 0) throw std::invalid_argument("Cosine requires nonzero vectors");
+    // Divide before the square root so equivalent angles keep the same score.
+    const Score squared = std::min(1.L, (dot * dot) / (na * nb));
+    return 1 - std::copysign(std::sqrt(squared), dot);
+}
+
+inline Score cosine(const std::vector<float>& a, const std::vector<float>& b) {
+    return cosineDistance(a, b, true);
+}
+
+inline Score collectionCosine(const std::vector<float>& a, const std::vector<float>& b) {
+    return cosineDistance(a, b, false);
+}
+
+inline Score manhattan(const std::vector<float>& a, const std::vector<float>& b) {
+    if (a.size() != b.size()) throw std::invalid_argument("Dimension mismatch");
+    Score sum = 0;
+    for (size_t i = 0; i < a.size(); ++i) sum += std::abs(Score(a[i]) - b[i]);
+    if (!std::isfinite(sum)) throw std::invalid_argument("Nonfinite coordinate");
+    return sum;
+}
+
+inline DistFn getDistFn(const std::string& m) {
+    if (m == "cosine") return cosine;
+    if (m == "manhattan") return manhattan;
+    if (m == "euclidean") return euclidean;
+    throw std::invalid_argument("Unsupported metric");
+}
+
+// The largest (distance, ID) pair is the first one to replace.
+class TopK {
+    std::vector<Neighbor> heap;
+    size_t limit;
+public:
+    explicit TopK(int k) : limit(k) {
+        if (k < 1) throw std::invalid_argument("k must be positive");
+        heap.reserve(limit);
+    }
+
+    bool full() const { return heap.size() == limit; }
+    Score worstDistance() const { return heap.front().first; }
+
+    void offer(Neighbor candidate) {
+        if (full()) {
+            if (candidate >= heap.front()) return;
+            std::pop_heap(heap.begin(), heap.end());
+            heap.back() = candidate;
+        } else heap.push_back(candidate);
+        std::push_heap(heap.begin(), heap.end());
+    }
+
+    std::vector<Neighbor> sorted() {
+        std::sort_heap(heap.begin(), heap.end());
+        return std::move(heap);
+    }
+};
+
+// =====================================================================
+//  BRUTE FORCE
+// =====================================================================
+
+class BruteForce {
+    std::vector<Record> items;
+public:
+    void insert(const VectorItem& v) { insert(std::make_shared<const VectorItem>(v)); }
+    void insert(const Record& v) {
+        validateVector(v->emb, items.empty() ? v->emb.size() : items.front()->emb.size());
+        items.push_back(v);
+    }
+
+    std::vector<Neighbor> knn(const std::vector<float>& q, int k, DistFn dist,
+                              int excluded = 0) const {
+        validateVector(q, items.empty() ? q.size() : items.front()->emb.size());
+        TopK best(k);
+        for (const auto& v : items)
+            if (v->id != excluded) best.offer({dist(q, v->emb), v->id});
+        return best.sorted();
+    }
+
+    void remove(int id) {
+        items.erase(std::remove_if(items.begin(), items.end(),
+            [id](const Record& v){ return v->id == id; }), items.end());
+    }
+};
+
+// =====================================================================
+//  KD-TREE
+// =====================================================================
+
+struct KDNode {
+    Record item;
+    KDNode* left  = nullptr;
+    KDNode* right = nullptr;
+    explicit KDNode(const Record& v) : item(v) {}
+};
+
+class KDTree {
+    KDNode* root = nullptr;
+    int dims;
+
+    void destroy(KDNode* n) {
+        if (!n) return;
+        destroy(n->left);
+        destroy(n->right);
+        delete n;
+    }
+
+    KDNode* ins(KDNode* n, const Record& v, int d) {
+        if (!n) return new KDNode(v);
+        int ax = d % dims;
+        if (v->emb[ax] < n->item->emb[ax]) n->left  = ins(n->left,  v, d+1);
+        else                              n->right = ins(n->right, v, d+1);
+        return n;
+    }
+
+    void visit(const KDNode* n, const std::vector<float>& q, int depth,
+               DistFn dist, int excluded, TopK& best, const std::optional<std::string>& category) const {
+        if (!n) return;
+        if (n->item->id != excluded && (!category || n->item->category == *category))
+            best.offer({dist(q, n->item->emb), n->item->id});
+
+        // Excluded nodes still partition the search space.
+        const int axis = depth % dims;
+        const Score gap = Score(q[axis]) - n->item->emb[axis];
+        visit(gap < 0 ? n->left : n->right, q, depth+1, dist, excluded, best, category);
+
+        // A split gap cannot bound cosine distance. At equality a smaller ID can win.
+        if (fullTraversal(dist) || !best.full() || std::abs(gap) <= best.worstDistance())
+            visit(gap < 0 ? n->right : n->left, q, depth+1, dist, excluded, best, category);
+    }
+
+public:
+    explicit KDTree(int d) : dims(d) {
+        if (d < 1) throw std::invalid_argument("Dimensions must be positive");
+    }
+    ~KDTree() { destroy(root); }
+
+    static bool fullTraversal(DistFn dist) {
+        return dist != euclidean && dist != manhattan;
+    }
+
+    void insert(const VectorItem& v) { insert(std::make_shared<const VectorItem>(v)); }
+    void insert(const Record& v) {
+        validateVector(v->emb, dims);
+        root = ins(root, v, 0);
+    }
+
+    std::vector<Neighbor> knn(const std::vector<float>& q, int k, DistFn dist,
+                              int excluded = 0, const std::optional<std::string>& category = {}) const {
+        validateVector(q, dims);
+        TopK best(k);
+        visit(root, q, 0, dist, excluded, best, category);
+        return best.sorted();
+    }
+
+    // Median order keeps a sorted numeric import from forming a linear chain.
+    void buildBalanced(std::vector<Record> items) {
+        if (root) throw std::logic_error("Expected a new tree");
+        auto build = [&](auto&& self, KDNode*& node, auto first, auto last, int depth) -> void {
+            if (first == last) return;
+            const int axis = depth % dims;
+            auto mid = first + (last - first)/2;
+            std::nth_element(first, mid, last, [axis](const Record& a, const Record& b) {
+                const float x=a->emb[axis], y=b->emb[axis];
+                return x != y ? x < y : a->id < b->id;
+            });
+            node = new KDNode(*mid);
+            self(self, node->left, first, mid, depth+1);
+            self(self, node->right, mid+1, last, depth+1);
+        };
+        build(build, root, items.begin(), items.end(), 0);
+    }
+
+    void rebuild(const std::vector<Record>& items) {
+        for (const auto& v : items) validateVector(v->emb, dims);
+        destroy(root);
+        root = nullptr;
+        for (const auto& v : items) root = ins(root, v, 0);
+    }
+};
+
+// =====================================================================
+//  HNSW — Hierarchical Navigable Small World
+// =====================================================================
+
+struct HnswSettings {
+    static constexpr int minM = 2, maxM = 64, maxBreadth = 4096;
+    int M = 16, efConstruction = 200;
+    std::uint32_t seed = 42;
+
+    void validate() const {
+        if (M < minM || M > maxM)
+            throw std::invalid_argument("M is outside the supported range");
+        if (efConstruction < M || efConstruction > maxBreadth)
+            throw std::invalid_argument("efConstruction must be at least M and within the supported range");
+    }
+};
+
+struct HnswTrace {
+    std::unordered_set<int> visited;
+    std::size_t distanceCount = 0;
+    std::string stopReason = "empty";
+};
+
+class HNSW {
+    struct Node {
+        Record item;
+        int maxLyr;
+        std::vector<std::vector<int>> nbrs;
+    };
+
+    std::unordered_map<int, Node> G;
+    HnswSettings settings;
+    DistFn dist;
+    float mL;
+    int topLayer = -1, entryPt = -1;
+    std::mt19937 rng;
+
+    int randLevel() {
+        std::uniform_real_distribution<float> u(0.0f, 1.0f);
+        return int(-std::log(std::max(u(rng), std::numeric_limits<float>::min())) * mL);
+    }
+
+    int capacity(int layer) const { return layer ? settings.M : 2 * settings.M; }
+
+    std::vector<Neighbor> searchLayer(const std::vector<float>& q, int ep, int ef,
+                                      int layer, HnswTrace* trace = nullptr) const {
+        std::unordered_set<int> seen{ep};
+        std::priority_queue<Neighbor, std::vector<Neighbor>, std::greater<>> candidates;
+        std::priority_queue<Neighbor> found;
+        auto measure = [&](int id) -> Neighbor {
+            if (trace) {
+                trace->visited.insert(id);
+                ++trace->distanceCount;
+            }
+            return {dist(q, G.at(id).item->emb), id};
+        };
+
+        if (trace) trace->stopReason = "candidates exhausted";
+        candidates.push(measure(ep));
+        found.push(candidates.top());
+        while (!candidates.empty()) {
+            auto [score, id] = candidates.top();
+            candidates.pop();
+            if (int(found.size()) >= ef && score > found.top().first) {
+                if (trace) trace->stopReason = "distance bound";
+                break;
+            }
+            for (int next : G.at(id).nbrs.at(layer)) {
+                if (!seen.insert(next).second) continue;
+                auto candidate = measure(next);
+                if (int(found.size()) < ef || candidate < found.top()) {
+                    candidates.push(candidate);
+                    found.push(candidate);
+                    if (int(found.size()) > ef) found.pop();
+                }
+            }
+        }
+        std::vector<Neighbor> result(found.size());
+        for (auto it = result.rbegin(); it != result.rend(); ++it) {
+            *it = found.top();
+            found.pop();
+        }
+        return result;
+    }
+
+public:
+    explicit HNSW(DistFn distance = cosine, HnswSettings config = {})
+        : settings(config), dist(distance), rng(config.seed) {
+        settings.validate();
+        mL = 1.0f / std::log(float(settings.M));
+    }
+
+    void insert(const VectorItem& item) { insert(std::make_shared<const VectorItem>(item)); }
+    void insert(const Record& record) {
+        const auto& item = *record;
+        const int id = item.id;
+        const int level = randLevel();
+        if (!G.emplace(id, Node{record, level, std::vector<std::vector<int>>(level + 1)}).second)
+            throw std::invalid_argument("Duplicate graph ID");
+        int ep = entryPt;
+        for (int layer = topLayer; layer > level; --layer)
+            ep = searchLayer(item.emb, ep, 1, layer).front().second;
+        for (int layer = std::min(topLayer, level); layer >= 0; --layer) {
+            auto neighbors = searchLayer(item.emb, ep, settings.efConstruction, layer);
+            ep = neighbors.front().second;
+            const int limit = capacity(layer);
+            auto& selected = G.at(id).nbrs.at(layer);
+            for (auto candidate : neighbors) {
+                if (int(selected.size()) == limit) break;
+                const int other = candidate.second;
+                selected.push_back(other);
+                auto& node = G.at(other);
+                auto& links = node.nbrs.at(layer);
+                links.push_back(id);
+                if (int(links.size()) > limit) {
+                    std::vector<Neighbor> ranked;
+                    for (int next : links)
+                        ranked.emplace_back(dist(node.item->emb, G.at(next).item->emb), next);
+                    std::sort(ranked.begin(), ranked.end());
+                    links.clear();
+                    for (int i = 0; i < limit; ++i) links.push_back(ranked[i].second);
+                }
+            }
+        }
+        if (level > topLayer) { topLayer = level; entryPt = id; }
+    }
+
+    std::vector<Neighbor> knn(const std::vector<float>& q, int k, int ef,
+                              HnswTrace* trace = nullptr) const {
+        if (trace) *trace = {};
+        if (entryPt == -1) return {};
+        int ep = entryPt;
+        for (int layer = topLayer; layer > 0; --layer)
+            ep = searchLayer(q, ep, 1, layer, trace).front().second;
+        auto hits = searchLayer(q, ep, std::max(ef, k), 0, trace);
+        if (int(hits.size()) > k) hits.resize(k);
+        return hits;
+    }
+
+    void remove(int id) {
+        if (!G.count(id)) return;
+        for (auto& [nid, nd] : G)
+            for (auto& layer : nd.nbrs)
+                layer.erase(std::remove(layer.begin(), layer.end(), id), layer.end());
+        G.erase(id);
+        if (entryPt == id) {
+            entryPt = topLayer = -1;
+            for (auto& [nid, nd] : G) if (nd.maxLyr > topLayer) {
+                entryPt = nid;
+                topLayer = nd.maxLyr;
+            }
+        }
+    }
+
+    struct Summary {
+        int topLayer = -1, entryPoint = -1, nodeCount = 0;
+        int components = 0, unreachable = 0;
+        std::size_t payloadBytes = 0;
+        std::vector<int> nodesPerLayer, edgesPerLayer;
+    };
+    struct GraphInfo : Summary {
+        struct NV { int id; std::string metadata, category; int maxLyr; };
+        struct EV { int src, dst, lyr; };
+        std::vector<NV> nodes;
+        std::vector<EV> edges;
+    };
+
+    // Validate every endpoint before publishing. Pruning can leave one-way
+    // links, so count weak components and entry reachability separately.
+    GraphInfo getInfo(bool details = true) const {
+        GraphInfo gi;
+        gi.topLayer = topLayer;
+        gi.entryPoint = entryPt;
+        gi.nodeCount = int(G.size());
+        gi.nodesPerLayer.resize(std::max(topLayer + 1, 1));
+        gi.edgesPerLayer.resize(gi.nodesPerLayer.size());
+        if (G.empty()) {
+            if (entryPt != -1 || topLayer != -1) throw std::logic_error("Invalid empty graph");
+            return gi;
+        }
+        if (G.at(entryPt).maxLyr != topLayer) throw std::logic_error("Invalid entry");
+        std::unordered_map<int, std::vector<int>> incoming;
+        for (const auto& [id, nd] : G) {
+            if (details) gi.nodes.push_back({id, nd.item->metadata, nd.item->category, nd.maxLyr});
+            gi.payloadBytes += nd.item->emb.size() * sizeof(float);
+            for (int layer = 0; layer <= nd.maxLyr; ++layer) {
+                ++gi.nodesPerLayer.at(layer);
+                const auto& links = nd.nbrs.at(layer);
+                if (int(links.size()) > capacity(layer)) throw std::logic_error("Degree exceeded");
+                gi.payloadBytes += links.size() * sizeof(int);
+                for (int other : links) {
+                    const auto& back = G.at(other).nbrs.at(layer);
+                    if (id == other) throw std::logic_error("Self link");
+                    if (!layer) incoming[other].push_back(id);
+                    if (id < other || std::find(back.begin(), back.end(), id) == back.end()) {
+                        ++gi.edgesPerLayer[layer];
+                        if (details) gi.edges.push_back({id, other, layer});
+                    }
+                }
+            }
+        }
+        std::unordered_set<int> seen;
+        auto visit = [&](int start, bool weak) {
+            std::vector<int> pending{start};
+            while (!pending.empty()) {
+                int id = pending.back();
+                pending.pop_back();
+                if (!seen.insert(id).second) continue;
+                const auto& links = G.at(id).nbrs.at(0);
+                pending.insert(pending.end(), links.begin(), links.end());
+                if (weak && incoming.count(id)) {
+                    const auto& back = incoming.at(id);
+                    pending.insert(pending.end(), back.begin(), back.end());
+                }
+            }
+        };
+        visit(entryPt, false);
+        gi.unreachable = gi.nodeCount - int(seen.size());
+        seen.clear();
+        for (const auto& pair : G) if (!seen.count(pair.first)) {
+            ++gi.components;
+            visit(pair.first, true);
+        }
+        return gi;
+    }
+
+    std::size_t size() const { return G.size(); }
+};
+
+// =====================================================================
+//  VECTOR DATABASE  (demo index)
+// =====================================================================
+
+class VectorDB {
+    std::unordered_map<int, Record> store;
+    BruteForce bf;
+    KDTree     kdt;
+    std::mutex mu;
+    int nextId = 1;
+    std::uint64_t revision = 0;
+    // Opaque identity for this workspace lifetime, independent of the graph seed.
+public:
+    static std::string newInstance() {
+        std::random_device random;
+        std::string id;
+        for (int i = 0; i < 4; ++i) {
+            if (i) id += '-';
+            id += std::to_string(random());
+        }
+        return id;
+    }
+private:
+    const std::string instanceId = newInstance();
+
+public:
+    static constexpr std::size_t demoLimit = 100;
+    static constexpr float coordinateLimit = 1e10f;
+    static constexpr int defaultK = 5, maxK = 100;
+    static constexpr int defaultEfSearch = 50;
+    struct GraphRequest {
+        std::string metric = "cosine";
+        HnswSettings settings;
+        bool build = false;
+    };
+    struct BuildInfo : HNSW::Summary {
+        std::string instanceId, metric, buildId;
+        std::uint64_t revision;
+        HnswSettings settings;
+        long long buildUs;
+    };
+    struct GraphRequired : std::runtime_error { using std::runtime_error::runtime_error; };
+    struct InvalidGraph : std::runtime_error { using std::runtime_error::runtime_error; };
+
+private:
+    struct Build {
+        BuildInfo info;
+        HNSW graph;
+    };
+    // Only this instance's current revision lives in the cache. Evict the
+    // least recently used build after a replacement has passed validation.
+    std::list<Build> graphs;
+    std::uint64_t buildNumber = 0;
+
+    const Build& resolveGraph(const GraphRequest& request) {
+        const auto& config = request.settings;
+        config.validate();
+        const auto distance = getDistFn(request.metric);
+        for (auto it = graphs.begin(); it != graphs.end(); ++it) {
+            const auto& b = it->info;
+            if (b.instanceId == instanceId && b.revision == revision &&
+                b.metric == request.metric && b.settings.M == config.M &&
+                b.settings.efConstruction == config.efConstruction && b.settings.seed == config.seed) {
+                graphs.splice(graphs.begin(), graphs, it);
+                return graphs.front();
+            }
+        }
+        if (store.size() > demoLimit && !request.build)
+            throw GraphRequired("No current graph for these settings. Build it or choose Brute Force.");
+
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        std::vector<int> ids;
+        for (const auto& entry : store) ids.push_back(entry.first);
+        std::sort(ids.begin(), ids.end());
+        HNSW candidate(distance, config);
+        BuildInfo info;
+        try {
+            for (int id : ids) candidate.insert(store.at(id));
+            static_cast<HNSW::Summary&>(info) = candidate.getInfo(false);
+            if (info.nodeCount != int(ids.size())) throw std::logic_error("Incomplete graph");
+            if (info.components > 1)
+                throw std::logic_error("Disconnected graph with " + std::to_string(info.components) + " components");
+        } catch (const std::logic_error& error) {
+            std::cerr << "Rejected graph " << error.what() << " metric=" << request.metric
+                      << " M=" << config.M << " efConstruction=" << config.efConstruction
+                      << " seed=" << config.seed << " insert";
+            for (int id : ids) std::cerr << ' ' << id;
+            std::cerr << '\n';
+            throw InvalidGraph(std::string(error.what()) + ". Try different settings or use Brute Force.");
+        }
+        info.buildUs = std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - start).count();
+        info.instanceId = instanceId;
+        info.revision = revision;
+        info.buildId = instanceId + "-" + std::to_string(++buildNumber);
+        info.metric = request.metric;
+        info.settings = config;
+        graphs.push_front({std::move(info), std::move(candidate)});
+        if (graphs.size() > 6) graphs.pop_back();
+        return graphs.front();
+    }
+
+
+    void validateDemo(const std::vector<float>& v) const {
+        validateVector(v, dims);
+        for (float x : v)
+            if (std::abs(x) > coordinateLimit) throw std::invalid_argument("Coordinate out of range");
+    }
+
+public:
+    const int dims;
+    explicit VectorDB(int d) : kdt(d), dims(d) {}
+
+    int insert(const std::string& meta, const std::string& cat,
+               const std::vector<float>& emb, DistFn /*legacyMetric*/, std::size_t limit = 0)
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        validateDemo(emb);
+        if (limit && store.size() >= limit) return 0;
+        const int id = nextId++;
+        auto v = std::make_shared<const VectorItem>(VectorItem{id, meta, cat, emb, std::uint64_t(id)});
+        store.emplace(id, v);
+        bf.insert(v); kdt.insert(v);
+        graphs.clear();
+        ++revision;
+        return id;
+    }
+
+    bool remove(int id) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!store.count(id)) return false;
+        store.erase(id); bf.remove(id);
+        graphs.clear();
+        std::vector<Record> rem;
+        for (auto& [i, v] : store) rem.push_back(v);
+        kdt.rebuild(rem);
+        ++revision;
+        return true;
+    }
+
+    struct Hit { int id; std::string meta, cat; std::vector<float> emb; Score dist; };
+    struct Query : GraphRequest {
+        int efSearch = defaultEfSearch;
+        bool diagnostics = false;
+        std::vector<float> vector;
+        int sourceId = 0, excludeId = 0, k = defaultK;
+        std::string algo = "hnsw", instanceId;
+        std::optional<std::uint64_t> revision;
+    };
+    struct Version {
+        std::string instanceId;
+        std::uint64_t revision;
+        std::size_t count;
+    };
+    struct SearchOut {
+        std::vector<Hit> hits;
+        long long us;
+        std::string algo, metric;
+        bool exact, fullTraversal;
+        std::optional<BuildInfo> graph;
+        int effectiveEfSearch = 0;
+        std::optional<HnswTrace> trace;
+    };
+    struct Result {
+        Version version;
+        std::vector<float> vector;
+        std::vector<SearchOut> methods;
+    };
+    struct Stale : std::runtime_error { using std::runtime_error::runtime_error; };
+
+    Version version() {
+        std::lock_guard<std::mutex> lk(mu);
+        return {instanceId, revision, store.size()};
+    }
+
+    // Version check, full-precision source resolution and all index calls share
+    // the same lock. No write can be published between comparison methods.
+    Result execute(const Query& q, bool compare) {
+        if (q.k < 1 || q.k > maxK) throw std::invalid_argument("k must be between 1 and " + std::to_string(maxK));
+        if (q.algo != "bruteforce" && q.algo != "kdtree" && q.algo != "hnsw")
+            throw std::invalid_argument("Unknown algorithm");
+        const auto dist = getDistFn(q.metric);
+        q.settings.validate();
+        if (q.efSearch < 1 || q.efSearch > HnswSettings::maxBreadth)
+            throw std::invalid_argument("efSearch is outside the supported range");
+        if (q.sourceId < 0 || q.excludeId < 0)
+            throw std::invalid_argument("IDs must be positive");
+        if ((q.sourceId > 0) == !q.vector.empty())
+            throw std::invalid_argument("Supply exactly one of v or sourceId");
+        if (!q.sourceId) validateDemo(q.vector);
+
+        std::lock_guard<std::mutex> lk(mu);
+        if ((!q.instanceId.empty() && q.instanceId != instanceId) ||
+            (q.revision && *q.revision != revision))
+            throw Stale("The dataset changed. Refresh the vectors and run the query again.");
+        if (q.sourceId && !store.count(q.sourceId))
+            throw std::out_of_range("Source ID not found");
+        if (q.excludeId && !store.count(q.excludeId))
+            throw std::out_of_range("Excluded ID not found");
+
+        Result result{{instanceId, revision, store.size()},
+                      q.sourceId ? store.at(q.sourceId)->emb : q.vector, {}};
+        // HNSW may need one extra candidate to replace an excluded hit.
+        const int graphCount = q.k + (q.excludeId != 0);
+        const int breadth = std::max(graphCount, q.efSearch);
+        const Build* build = (compare || q.algo == "hnsw") ? &resolveGraph(q) : nullptr;
+        auto run = [&](const std::string& method) {
+            using Clock = std::chrono::steady_clock;
+            const auto start = Clock::now();
+            const auto& v = result.vector;
+            auto raw = method == "bruteforce" ? bf.knn(v, q.k, dist, q.excludeId)
+                     : method == "kdtree" ? kdt.knn(v, q.k, dist, q.excludeId)
+                     : build->graph.knn(v, graphCount, breadth);
+            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                Clock::now() - start).count();
+            SearchOut out{{}, us, method, q.metric, method != "hnsw",
+                          method == "kdtree" && KDTree::fullTraversal(dist), {}, 0, {}};
+            if (method == "hnsw") {
+                out.graph = build->info;
+                out.effectiveEfSearch = breadth;
+                if (q.diagnostics)
+                    build->graph.knn(v, graphCount, breadth, &out.trace.emplace());
+            }
+            for (auto [distance, id] : raw) {
+                if (id == q.excludeId || !store.count(id)) continue;
+                const auto& item = *store.at(id);
+                out.hits.push_back({id, item.metadata, item.category, item.emb, distance});
+                if (int(out.hits.size()) == q.k) break;
+            }
+            result.methods.push_back(std::move(out));
+        };
+        if (compare) {
+            run("bruteforce");
+            run("kdtree");
+            run("hnsw");
+        } else run(q.algo);
+        return result;
+    }
+
+    SearchOut search(const std::vector<float>& vector, int k,
+                     const std::string& metric, const std::string& algo) {
+        Query q;
+        q.vector = vector;
+        q.k = k;
+        q.metric = metric;
+        q.algo = algo;
+        return execute(q, false).methods.front();
+    }
+
+    std::vector<VectorItem> all(Version* snapshot = nullptr) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (snapshot) *snapshot = {instanceId, revision, store.size()};
+        std::vector<VectorItem> r;
+        for (const auto& [i, v] : store) r.push_back(*v);
+        return r;
+    }
+
+    HNSW::GraphInfo hnswInfo(const GraphRequest& request, BuildInfo* info = nullptr) {
+        std::lock_guard<std::mutex> lk(mu);
+        const auto& build = resolveGraph(request);
+        if (info) *info = build.info;
+        return build.graph.getInfo();
+    }
+
+    HNSW::GraphInfo hnswInfo() { return hnswInfo(GraphRequest{}); }
+
+    std::size_t size() {
+        std::lock_guard<std::mutex> lk(mu);
+        return store.size();
+    }
+};

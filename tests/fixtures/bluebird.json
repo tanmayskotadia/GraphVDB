@@ -1,0 +1,11 @@
+{
+  "document": {
+    "title": "Lanternbay",
+    "text": "All Project Lanternbay planning meetings take place in the Bluebird 47 meeting room."
+  },
+  "request": {
+    "question": "Which room hosts the planning meetings?",
+    "k": 1
+  },
+  "prompt": "You are a helpful assistant. Answer the user's question directly. Use the provided context if it contains relevant information. If it doesn't, just use your own general knowledge. IMPORTANT: Do NOT mention the 'context', 'provided text', or say things like 'the context doesn't mention'. Just answer the question naturally.\n\nContext:\n[1] Lanternbay:\nAll Project Lanternbay planning meetings take place in the Bluebird 47 meeting room.\n\nQuestion: Which room hosts the planning meetings?\n\nAnswer:"
+}

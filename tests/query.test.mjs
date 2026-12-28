@@ -1,0 +1,318 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createContext, runInContext} from 'node:vm';
+
+// Exercise the actual inline handlers with controllable HTTP response order.
+// Manually load the demo, without starting the animation loop or model checks.
+const script = readFileSync('index.html', 'utf8').split('<script>')[1].split('resize(); drawFrame();')[0];
+const version = {instanceId:'test-1', revision:20};
+const demo={
+  encoder:JSON.parse(readFileSync('demo.json','utf8')).encoder,dimension:16,
+  defaultAlgorithm:'hnsw',defaultMetric:'cosine',algorithms:['kdtree','hnsw','bruteforce'],
+  metrics:['euclidean','cosine','manhattan'],defaultK:3,maxK:12,coordinateLimit:1e10,
+  documents:{provider:'Test',embedModel:'encoder',genModel:'writer',defaultK:2,maxK:4}
+};
+const hnswDefaults={M:8,efConstruction:40,efSearch:25,minM:2,maxM:32,maxBreadth:500,autoBuildLimit:100};
+const graph={...version,...hnswDefaults,metric:'cosine',seed:0,buildId:'abc',buildUs:23,
+  nodesPerLayer:[5],edgesPerLayer:[10]};
+const items = [1,2,3,4,5].map(id => ({
+  id, metadata:'row '+id, category:'cs', embedding:[id, id % 2, ...Array(14).fill(0)]
+}));
+const json = (data,status=200) => new Response(JSON.stringify(data),{status});
+
+async function page() {
+  const elements = new Map();
+  const canvas = {clearRect(){},fillRect(){},fillText(){}};
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, {
+      value:'', textContent:'', innerHTML:'', style:{}, checked:false,
+      parentElement:{clientWidth:300}, getContext:()=>canvas,
+      addEventListener(name,fn){this[name]=fn}, replaceChildren(){}, append(){},
+      classList:{add(){},remove(){},toggle(){}}
+    });
+    return elements.get(id);
+  }
+  const requests = [];
+  let draws = 0;
+  const math = Object.create(Math);
+  math.random = () => { draws++; return Math.random(); };
+  const ctx = createContext({
+    Math:math, URLSearchParams, Option:class {}, console, alert:assert.fail,
+    window:{addEventListener(){}},
+    document:{getElementById:element,querySelectorAll:()=>[],createElement:()=>({style:{},dataset:{},append(){},setAttribute(){}})},
+    fetch:async url => {
+      const {pathname,searchParams:params} = new URL(url,'http://localhost');
+      if (pathname==='/items') return json(url.includes('?') ? {...version,items,hnswDefaults,demo} : items);
+      if (pathname==='/hnsw-info') return json(graph);
+      requests.push(params);
+      const k = Number(params.get('k'));
+      const metric = params.get('metric');
+      const vector = params.has('v') ? params.get('v').split(',').map(Number) : items[0].embedding;
+      const results = items.filter(x=>x.id!==Number(params.get('excludeId')))
+        .slice(0,k).map(x=>({...x,distance:x.id/10}));
+      const hnsw={...graph,metric,M:Number(params.get('M')),efConstruction:Number(params.get('efConstruction')),
+        efSearch:Number(params.get('efSearch')),effectiveEfSearch:Math.max(k,Number(params.get('efSearch')))};
+      const row = algo=>({algo, results, latencyUs:1, exact:algo!=='hnsw',
+        ...(algo==='hnsw'?{hnsw}:{}),
+        fullTraversal:algo==='kdtree' && metric==='cosine'});
+      const common = {...version, k, metric, vector};
+      for (const field of ['sourceId','excludeId']) {
+        if (params.has(field)) common[field]=Number(params.get(field));
+      }
+      return json(pathname==='/search' ? {...common,...row(params.get('algo'))} :
+        {...common, bruteforceUs:1,kdtreeUs:1,hnswUs:1,methods:['bruteforce','kdtree','hnsw'].map(row)});
+    }
+  });
+  const run = code => runInContext(code, ctx);
+  element('qInput').value='binary tree';
+  element('queryMode').value='keyword';
+  element('metric').value='cosine';
+  element('kSlider').value='3';
+  run(script);
+  await run('loadItems()');
+  draws=0;
+  return {element,run,ctx,requests,draws:()=>draws};
+}
+
+test('A one-dimensional demo has a finite horizontal plot and case-insensitive keywords', async()=>{
+  const {ctx,run}=await page();
+  const encoder={groups:[{id:'a',label:'A',keywords:['Snow']}],weights:[0.5],floor:0,baseline:0};
+  ctx.fetch=()=>json({...version, demo:{...demo,dimension:1,encoder}, hnswDefaults,
+    items:[1,2].map(id=>({id,category:'a',metadata:'row',embedding:[id]}))});
+  await run('loadItems()');
+  assert.equal(run('pcaPoints.length'),2);
+  assert.ok(run('pcaPoints.every(p=>Number.isFinite(p.x) && p.y===0)'));
+  assert.equal(run('projectQuery([3])[1]'),0);
+  assert.equal(run("textToEmbedding('SNOW')[0]"),0.5);
+});
+
+test('Document overlays use real chunk IDs and never mutate the demo', async()=>{
+  const {ctx,run,element}=await page();
+  const normal=ctx.fetch;
+  let docs=[{id:1,title:'same',preview:'tree'},{id:2,title:'same',preview:'search'}];
+  ctx.fetch=url=>{
+    if(url==='/insert' || url.startsWith('/delete/')) assert.fail('unexpected demo write');
+    if(url==='/doc/list') return json(docs);
+    if(url==='/doc/delete/1') {docs=docs.slice(1); return json({ok:true});}
+    if(url==='/status') return json({ollamaAvailable:false});
+    return normal(url);
+  };
+  await run('runSearch()');
+  const state=()=>run('JSON.stringify([demoVersion,allItems,searchResults,queryPt])');
+  const before=state();
+  await run("allItems[0].category='doc'; loadDocList()");
+  assert.equal(run("pcaPoints.filter(p=>p.chunkId).length"),2);
+  await run('deleteDoc(1)');
+  assert.equal(run('pcaPoints.some(p=>p.chunkId===1)'),false);
+  assert.equal(run('pcaPoints.some(p=>p.chunkId===2)'),true);
+  assert.equal(run('pcaPoints.some(p=>p.item.id===1)'),true);
+  run("allItems[0].category='cs'");
+  assert.equal(state(),before);
+  assert.equal(element('docCountLabel').textContent,1);
+});
+
+test('Graph controls follow server defaults, validate edits and require explicit consent to build',async()=>{
+  const {run,ctx,element,requests}=await page();
+  for(const key of ['M','efConstruction','efSearch'])
+    assert.equal(element(key).value,String(hnswDefaults[key]));
+  element('M').value='33';
+  element('M').input();
+  await run('runSearch()');
+  assert.equal(requests.length,0);
+  assert.match(element('queryMessage').textContent,/2 to 32/);
+  await run("selAlgo='bruteforce'; runSearch()");
+  assert.equal(requests[0].has('M'),false);
+  element('M').value='4';
+  element('M').input();
+  const normal=ctx.fetch;
+  ctx.fetch=url=>{
+    assert.equal(new URL(url,'http://localhost').searchParams.has('build'),false);
+    return json({error:'Build required',buildRequired:true},422);
+  };
+  await run('runBenchmark()');
+  assert.equal(element('buildGraph').hidden,false);
+  ctx.fetch=normal;
+  await element('buildGraph').onclick();
+  assert.equal(requests[1].get('build'),'1');
+  assert.equal(requests[1].get('M'),'4');
+  assert.equal(element('buildGraph').hidden,true);
+  assert.match(element('graphStatus').textContent,/Build abc/);
+  assert.match(element('benchBars').innerHTML,/efSearch 25/);
+});
+
+test('Traversal label follows the server flag in search and comparison',async()=>{
+  const {run,element}=await page();
+  await run("selAlgo='kdtree'; runSearch()");
+  assert.match(element('latSub').textContent,/KD-Tree · Exact · Full traversal/);
+  await run('runBenchmark()');
+  assert.equal(element('benchBars').innerHTML.match(/Full traversal/g).length,1);
+  assert.doesNotMatch(run("methodLabel({algo:'kdtree',exact:true,fullTraversal:false})"),/Full traversal/);
+  element('metric').value='manhattan';
+  element('metric').change();
+  await run('runBenchmark()');
+  assert.doesNotMatch(element('benchBars').innerHTML,/Full traversal/);
+  assert.match(element('latSub').textContent,/KD-Tree · Exact · manhattan/);
+});
+
+test('Q1 repeated searches and Compare share the request and stable projection', async () => {
+  const {run,element,requests,draws}=await page();
+  await run('runSearch()');
+  const point=run('JSON.stringify(queryPt)');
+  assert.notEqual(point,'null');
+  element('qInput').value='  BINARY   Tree  ';
+  await run('runSearch()');
+  await run('runBenchmark()');
+  assert.equal(requests.length,3);
+  for (const params of requests) {
+    assert.equal(params.get('k'),'3');
+    assert.equal(params.get('revision'),String(version.revision));
+    assert.equal(params.get('instanceId'),version.instanceId);
+    assert.equal(params.get('metric'),'cosine');
+    assert.equal(params.get('v'),requests[0].get('v'));
+    assert.equal(params.get('v').split(',').length,16);
+  }
+  assert.equal(element('benchSec').style.display,'block');
+  element('kSlider').value='1';
+  element('kSlider').input();
+  assert.equal(run('JSON.stringify(queryPt)'),point);
+  assert.equal(run('searchResults.length'),0);
+  assert.equal(element('benchSec').style.display,'none');
+  await element('kSlider').change();
+  assert.equal(run('searchResults.length'),1);
+  assert.equal(requests[3].get('k'),'1');
+  assert.equal(requests[3].get('v'),requests[0].get('v'));
+  assert.equal(run('JSON.stringify(queryPt)'),point);
+  assert.equal(draws(),0);
+  console.log('Q1',requests[0].toString(),'point',point);
+});
+
+test('A workspace replacement after a failed refresh cannot silently reuse a stored ID',async()=>{
+  const {run,element,ctx,requests}=await page();
+  element('queryMode').value='stored';
+  element('queryMode').change();
+  element('sourceId').value='1';
+  element('excludeId').value='2';
+  ctx.fetch=()=>Promise.reject(new Error('Offline'));
+  await run('loadItems()');
+  assert.equal(element('sourceId').value,'1');
+  ctx.fetch=()=>json({...version,instanceId:'another-workspace',items,hnswDefaults,demo});
+  await run('loadItems()');
+  assert.equal(element('sourceId').value,'');
+  assert.equal(element('excludeId').value,'');
+  await run('runSearch()');
+  assert.match(element('queryMessage').textContent,/Choose a stored vector/);
+  assert.equal(requests.length,0);
+});
+
+test('Q2 stored requests send only IDs, report eligibility, and use resolved coordinates', async () => {
+  const {run,element,requests}=await page();
+  element('queryMode').value='stored';
+  element('queryMode').change();
+  element('sourceId').value='1';
+  element('sourceId').change();
+  assert.match(element('eligibility').textContent,/eligible/);
+  await run('runSearch()');
+  assert.equal(run('searchResults[0].id'),1);
+  element('excludeId').value='1';
+  element('excludeId').change();
+  assert.match(element('eligibility').textContent,/excluded/);
+  await run('runBenchmark()');
+  assert.equal(run('searchResults[0].id'),2);
+  assert.equal(element('queryVector').textContent,items[0].embedding.join(', '));
+  assert.equal(requests.length,2);
+  for(const params of requests) {
+    assert.equal(params.has('v'),false);
+    assert.equal(params.get('sourceId'),'1');
+  }
+  assert.equal(requests[1].get('excludeId'),'1');
+  assert.doesNotMatch(element('benchBars').innerHTML,/ID 1 /);
+  run('allItems=allItems.filter(item=>item.id!==1); showEligibility()');
+  assert.equal(element('eligibility').textContent,'ID 1 is unavailable.');
+});
+
+test('Q3 hold the first reply until a newer search finishes, then write while comparing', async () => {
+  const {ctx,run,element}=await page();
+  const normal=ctx.fetch;
+  let release;
+  ctx.fetch=url=>new Promise(resolve=>{release=()=>resolve(normal(url));});
+  const earlier=run('runSearch()');
+  ctx.fetch=normal;
+  element('qInput').value='sushi';
+  element('qInput').input();
+  await run('runSearch()');
+  const latest=element('queryVector').textContent;
+  // Food occupies coordinates 8–11, after CS and math.
+  assert.deepEqual(latest.split(', ').map(Number),
+    [...Array(8).fill(.08), .88,.88,.8096,.7656, ...Array(4).fill(.08)]);
+  release();
+  await earlier;
+  assert.equal(element('queryVector').textContent,latest);
+
+  await run('runBenchmark()');
+  assert.equal(element('benchSec').style.display,'block');
+  ctx.fetch=url=>new Promise(resolve=>{release=()=>resolve(normal(url));});
+  const comparison=run('runBenchmark()');
+  ctx.fetch=url=>url==='/insert'?json({id:21}):normal(url);
+  element('addMeta').value='fixture';
+  await run('addVector()');
+  release();
+  await comparison;
+  assert.equal(element('benchSec').style.display,'none');
+  assert.equal(element('benchBars').innerHTML,'');
+  assert.equal(run('searchResults.length'),0);
+  assert.match(element('queryMessage').textContent,/changed/);
+  assert.equal(element('qInput').value,'sushi');
+});
+
+test('Numeric sources validate all tokens and preserve coordinates across methods', async ()=>{
+  const {run,element,requests}=await page();
+  element('qInput').value='   ';
+  await run('runBenchmark()');
+  assert.match(element('queryMessage').textContent,/keyword/);
+  element('queryMode').value='numeric';
+  element('queryMode').change();
+  const coords=element('coordinates');
+  for (const bad of ['','1,2','1,,2'+',0'.repeat(13),'bad'+',0'.repeat(15),
+                     'Infinity'+',0'.repeat(15),'1e11'+',0'.repeat(15)]) {
+    coords.value=bad;
+    await run('runSearch()');
+    assert.match(element('queryMessage').textContent,/16/);
+    assert.equal(coords.value,bad);
+  }
+  assert.equal(requests.length,0);
+  coords.value='-1.5, 2e-2  '+Array(14).fill('0').join(' ');
+  element('metric').value='manhattan';
+  await run('runSearch()');
+  await run('runBenchmark()');
+  assert.equal(requests.length,2);
+  for(const p of requests) {
+    assert.equal(p.get('v'),'-1.5,0.02'+',0'.repeat(14));
+    assert.equal(p.get('metric'),'manhattan');
+    assert.equal(p.has('sourceId'),false);
+  }
+});
+
+test('Stale workspace, HTTP, JSON, and network errors never replace inputs or show old results',async()=>{
+  const {run,ctx,element}=await page();
+  const normal=ctx.fetch;
+  await run('runBenchmark()');
+  for (const [reply,pattern] of [
+    [()=>json({error:'Source ID not found'},404),/Source ID/],
+    [()=>json({error:'Stale version'},409),/Stale version/],
+    [()=>json({error:'Validation error'}),/Validation error/],
+    [()=>json({}),/version mismatch/],
+    [()=>new Response('bad JSON',{status:502}),/JSON.*502/],
+    [()=>Promise.reject(new Error('Offline')),/Offline/]
+  ]) {
+    ctx.fetch=url=>url.startsWith('/search')?reply():normal(url);
+    await run('runSearch()');
+    assert.match(element('queryMessage').textContent,pattern);
+    assert.equal(element('qInput').value,'binary tree');
+    assert.equal(element('benchSec').style.display,'none');
+  }
+  ctx.fetch=normal;
+  await run('runSearch()');
+  assert.equal(element('queryMessage').textContent,'');
+  assert.equal(run('searchResults.length'),3);
+});

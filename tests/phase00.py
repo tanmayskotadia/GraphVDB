@@ -1,0 +1,83 @@
+"""Build from source and run the engine, vector HTTP and offline RAG checks."""
+
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = os.name == "nt"
+
+
+def run(*args):
+    print("+", *args, flush=True)
+    subprocess.run(args, cwd=ROOT, check=True)
+
+
+def build(folder, name, source, *, server=False):
+    binary = folder / (name + ".exe" if WINDOWS else name)
+    flags, libs = [], []
+    if WINDOWS and server:
+        flags = ["-D_WIN32_WINNT=0x0A00", "-static"]
+        libs = ["-lws2_32", "-lcrypt32"]
+    elif not WINDOWS:
+        flags = ["-pthread"]
+    run("g++", "-std=c++17", "-O2", *flags, source, "-o", binary, *libs)
+    return binary
+
+
+@contextmanager
+def vector_server(binary, *, demo_file=None):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = dict(os.environ, PORT=str(port))
+    for name in ("APP_ORIGIN", "MODEL_ORIGIN", "INFERENCE_KEY"):
+        env.pop(name, None)
+    for key in ("GRAPHVDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
+        env.pop(key, None)
+    if demo_file:
+        env["GRAPHVDB_DEMO_FILE"] = str(demo_file)
+    with subprocess.Popen([binary], cwd=ROOT, env=env) as app:
+        try:
+            deadline = time.monotonic() + 10
+            while app.poll() is None:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        break
+                except ConnectionRefusedError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            if app.poll() is not None:
+                raise RuntimeError(f"New server exited with code {app.returncode}")
+            yield port
+        finally:
+            app.terminate()
+            app.wait(timeout=5)
+
+
+def main():
+    evidence = ROOT / "build" / "evidence"
+    evidence.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="phase00-", dir=evidence))
+    print("Fresh build in", folder, flush=True)
+    run(build(folder, "vector_tests", "tests/vector_tests.cpp"))
+    run(build(folder, "exact_tests", "tests/exact_tests.cpp"))
+    run(build(folder, "hnsw_tests", "tests/hnsw_tests.cpp"))
+    run(build(folder, "collection_tests", "tests/collection_tests.cpp"))
+    with vector_server(build(folder, "graphvdb", "main.cpp", server=True)) as port:
+        run(sys.executable, "tests/vector_api.py", f"http://127.0.0.1:{port}")
+        run(sys.executable, "tests/collection_api.py", str(port))
+    fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
+    run(sys.executable, "-u", "tests/rag_api.py", fixture)
+    print("PASS Phase 00 offline checks")
+
+
+if __name__ == "__main__":
+    main()

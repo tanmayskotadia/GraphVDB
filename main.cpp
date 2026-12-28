@@ -1,20 +1,18 @@
 #include "httplib.h"
+#include "collection_api.h"
 #include <iostream>
+#include <charconv>
+#include <limits>
 #include <vector>
 #include <string>
 #include <algorithm>
 #include <cmath>
-#include <random>
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
-#include <queue>
-#include <set>
 #include <sstream>
 #include <iomanip>
-#include <functional>
 #include <fstream>
-#include <climits>
 #include <cstdlib>
 #include <memory>
 #include <regex>
@@ -26,438 +24,66 @@ static std::string env(const char* name, const std::string& fallback = "") {
 
 static const std::string modelOrigin = env("MODEL_ORIGIN");
 static const bool hosted = !modelOrigin.empty();
-static const std::string appOrigin = env("APP_ORIGIN", "http://localhost:8080");
+static const std::string portSetting = env("PORT","8080");
+static const std::string appOrigin = env("APP_ORIGIN", "http://localhost:" + portSetting);
 
-static const int DIMS = 16;   // demo vectors
-// Doc embeddings dimension is determined at runtime from Ollama's model output
+using collections::Json;
 
-// =====================================================================
-//  DATA TYPES
-// =====================================================================
-
-struct VectorItem {
-    int id;
-    std::string metadata;
-    std::string category;
-    std::vector<float> emb;
-};
-
-using DistFn = std::function<float(const std::vector<float>&, const std::vector<float>&)>;
-
-// =====================================================================
-//  DISTANCE METRICS
-// =====================================================================
-
-float euclidean(const std::vector<float>& a, const std::vector<float>& b) {
-    float s = 0;
-    for (int i = 0; i < (int)a.size(); i++) { float d = a[i]-b[i]; s += d*d; }
-    return std::sqrt(s);
-}
-
-float cosine(const std::vector<float>& a, const std::vector<float>& b) {
-    float dot=0, na=0, nb=0;
-    for (int i = 0; i < (int)a.size(); i++) {
-        dot += a[i]*b[i]; na += a[i]*a[i]; nb += b[i]*b[i];
-    }
-    if (na < 1e-9f || nb < 1e-9f) return 1.0f;
-    return 1.0f - dot / (std::sqrt(na) * std::sqrt(nb));
-}
-
-float manhattan(const std::vector<float>& a, const std::vector<float>& b) {
-    float s = 0;
-    for (int i = 0; i < (int)a.size(); i++) s += std::abs(a[i]-b[i]);
-    return s;
-}
-
-DistFn getDistFn(const std::string& m) {
-    if (m == "cosine")    return cosine;
-    if (m == "manhattan") return manhattan;
-    return euclidean;
-}
-
-// =====================================================================
-//  BRUTE FORCE
-// =====================================================================
-
-class BruteForce {
-public:
+struct DemoConfig {
+    Json encoder;
     std::vector<VectorItem> items;
+    int dimension;
 
-    void insert(const VectorItem& v) { items.push_back(v); }
-
-    std::vector<std::pair<float,int>> knn(
-        const std::vector<float>& q, int k, DistFn dist)
-    {
-        std::vector<std::pair<float,int>> r;
-        r.reserve(items.size());
-        for (auto& v : items) r.push_back({dist(q, v.emb), v.id});
-        std::sort(r.begin(), r.end());
-        if ((int)r.size() > k) r.resize(k);
-        return r;
-    }
-
-    void remove(int id) {
-        items.erase(std::remove_if(items.begin(), items.end(),
-            [id](const VectorItem& v){ return v.id == id; }), items.end());
-    }
-};
-
-// =====================================================================
-//  KD-TREE
-// =====================================================================
-
-struct KDNode {
-    VectorItem item;
-    KDNode* left  = nullptr;
-    KDNode* right = nullptr;
-    explicit KDNode(const VectorItem& v) : item(v) {}
-};
-
-class KDTree {
-    KDNode* root = nullptr;
-    int dims;
-
-    void destroy(KDNode* n) {
-        if (!n) return; destroy(n->left); destroy(n->right); delete n;
-    }
-
-    KDNode* ins(KDNode* n, const VectorItem& v, int d) {
-        if (!n) return new KDNode(v);
-        int ax = d % dims;
-        if (v.emb[ax] < n->item.emb[ax]) n->left  = ins(n->left,  v, d+1);
-        else                              n->right = ins(n->right, v, d+1);
-        return n;
-    }
-
-    void knn(KDNode* n, const std::vector<float>& q, int k, int d, DistFn dist,
-             std::priority_queue<std::pair<float,int>>& heap)
-    {
-        if (!n) return;
-        float dn = dist(q, n->item.emb);
-        if ((int)heap.size() < k || dn < heap.top().first) {
-            heap.push({dn, n->item.id});
-            if ((int)heap.size() > k) heap.pop();
-        }
-        int ax = d % dims;
-        float diff = q[ax] - n->item.emb[ax];
-        KDNode* closer  = diff < 0 ? n->left  : n->right;
-        KDNode* farther = diff < 0 ? n->right : n->left;
-        knn(closer, q, k, d+1, dist, heap);
-        if ((int)heap.size() < k || std::abs(diff) < heap.top().first)
-            knn(farther, q, k, d+1, dist, heap);
-    }
-
-public:
-    explicit KDTree(int d) : dims(d) {}
-    ~KDTree() { destroy(root); }
-
-    void insert(const VectorItem& v) { root = ins(root, v, 0); }
-
-    std::vector<std::pair<float,int>> knn(
-        const std::vector<float>& q, int k, DistFn dist)
-    {
-        std::priority_queue<std::pair<float,int>> heap;
-        knn(root, q, k, 0, dist, heap);
-        std::vector<std::pair<float,int>> r;
-        while (!heap.empty()) { r.push_back(heap.top()); heap.pop(); }
-        std::sort(r.begin(), r.end());
-        return r;
-    }
-
-    void rebuild(const std::vector<VectorItem>& items) {
-        destroy(root); root = nullptr;
-        for (auto& v : items) insert(v);
-    }
-};
-
-// =====================================================================
-//  HNSW — Hierarchical Navigable Small World
-// =====================================================================
-
-class HNSW {
-    struct Node {
-        VectorItem item;
-        int maxLyr;
-        std::vector<std::vector<int>> nbrs;
-    };
-
-    std::unordered_map<int, Node> G;
-    int    M, M0, ef_build;
-    float  mL;
-    int    topLayer = -1;
-    int    entryPt  = -1;
-    std::mt19937 rng;
-
-    int randLevel() {
-        std::uniform_real_distribution<float> u(0.0f, 1.0f);
-        return (int)std::floor(-std::log(u(rng)) * mL);
-    }
-
-    std::vector<std::pair<float,int>> searchLayer(
-        const std::vector<float>& q, int ep, int ef, int lyr, DistFn dist)
-    {
-        std::unordered_map<int,bool> vis;
-        std::priority_queue<std::pair<float,int>,
-            std::vector<std::pair<float,int>>, std::greater<>> cands;
-        std::priority_queue<std::pair<float,int>> found;
-
-        float d0 = dist(q, G[ep].item.emb);
-        vis[ep] = true;
-        cands.push({d0, ep});
-        found.push({d0, ep});
-
-        while (!cands.empty()) {
-            auto [cd, cid] = cands.top(); cands.pop();
-            if ((int)found.size() >= ef && cd > found.top().first) break;
-            if (lyr >= (int)G[cid].nbrs.size()) continue;
-            for (int nid : G[cid].nbrs[lyr]) {
-                if (vis[nid] || !G.count(nid)) continue;
-                vis[nid] = true;
-                float nd = dist(q, G[nid].item.emb);
-                if ((int)found.size() < ef || nd < found.top().first) {
-                    cands.push({nd, nid});
-                    found.push({nd, nid});
-                    if ((int)found.size() > ef) found.pop();
-                }
-            }
-        }
-
-        std::vector<std::pair<float,int>> res;
-        while (!found.empty()) { res.push_back(found.top()); found.pop(); }
-        std::sort(res.begin(), res.end());
-        return res;
-    }
-
-    std::vector<int> selectNbrs(std::vector<std::pair<float,int>>& cands, int maxM) {
-        std::vector<int> r;
-        for (int i = 0; i < std::min((int)cands.size(), maxM); i++)
-            r.push_back(cands[i].second);
-        return r;
-    }
-
-public:
-    HNSW(int m = 16, int efBuild = 200)
-        : M(m), M0(2*m), ef_build(efBuild),
-          mL(1.0f / std::log((float)m)), rng(42) {}
-
-    void insert(const VectorItem& item, DistFn dist) {
-        int id  = item.id;
-        int lvl = randLevel();
-        G[id]   = {item, lvl, std::vector<std::vector<int>>(lvl + 1)};
-
-        if (entryPt == -1) { entryPt = id; topLayer = lvl; return; }
-
-        int ep = entryPt;
-        for (int lc = topLayer; lc > lvl; lc--) {
-            if (lc < (int)G[ep].nbrs.size()) {
-                auto W = searchLayer(item.emb, ep, 1, lc, dist);
-                if (!W.empty()) ep = W[0].second;
-            }
-        }
-        for (int lc = std::min(topLayer, lvl); lc >= 0; lc--) {
-            auto W   = searchLayer(item.emb, ep, ef_build, lc, dist);
-            int maxM = (lc == 0) ? M0 : M;
-            auto sel = selectNbrs(W, maxM);
-            G[id].nbrs[lc] = sel;
-
-            for (int nid : sel) {
-                if (!G.count(nid)) continue;
-                if ((int)G[nid].nbrs.size() <= lc) G[nid].nbrs.resize(lc + 1);
-                auto& conn = G[nid].nbrs[lc];
-                conn.push_back(id);
-                if ((int)conn.size() > maxM) {
-                    std::vector<std::pair<float,int>> ds;
-                    for (int c : conn) if (G.count(c))
-                        ds.push_back({dist(G[nid].item.emb, G[c].item.emb), c});
-                    std::sort(ds.begin(), ds.end());
-                    conn.clear();
-                    for (int i = 0; i < maxM && i < (int)ds.size(); i++)
-                        conn.push_back(ds[i].second);
-                }
-            }
-            if (!W.empty()) ep = W[0].second;
-        }
-        if (lvl > topLayer) { topLayer = lvl; entryPt = id; }
-    }
-
-    std::vector<std::pair<float,int>> knn(
-        const std::vector<float>& q, int k, int ef, DistFn dist)
-    {
-        if (entryPt == -1) return {};
-        int ep = entryPt;
-        for (int lc = topLayer; lc > 0; lc--) {
-            if (lc < (int)G[ep].nbrs.size()) {
-                auto W = searchLayer(q, ep, 1, lc, dist);
-                if (!W.empty()) ep = W[0].second;
-            }
-        }
-        auto W = searchLayer(q, ep, std::max(ef, k), 0, dist);
-        if ((int)W.size() > k) W.resize(k);
-        return W;
-    }
-
-    void remove(int id) {
-        if (!G.count(id)) return;
-        for (auto& [nid, nd] : G)
-            for (auto& layer : nd.nbrs)
-                layer.erase(std::remove(layer.begin(), layer.end(), id), layer.end());
-        G.erase(id);
-        if (entryPt == id) {
-            entryPt = topLayer = -1;
-            for (auto& [nid, nd] : G) if (nd.maxLyr > topLayer) {
-                entryPt = nid;
-                topLayer = nd.maxLyr;
-            }
-        }
-    }
-
-    struct GraphInfo {
-        int topLayer, nodeCount;
-        std::vector<int> nodesPerLayer, edgesPerLayer;
-        struct NV { int id; std::string metadata, category; int maxLyr; };
-        struct EV { int src, dst, lyr; };
-        std::vector<NV> nodes;
-        std::vector<EV> edges;
-    };
-
-    GraphInfo getInfo() {
-        GraphInfo gi;
-        gi.topLayer  = topLayer;
-        gi.nodeCount = (int)G.size();
-        int maxL = std::max(topLayer + 1, 1);
-        gi.nodesPerLayer.assign(maxL, 0);
-        gi.edgesPerLayer.assign(maxL, 0);
-        for (auto& [id, nd] : G) {
-            gi.nodes.push_back({id, nd.item.metadata, nd.item.category, nd.maxLyr});
-            for (int lc = 0; lc <= nd.maxLyr && lc < maxL; lc++) {
-                gi.nodesPerLayer[lc]++;
-                if (lc < (int)nd.nbrs.size())
-                    for (int nid : nd.nbrs[lc])
-                        if (id < nid) {
-                            gi.edgesPerLayer[lc]++;
-                            gi.edges.push_back({id, nid, lc});
-                        }
-            }
-        }
-        return gi;
-    }
-
-    size_t size() const { return G.size(); }
-};
-
-// =====================================================================
-//  VECTOR DATABASE  (demo 16D index)
-// =====================================================================
-
-class VectorDB {
-    std::unordered_map<int, VectorItem> store;
-    BruteForce bf;
-    KDTree     kdt;
-    HNSW       hnsw;
-    std::mutex mu;
-    int nextId = 1;
-
-public:
-    const int dims;
-    explicit VectorDB(int d) : kdt(d), hnsw(16, 200), dims(d) {}
-
-    int insert(const std::string& meta, const std::string& cat,
-               const std::vector<float>& emb, DistFn dist)
-    {
-        std::lock_guard<std::mutex> lk(mu);
-        VectorItem v{nextId++, meta, cat, emb};
-        store[v.id] = v;
-        bf.insert(v); kdt.insert(v); hnsw.insert(v, dist);
-        return v.id;
-    }
-
-    bool remove(int id) {
-        std::lock_guard<std::mutex> lk(mu);
-        if (!store.count(id)) return false;
-        store.erase(id); bf.remove(id); hnsw.remove(id);
-        std::vector<VectorItem> rem;
-        for (auto& [i, v] : store) rem.push_back(v);
-        kdt.rebuild(rem);
-        return true;
-    }
-
-    struct Hit { int id; std::string meta, cat; std::vector<float> emb; float dist; };
-    struct SearchOut { std::vector<Hit> hits; long long us; std::string algo, metric; };
-
-    SearchOut search(const std::vector<float>& q, int k,
-                     const std::string& metric, const std::string& algo)
-    {
-        std::lock_guard<std::mutex> lk(mu);
-        auto dfn = getDistFn(metric);
-        auto t0  = std::chrono::high_resolution_clock::now();
-
-        std::vector<std::pair<float,int>> raw;
-        if      (algo == "bruteforce") raw = bf.knn(q, k, dfn);
-        else if (algo == "kdtree")     raw = kdt.knn(q, k, dfn);
-        else                           raw = hnsw.knn(q, k, 50, dfn);
-
-        long long us = std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::high_resolution_clock::now() - t0).count();
-
-        SearchOut out; out.us = us; out.algo = algo; out.metric = metric;
-        for (auto& [d, id] : raw)
-            if (store.count(id))
-                out.hits.push_back({id, store[id].metadata, store[id].category, store[id].emb, d});
-        return out;
-    }
-
-    struct BenchOut { long long bfUs, kdUs, hnswUs; int n; };
-
-    BenchOut benchmark(const std::vector<float>& q, int k, const std::string& metric) {
-        std::lock_guard<std::mutex> lk(mu);
-        auto dfn  = getDistFn(metric);
-        auto time = [&](auto fn) -> long long {
-            auto t = std::chrono::high_resolution_clock::now();
-            fn();
-            return std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::high_resolution_clock::now() - t).count();
+    explicit DemoConfig(const std::string& path) {
+        std::ifstream file(path);
+        if (!file) throw std::runtime_error("Cannot open " + path);
+        auto config = collections::parse(std::string(std::istreambuf_iterator<char>(file), {}));
+        encoder = config.at("encoder");
+        const auto& weights = encoder.at("weights");
+        const auto& groups = encoder.at("groups");
+        if (!weights.is_array() || weights.empty() || !groups.is_array() || groups.empty())
+            throw std::runtime_error("Expected encoder groups and weights");
+        auto check = [](const Json& value) {
+            if (!value.is_number() || std::abs(value.get<double>()) > VectorDB::coordinateLimit)
+                throw std::runtime_error("Invalid demo coordinate");
         };
-        return {
-            time([&]{ bf.knn(q, k, dfn); }),
-            time([&]{ kdt.knn(q, k, dfn); }),
-            time([&]{ hnsw.knn(q, k, 50, dfn); }),
-            (int)store.size()
-        };
-    }
-
-    std::vector<VectorItem> all() {
-        std::lock_guard<std::mutex> lk(mu);
-        std::vector<VectorItem> r;
-        for (auto& [id, v] : store) r.push_back(v);
-        return r;
-    }
-
-    HNSW::GraphInfo hnswInfo() {
-        std::lock_guard<std::mutex> lk(mu);
-        return hnsw.getInfo();
-    }
-
-    size_t size() {
-        std::lock_guard<std::mutex> lk(mu);
-        return store.size();
+        check(encoder.at("baseline"));
+        check(encoder.at("floor"));
+        for (const auto& w : weights) check(w);
+        std::set<std::string> ids;
+        for (const auto& group : groups) {
+            auto id = collections::text(group, "id");
+            collections::text(group, "label");
+            if (!ids.insert(id).second || !group.at("keywords").is_array())
+                throw std::runtime_error("Invalid demo group");
+            for (const auto& word : group.at("keywords"))
+                if (!word.is_string() || word == "") throw std::runtime_error("Invalid demo keyword");
+        }
+        dimension = int(weights.size() * groups.size());
+        const auto& records = config.at("items");
+        if (!records.is_array() || (hosted && records.size() > VectorDB::demoLimit))
+            throw std::runtime_error("Invalid demo record list");
+        for (const auto& item : records) {
+            auto category = collections::text(item, "category");
+            const auto& vector = item.at("embedding");
+            if (!ids.count(category) || !vector.is_array() || vector.size() != size_t(dimension))
+                throw std::runtime_error("Invalid demo category or dimension");
+            for (const auto& x : vector) check(x);
+            items.push_back({0,collections::text(item,"metadata"),category,vector.get<std::vector<float>>()});
+        }
     }
 };
 
-// =====================================================================
-//  JSON HELPERS
-// =====================================================================
+const DemoConfig& demoConfig() {
+    static const DemoConfig config(env("GRAPHVDB_DEMO_FILE", "demo.json"));
+    return config;
+}
+
+constexpr int docDefaultK = 3, docMaxK = 5, chunksPerInsert = 4, chunksPerSession = 24;
+constexpr int idleMinutes = 30;
 
 std::string jS(const std::string& s) {
-    std::string o = "\"";
-    for (char c : s) {
-        if      (c == '"')  o += "\\\"";
-        else if (c == '\\') o += "\\\\";
-        else if (c == '\n') o += "\\n";
-        else if (c == '\r') o += "\\r";
-        else if (c == '\t') o += "\\t";
-        else                o += c;
-    }
-    return o + '"';
+    return Json(s).dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
 std::string jVec(const std::vector<float>& v) {
@@ -469,77 +95,222 @@ std::string jVec(const std::vector<float>& v) {
     return ss.str() + ']';
 }
 
-std::vector<float> parseVec(const std::string& s) {
+// Legacy routes return their existing error fields when a payload is malformed.
+Json objectBody(const std::string& body) {
+    try {
+        auto parsed = collections::parse(body);
+        if (parsed.is_object()) return parsed;
+    } catch (const collections::Error&) {}
+    return Json::object();
+}
+
+std::string stringField(const Json& body, const char* key) {
+    auto it = body.find(key);
+    return it != body.end() && it->is_string() ? it->get<std::string>() : "";
+}
+
+int documentK(const Json& body) {
+    auto it = body.find("k");
+    if (it == body.end() || !it->is_number_integer()) return docDefaultK;
+    return int(std::clamp(it->get<double>(), 1.0, double(docMaxK)));
+}
+
+std::vector<float> embeddingField(const Json& body, size_t dims, float limit) {
+    auto it = body.find("embedding");
+    if (it == body.end() || !it->is_array() || it->size() != dims) return {};
     std::vector<float> v;
-    std::istringstream ss(s); std::string t;
-    while (std::getline(ss, t, ','))
-        try { v.push_back(std::stof(t)); } catch (...) {}
+    v.reserve(dims);
+    for (const auto& value : *it) {
+        if (!value.is_number() || std::abs(value.get<double>()) > limit) return {};
+        v.push_back(value.get<float>());
+    }
     return v;
 }
 
-// Extract a JSON string field value (handles basic escape sequences)
-std::string extractStr(const std::string& body, const std::string& key) {
-    size_t p = body.find('"' + key + '"');
-    if (p == std::string::npos) return "";
-    p = body.find(':', p) + 1;
-    while (p < body.size() && (body[p] == ' ' || body[p] == '\t')) p++;
-    if (p >= body.size() || body[p] != '"') return "";
-    p++;
-    std::string result;
-    while (p < body.size()) {
-        if (body[p] == '"') break;
-        if (body[p] == '\\' && p + 1 < body.size()) {
-            p++;
-            switch (body[p]) {
-                case '"':  result += '"';  break;
-                case '\\': result += '\\'; break;
-                case 'n':  result += '\n'; break;
-                case 'r':  result += '\r'; break;
-                case 't':  result += '\t'; break;
-                default:   result += body[p]; break;
-            }
-        } else {
-            result += body[p];
+std::vector<float> demoVector(const std::string& input) {
+    std::vector<float> values;
+    std::istringstream stream(input);
+    std::string token;
+    if (input.empty() || input.back() == ',') return {};
+    while (std::getline(stream, token, ',')) {
+        auto first = token.find_first_not_of(" \r\n\t");
+        if (first == std::string::npos || values.size() >= size_t(demoConfig().dimension)) return {};
+        const auto end = token.data() + token.find_last_not_of(" \r\n\t") + 1;
+        if (token[first] == '+') {
+            ++first;
+            if (first == token.size() || token[first] == '-') return {};
         }
-        p++;
+        float value;
+        auto parsed = std::from_chars(token.data()+first, end, value);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value) ||
+            std::abs(value) > VectorDB::coordinateLimit) return {};
+        values.push_back(value);
     }
-    return result;
+    return values;
 }
 
-// Extract a JSON integer field value
-int extractInt(const std::string& body, const std::string& key, int def = 0) {
-    size_t p = body.find('"' + key + '"');
-    if (p == std::string::npos) return def;
-    p = body.find(':', p) + 1;
-    while (p < body.size() && (body[p] == ' ' || body[p] == '\t')) p++;
-    try { return std::stoi(body.substr(p)); } catch (...) { return def; }
+template<typename T>
+T parseNumber(const std::string& text, const char* field) {
+    T number;
+    auto end = text.data() + text.size();
+    auto parsed = std::from_chars(text.data(), end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        throw std::invalid_argument(std::string("Invalid integer for ") + field);
+    return number;
 }
 
-bool parseBody(const std::string& b, std::string& meta,
-               std::string& cat, std::vector<float>& emb)
-{
-    meta = extractStr(b, "metadata");
-    cat  = extractStr(b, "category");
-    auto extractArr = [&](const std::string& key) -> std::vector<float> {
-        size_t p = b.find('"' + key + '"');
-        if (p == std::string::npos) return {};
-        p = b.find('[', p);
-        if (p == std::string::npos) return {};
-        size_t e = b.find(']', p);
-        if (e == std::string::npos) return {};
-        return parseVec(b.substr(p + 1, e - p - 1));
+VectorDB::Query readQuery(const httplib::Request& req, bool graphOnly = false) {
+    // httplib collapses identical key/value pairs, so also check the raw field count.
+    if (req.target.find('?') != std::string::npos &&
+        req.params.size() != 1 + std::size_t(std::count(req.target.begin(), req.target.end(), '&')))
+        throw std::invalid_argument("Duplicate or empty query field");
+    VectorDB::Query q;
+    if (!graphOnly && req.has_param("v") == req.has_param("sourceId"))
+        throw std::invalid_argument("Supply exactly one of v or sourceId");
+    for (const auto& [key, value] : req.params) {
+        if (req.get_param_value_count(key) != 1 || value.empty())
+            throw std::invalid_argument("Duplicate or empty query field");
+        if (key == "metric") q.metric = value;
+        else if (key == "M") q.settings.M = parseNumber<int>(value, "M");
+        else if (key == "efConstruction") q.settings.efConstruction = parseNumber<int>(value, "efConstruction");
+        else if (key == "seed") q.settings.seed = parseNumber<std::uint32_t>(value, "seed");
+        else if (key == "build" && (value == "0" || value == "1")) q.build = value == "1";
+        else if (graphOnly) throw std::invalid_argument("Invalid graph parameter");
+        else if (key == "efSearch") q.efSearch = parseNumber<int>(value, "efSearch");
+        else if (key == "diagnostics" && (value == "0" || value == "1")) q.diagnostics = value == "1";
+        else if (key == "v") {
+            q.vector = demoVector(value);
+            if (q.vector.size() != size_t(demoConfig().dimension))
+                throw std::invalid_argument("Expected " + std::to_string(demoConfig().dimension) + " finite coordinates in v");
+        }
+        else if (key == "algo") q.algo = value;
+        else if (key == "k") q.k = parseNumber<int>(value, "k");
+        else if (key == "revision") q.revision = parseNumber<std::uint64_t>(value, "revision");
+        else if (key == "instanceId") {
+            if (value.size() > 128 || value.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+                throw std::invalid_argument("Invalid instanceId");
+            q.instanceId = value;
+        } else if (key == "sourceId" || key == "excludeId") {
+            const int id = parseNumber<int>(value, key.c_str());
+            if (id < 1) throw std::invalid_argument("IDs must be positive");
+            (key == "sourceId" ? q.sourceId : q.excludeId) = id;
+        } else throw std::invalid_argument("Unknown query field");
+    }
+    return q;
+}
+
+void writeVersion(std::ostream& out, const VectorDB::Version& v) {
+    out << "\"instanceId\":" << jS(v.instanceId) << ",\"revision\":" << v.revision;
+}
+
+void writeGraph(std::ostream& out, const VectorDB::BuildInfo& graph) {
+    out << "\"instanceId\":" << jS(graph.instanceId) << ",\"revision\":" << graph.revision
+        << ",\"buildId\":" << jS(graph.buildId) << ",\"metric\":" << jS(graph.metric)
+        << ",\"M\":" << graph.settings.M << ",\"baseCapacity\":" << 2*graph.settings.M
+        << ",\"efConstruction\":" << graph.settings.efConstruction
+        << ",\"seed\":" << graph.settings.seed << ",\"buildUs\":" << graph.buildUs
+        << ",\"payloadBytes\":" << graph.payloadBytes
+        << ",\"components\":" << graph.components << ",\"unreachable\":" << graph.unreachable
+        << ",\"entryPoint\":" << graph.entryPoint
+        << ",\"topLayer\":" << graph.topLayer << ",\"nodeCount\":" << graph.nodeCount;
+    auto counts = [&](const char* name, const std::vector<int>& values) {
+        out << ',' << jS(name) << ":[";
+        for (size_t i = 0; i < values.size(); ++i) {
+            if (i) out << ',';
+            out << values[i];
+        }
+        out << ']';
     };
-    emb = extractArr("embedding");
-    return !meta.empty() && !emb.empty();
+    counts("nodesPerLayer", graph.nodesPerLayer);
+    counts("edgesPerLayer", graph.edgesPerLayer);
 }
 
-bool finiteVector(const std::vector<float>& v) {
-    return std::all_of(v.begin(), v.end(), [](float n){ return std::isfinite(n) && std::abs(n) <= 1e10f; });
+void graphError(httplib::Response& res, const VectorDB::GraphRequired& e) {
+    res.status = 422;
+    res.set_content("{\"error\":" + jS(e.what()) + ",\"buildRequired\":true}", "application/json");
+}
+
+void writeMethod(std::ostream& out, const VectorDB::SearchOut& method, int requestedEf) {
+    out << "\"algo\":" << jS(method.algo) << ",\"latencyUs\":" << method.us
+        << ",\"exact\":" << (method.exact ? "true" : "false")
+        << ",\"fullTraversal\":" << (method.fullTraversal ? "true" : "false")
+        << ",\"results\":[";
+    for (size_t i = 0; i < method.hits.size(); ++i) {
+        const auto& h = method.hits[i];
+        if (i) out << ',';
+        out << "{\"id\":" << h.id << ",\"metadata\":" << jS(h.meta)
+            << ",\"category\":" << jS(h.cat) << ",\"distance\":" << h.dist
+            << ",\"embedding\":" << jVec(h.emb) << '}';
+    }
+    out << ']';
+    if (method.graph) {
+        out << ",\"hnsw\":{";
+        writeGraph(out, *method.graph);
+        out << ",\"efSearch\":" << requestedEf << ",\"effectiveEfSearch\":" << method.effectiveEfSearch;
+        if (method.trace) {
+            const auto& t = *method.trace;
+            out << ",\"diagnostics\":{\"visitedNodes\":" << t.visited.size()
+                << ",\"distanceCount\":" << t.distanceCount << ",\"stopReason\":" << jS(t.stopReason) << '}';
+        }
+        out << '}';
+    }
+}
+
+void handleQuery(const httplib::Request& req, httplib::Response& res, VectorDB& db, bool compare) {
+    auto error = [&](int status, const char* message) {
+        res.status = status;
+        res.set_content("{\"error\":" + jS(message) + "}", "application/json");
+    };
+    try {
+        const auto q = readQuery(req);
+        const auto result = db.execute(q, compare);
+        std::ostringstream out;
+        out << '{' << std::setprecision(std::numeric_limits<Score>::max_digits10);
+        writeVersion(out, result.version);
+        out << ",\"metric\":" << jS(q.metric) << ",\"k\":" << q.k;
+        if (q.sourceId) out << ",\"sourceId\":" << q.sourceId;
+        if (q.excludeId) out << ",\"excludeId\":" << q.excludeId;
+        out << ",\"vector\":[";
+        for (size_t i = 0; i < result.vector.size(); ++i) {
+            if (i) out << ',';
+            // Show the shortest decimal that round-trips to the stored float.
+            char buffer[64];
+            auto end = std::to_chars(buffer, buffer + sizeof buffer, result.vector[i]).ptr;
+            out.write(buffer, end - buffer);
+        }
+        out << "],";
+        if (compare) {
+            out << "\"itemCount\":" << result.version.count;
+            for (const auto& method : result.methods)
+                out << ",\"" << method.algo << "Us\":" << method.us;
+            out << ",\"methods\":[";
+            for (size_t i = 0; i < result.methods.size(); ++i) {
+                if (i) out << ',';
+                out << '{';
+                writeMethod(out, result.methods[i], q.efSearch);
+                out << '}';
+            }
+            out << ']';
+        } else writeMethod(out, result.methods.front(), q.efSearch);
+        out << '}';
+        res.set_content(out.str(), "application/json");
+    } catch (const VectorDB::InvalidGraph& e) {
+        error(422, e.what());
+    } catch (const VectorDB::GraphRequired& e) {
+        graphError(res, e);
+    } catch (const VectorDB::Stale& e) {
+        error(409, e.what());
+    } catch (const std::out_of_range& e) {
+        error(404, e.what());
+    } catch (const std::invalid_argument& e) {
+        error(400, e.what());
+    }
 }
 
 void cors(httplib::Response& res) {
     res.set_header("Access-Control-Allow-Origin", appOrigin);
-    res.set_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.set_header("Access-Control-Allow-Headers", "Content-Type, X-GraphVDB-Session");
     res.set_header("Cache-Control", "no-store");
 }
@@ -579,8 +350,7 @@ std::vector<std::string> chunkText(const std::string& text,
 // =====================================================================
 
 class ModelClient {
-    const std::string origin = hosted ? modelOrigin : "http://127.0.0.1:11434";
-    const std::string key = env("INFERENCE_KEY");
+    const std::string origin, key;
 
     void configure(httplib::Client& cli) const {
         cli.set_connection_timeout(hosted ? 10 : 3, 0);
@@ -594,44 +364,14 @@ class ModelClient {
         }
     }
 
-    // Escape a string for embedding inside a JSON string literal
-    std::string esc(const std::string& s) {
-        std::string o;
-        for (char c : s) {
-            if      (c == '"')  o += "\\\"";
-            else if (c == '\\') o += "\\\\";
-            else if (c == '\n') o += "\\n";
-            else if (c == '\r') o += "\\r";
-            else if (c == '\t') o += "\\t";
-            else                o += c;
-        }
-        return o;
-    }
-
-    // Parse {"embedding":[...]} from Ollama /api/embeddings response
-    std::vector<float> parseEmbedding(const std::string& body) {
-        size_t p = body.find("\"embedding\"");
-        if (p == std::string::npos) return {};
-        p = body.find('[', p);
-        if (p == std::string::npos) return {};
-        // Find matching ]  — embeddings can be large (768+ floats)
-        size_t e = p + 1, depth = 1;
-        while (e < body.size() && depth > 0) {
-            if (body[e] == '[') depth++;
-            else if (body[e] == ']') depth--;
-            e++;
-        }
-        return parseVec(body.substr(p + 1, e - p - 2));
-    }
-
-    // Parse {"response":"..."} from Ollama /api/generate response
-    std::string parseResponse(const std::string& body) {
-        return extractStr(body, "response");
-    }
-
 public:
-    std::string embedModel = "nomic-embed-text";
-    std::string genModel   = hosted ? "llama3.2:1b" : "llama3.2";
+    ModelClient(const std::string& endpoint, const std::string& apiKey)
+        : origin(endpoint), key(apiKey) {}
+
+    // Hosted inference has a fixed model contract. Local installations may use another pair.
+    const std::string embedModel = hosted ? "nomic-embed-text" : env("OLLAMA_EMBED_MODEL","nomic-embed-text");
+    const std::string genModel = hosted ? "llama3.2:1b" : env("OLLAMA_GEN_MODEL","llama3.2");
+    const int embeddingDimensions = hosted ? 768 : parseNumber<int>(env("OLLAMA_EMBED_DIMS","768"),"OLLAMA_EMBED_DIMS");
 
     bool isAvailable() {
         httplib::Client cli(origin);
@@ -645,25 +385,21 @@ public:
     std::vector<float> embed(const std::string& text) {
         httplib::Client cli(origin);
         configure(cli);
-        std::string body = "{\"model\":\"" + embedModel + "\",\"prompt\":\"" + esc(text) + "\"}";
+        auto body = Json{{"model",embedModel},{"prompt",text}}.dump();
         auto res = cli.Post(hosted ? "/api/inference" : "/api/embeddings", body, "application/json");
         if (!res || res->status != 200) return {};
-        auto vector = parseEmbedding(res->body);
-        if (vector.size() != 768) return {};
-        return vector;
+        return embeddingField(objectBody(res->body), embeddingDimensions, std::numeric_limits<float>::max());
     }
 
-    // Returns error string if Ollama is unavailable
+    // An unavailable generator returns an empty answer.
     std::string generate(const std::string& prompt) {
         httplib::Client cli(origin);
         configure(cli);
         cli.set_read_timeout(180, 0);
-        std::string body = "{\"model\":\"" + genModel + "\","
-                           "\"prompt\":\"" + esc(prompt) + "\","
-                           "\"stream\":false}";
+        auto body = Json{{"model",genModel},{"prompt",prompt},{"stream",false}}.dump();
         auto res = cli.Post(hosted ? "/api/inference" : "/api/generate", body, "application/json");
         if (!res || res->status != 200) return {};
-        return parseResponse(res->body);
+        return stringField(objectBody(res->body), "response");
     }
 };
 
@@ -686,21 +422,42 @@ class DocumentDB {
     int nextId = 1;
     int dims   = 0;      // determined from first inserted embedding
 
-public:
-    DocumentDB() : hnsw(16, 200) {}
+    // Preserve the existing float32 scores at the document retrieval cutoff.
+    static Score documentCosine(const std::vector<float>& a, const std::vector<float>& b) {
+        float dot = 0, na = 0, nb = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            dot += a[i]*b[i];
+            na += a[i]*a[i];
+            nb += b[i]*b[i];
+        }
+        if (na < 1e-9f || nb < 1e-9f) return 1;
+        return 1.0f - dot / (std::sqrt(na) * std::sqrt(nb));
+    }
 
-    // Insert one chunk with its pre-computed embedding
-    int insert(const std::string& title, const std::string& text,
-               const std::vector<float>& emb)
-    {
+public:
+    DocumentDB() : hnsw(documentCosine) {}
+
+    // Validate the entire document and recheck capacity under the publication lock.
+    std::vector<int> insertBatch(std::vector<DocItem> chunks, size_t limit = 0) {
         std::lock_guard<std::mutex> lk(mu);
-        if (dims == 0) dims = (int)emb.size();
-        DocItem item{nextId++, title, text, emb};
-        store[item.id] = item;
-        VectorItem vi{item.id, title, "doc", emb};
-        hnsw.insert(vi, cosine);
-        bf.insert(vi);
-        return item.id;
+        if (chunks.empty() || (limit && store.size() + chunks.size() > limit)) return {};
+        const auto dimension = dims ? size_t(dims) : chunks.front().emb.size();
+        for (const auto& chunk : chunks) validateVector(chunk.emb, dimension);
+        std::vector<int> ids;
+        for (auto& item : chunks) {
+            item.id = nextId++;
+            auto vector = std::make_shared<const VectorItem>(VectorItem{item.id,item.title,"doc",item.emb});
+            hnsw.insert(vector);
+            bf.insert(vector);
+            ids.push_back(item.id);
+            store.emplace(item.id, std::move(item));
+        }
+        dims = int(dimension);
+        return ids;
+    }
+
+    int insert(const std::string& title, const std::string& text, const std::vector<float>& emb) {
+        return insertBatch({{0,title,text,emb}}).front();
     }
 
     // Semantic search — returns top-k most similar chunks
@@ -709,12 +466,13 @@ public:
     {
         std::lock_guard<std::mutex> lk(mu);
         if (store.empty()) return {};
+        validateVector(q,dims);
         auto raw = (store.size() < 10)
-                   ? bf.knn(q, k, cosine)
-                   : hnsw.knn(q, k, 50, cosine);
+                   ? bf.knn(q, k, documentCosine)
+                   : hnsw.knn(q, k, VectorDB::defaultEfSearch);
         std::vector<std::pair<float, DocItem>> out;
         for (auto& [d, id] : raw)
-            if (store.count(id) && d <= max_dist) out.push_back({d, store[id]});
+            if (store.count(id) && d <= max_dist) out.push_back({float(d), store[id]});
         return out;
     }
 
@@ -741,52 +499,12 @@ public:
 };
 
 // =====================================================================
-//  DEMO DATA  (16D categorical vectors)
+//  DEMO DATA
 // =====================================================================
 
 void loadDemo(VectorDB& db) {
-    auto dist = getDistFn("cosine");
-    // Dims 0-3: CS | Dims 4-7: Math | Dims 8-11: Food | Dims 12-15: Sports
-    db.insert("Linked List: nodes connected by pointers", "cs",
-        {0.90f,0.85f,0.72f,0.68f,0.12f,0.08f,0.15f,0.10f,0.05f,0.08f,0.06f,0.09f,0.07f,0.11f,0.08f,0.06f}, dist);
-    db.insert("Binary Search Tree: O(log n) search and insert", "cs",
-        {0.88f,0.82f,0.78f,0.74f,0.15f,0.10f,0.08f,0.12f,0.06f,0.07f,0.08f,0.05f,0.09f,0.06f,0.07f,0.10f}, dist);
-    db.insert("Dynamic Programming: memoization overlapping subproblems", "cs",
-        {0.82f,0.76f,0.88f,0.80f,0.20f,0.18f,0.12f,0.09f,0.07f,0.06f,0.08f,0.07f,0.08f,0.09f,0.06f,0.07f}, dist);
-    db.insert("Graph BFS and DFS: breadth and depth first traversal", "cs",
-        {0.85f,0.80f,0.75f,0.82f,0.18f,0.14f,0.10f,0.08f,0.06f,0.09f,0.07f,0.06f,0.10f,0.08f,0.09f,0.07f}, dist);
-    db.insert("Hash Table: O(1) lookup with collision chaining", "cs",
-        {0.87f,0.78f,0.70f,0.76f,0.13f,0.11f,0.09f,0.14f,0.08f,0.07f,0.06f,0.08f,0.07f,0.10f,0.08f,0.09f}, dist);
-    db.insert("Calculus: derivatives integrals and limits", "math",
-        {0.12f,0.15f,0.18f,0.10f,0.91f,0.86f,0.78f,0.72f,0.08f,0.06f,0.07f,0.09f,0.07f,0.08f,0.06f,0.10f}, dist);
-    db.insert("Linear Algebra: matrices eigenvalues eigenvectors", "math",
-        {0.20f,0.18f,0.15f,0.12f,0.88f,0.90f,0.82f,0.76f,0.09f,0.07f,0.08f,0.06f,0.10f,0.07f,0.08f,0.09f}, dist);
-    db.insert("Probability: distributions random variables Bayes theorem", "math",
-        {0.15f,0.12f,0.20f,0.18f,0.84f,0.80f,0.88f,0.82f,0.07f,0.08f,0.06f,0.10f,0.09f,0.06f,0.09f,0.08f}, dist);
-    db.insert("Number Theory: primes modular arithmetic RSA cryptography", "math",
-        {0.22f,0.16f,0.14f,0.20f,0.80f,0.85f,0.76f,0.90f,0.08f,0.09f,0.07f,0.06f,0.08f,0.10f,0.07f,0.06f}, dist);
-    db.insert("Combinatorics: permutations combinations generating functions", "math",
-        {0.18f,0.20f,0.16f,0.14f,0.86f,0.78f,0.84f,0.80f,0.06f,0.07f,0.09f,0.08f,0.06f,0.09f,0.10f,0.07f}, dist);
-    db.insert("Neapolitan Pizza: wood-fired dough San Marzano tomatoes", "food",
-        {0.08f,0.06f,0.09f,0.07f,0.07f,0.08f,0.06f,0.09f,0.90f,0.86f,0.78f,0.72f,0.08f,0.06f,0.09f,0.07f}, dist);
-    db.insert("Sushi: vinegared rice raw fish and nori rolls", "food",
-        {0.06f,0.08f,0.07f,0.09f,0.09f,0.06f,0.08f,0.07f,0.86f,0.90f,0.82f,0.76f,0.07f,0.09f,0.06f,0.08f}, dist);
-    db.insert("Ramen: noodle soup with chashu pork and soft-boiled eggs", "food",
-        {0.09f,0.07f,0.06f,0.08f,0.08f,0.09f,0.07f,0.06f,0.82f,0.78f,0.90f,0.84f,0.09f,0.07f,0.08f,0.06f}, dist);
-    db.insert("Tacos: corn tortillas with carnitas salsa and cilantro", "food",
-        {0.07f,0.09f,0.08f,0.06f,0.06f,0.07f,0.09f,0.08f,0.78f,0.82f,0.86f,0.90f,0.06f,0.08f,0.07f,0.09f}, dist);
-    db.insert("Croissant: laminated pastry with buttery flaky layers", "food",
-        {0.06f,0.07f,0.10f,0.09f,0.10f,0.06f,0.07f,0.10f,0.85f,0.80f,0.76f,0.82f,0.09f,0.07f,0.10f,0.06f}, dist);
-    db.insert("Basketball: fast-paced shooting dribbling slam dunks", "sports",
-        {0.09f,0.07f,0.08f,0.10f,0.08f,0.09f,0.07f,0.06f,0.08f,0.07f,0.09f,0.06f,0.91f,0.85f,0.78f,0.72f}, dist);
-    db.insert("Football: tackles touchdowns field goals and strategy", "sports",
-        {0.07f,0.09f,0.06f,0.08f,0.09f,0.07f,0.10f,0.08f,0.07f,0.09f,0.08f,0.07f,0.87f,0.89f,0.82f,0.76f}, dist);
-    db.insert("Tennis: racket volleys groundstrokes and Wimbledon serves", "sports",
-        {0.08f,0.06f,0.09f,0.07f,0.07f,0.08f,0.06f,0.09f,0.09f,0.06f,0.07f,0.08f,0.83f,0.80f,0.88f,0.82f}, dist);
-    db.insert("Chess: openings endgames tactics strategic board game", "sports",
-        {0.25f,0.20f,0.22f,0.18f,0.22f,0.18f,0.20f,0.15f,0.06f,0.08f,0.07f,0.09f,0.80f,0.84f,0.78f,0.90f}, dist);
-    db.insert("Swimming: butterfly freestyle backstroke Olympic competition", "sports",
-        {0.06f,0.08f,0.07f,0.09f,0.08f,0.06f,0.09f,0.07f,0.10f,0.08f,0.06f,0.07f,0.85f,0.82f,0.86f,0.80f}, dist);
+    for (const auto& item : demoConfig().items)
+        db.insert(item.metadata,item.category,item.emb,cosine);
 }
 
 // =====================================================================
@@ -794,11 +512,11 @@ void loadDemo(VectorDB& db) {
 // =====================================================================
 
 struct Workspace {
-    VectorDB db{DIMS};
+    collections::Registry collections{demoConfig().dimension};
     DocumentDB docDB;
     std::chrono::steady_clock::time_point used;
     int requests = 0;
-    Workspace() { loadDemo(db); }
+    Workspace() { loadDemo(collections.demo); }
 };
 
 // A tab's randomly generated key never goes into a URL or browser history.
@@ -825,7 +543,7 @@ public:
         auto now = Clock::now();
         if (hosted) {
             for (auto it = sessions.begin(); it != sessions.end();) {
-                if (now - it->second->used > std::chrono::minutes(30) && it->second.use_count() == 1)
+                if (now - it->second->used > std::chrono::minutes(idleMinutes) && it->second.use_count() == 1)
                     it = sessions.erase(it);
                 else ++it;
             }
@@ -856,19 +574,8 @@ public:
     }
 };
 
-int main() {
-    Workspaces workspaces;
-    ModelClient models;
-    int port = std::stoi(env("PORT", "8080"));
-    if (hosted && (env("INFERENCE_KEY").size() < 32 || modelOrigin.rfind("https://",0) != 0 ||
-                   appOrigin.rfind("https://",0) != 0)) {
-        std::cerr << "Missing HTTPS deployment configuration" << std::endl;
-        return 1;
-    }
-    std::cout << "GraphVDB on port " << port << " using "
-              << (hosted ? "SageMaker" : "local Ollama") << std::endl;
-
-    httplib::Server svr;
+// Both dependencies must outlive the handlers registered on svr.
+void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& models) {
     if (hosted) {
         // Render handles browser keep-alive. Use a fresh upstream connection
         // so a bodyless DELETE cannot stall the next request to this server.
@@ -884,9 +591,24 @@ int main() {
         return [&, handler](const httplib::Request& req, httplib::Response& res) {
             cors(res);
             auto space = workspaces.acquire(req, res);
-            if (space) handler(req, res, space->db, space->docDB);
+            if (space) handler(req, res, space->collections.demo, space->docDB);
         };
     };
+
+    if (!hosted) {
+        auto local = [&](const httplib::Request& req, httplib::Response& res) {
+            cors(res);
+            if (auto space = workspaces.acquire(req, res))
+                collections::handle(space->collections, req, res);
+        };
+        svr.Get("/collections", local);
+        svr.Post("/collections", local);
+        svr.Get(R"(/collections/([^/]+)/(vectors|indexes))", local);
+        svr.Post(R"(/collections/([^/]+)/(vectors|indexes|search|compare))", local);
+        const char* itemPath = R"(/collections/([^/]+)/(vectors)/([^/]+))";
+        svr.Put(itemPath, local);
+        svr.Delete(itemPath, local);
+    }
 
     // CORS preflight
     svr.Options(".*", [](const httplib::Request&, httplib::Response& res) {
@@ -895,62 +617,76 @@ int main() {
 
     // ── DEMO VECTOR ENDPOINTS ─────────────────────────────────────────
 
-    svr.Get("/search", scoped([&](const httplib::Request& req, httplib::Response& res,
-            VectorDB& db, DocumentDB&) {
-        auto q = parseVec(req.get_param_value("v"));
-        if ((int)q.size() != DIMS || !finiteVector(q)) {
-            res.set_content("{\"error\":\"need " + std::to_string(DIMS) + "D vector\"}",
-                            "application/json"); return;
-        }
-        int k = 5;
-        try { k = std::stoi(req.get_param_value("k")); } catch (...) {}
-        k = std::clamp(k, 1, 100);
-        auto metric = req.get_param_value("metric"); if (metric.empty()) metric = "cosine";
-        auto algo   = req.get_param_value("algo");   if (algo.empty())   algo   = "hnsw";
+    svr.Get("/search", scoped([](const httplib::Request& req, httplib::Response& res,
+            VectorDB& db, DocumentDB&) { handleQuery(req, res, db, false); }));
 
-        auto out = db.search(q, k, metric, algo);
-        std::ostringstream ss;
-        ss << "{\"results\":[";
-        for (size_t i = 0; i < out.hits.size(); i++) {
-            if (i) ss << ',';
-            auto& h = out.hits[i];
-            ss << "{\"id\":"        << h.id
-               << ",\"metadata\":"  << jS(h.meta)
-               << ",\"category\":"  << jS(h.cat)
-               << ",\"distance\":"  << std::fixed << std::setprecision(6) << h.dist
-               << ",\"embedding\":" << jVec(h.emb) << '}';
-        }
-        ss << "],\"latencyUs\":" << out.us
-           << ",\"algo\":"       << jS(out.algo)
-           << ",\"metric\":"     << jS(out.metric) << '}';
-        res.set_content(ss.str(), "application/json");
-    }));
+    svr.Get("/benchmark", scoped([](const httplib::Request& req, httplib::Response& res,
+            VectorDB& db, DocumentDB&) { handleQuery(req, res, db, true); }));
 
     svr.Post("/insert", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
-        std::string meta, cat; std::vector<float> emb;
-        if (!parseBody(req.body, meta, cat, emb) || (int)emb.size() != DIMS || !finiteVector(emb)) {
+        const auto body = objectBody(req.body);
+        auto meta = stringField(body, "metadata"), cat = stringField(body,"category");
+        auto emb = embeddingField(body, db.dims, VectorDB::coordinateLimit);
+        if (meta.empty() || emb.empty() || (body.contains("category") && !body.at("category").is_string())) {
             res.set_content("{\"error\":\"invalid body\"}", "application/json"); return;
         }
-        if (hosted && (db.size() >= 100 || meta.size() > 500 || cat.size() > 32)) {
+        const bool tooLong = hosted && (meta.size() > 500 || cat.size() > 32);
+        int id = tooLong ? 0 : db.insert(meta, cat, emb, cosine, hosted ? VectorDB::demoLimit : 0);
+        if (!id) {
             res.set_content(R"({"error":"Demo vector limit reached"})", "application/json"); return;
         }
-        int id = db.insert(meta, cat, emb, getDistFn("cosine"));
         res.set_content("{\"id\":" + std::to_string(id) + "}", "application/json");
     }));
 
     svr.Delete(R"(/delete/(\d+))", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
-        int id  = std::stoi(req.matches[1]);
+        int id;
+        try { id = parseNumber<int>(req.matches[1].str(), "id"); }
+        catch (const std::invalid_argument&) {
+            res.status = 400;
+            res.set_content(R"({"error":"Invalid ID"})", "application/json");
+            return;
+        }
         bool ok = db.remove(id);
         res.set_content("{\"ok\":" + std::string(ok ? "true" : "false") + "}",
                         "application/json");
     }));
 
-    svr.Get("/items", scoped([&](const httplib::Request&, httplib::Response& res,
+    svr.Get("/items", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
-        auto items = db.all();
-        std::ostringstream ss; ss << '[';
+        VectorDB::Version version;
+        auto items = db.all(&version);
+        const bool versioned = req.get_param_value("versioned") == "1";
+        std::ostringstream ss;
+        if (versioned) {
+            ss << '{';
+            writeVersion(ss, version);
+            auto demo = collections::capabilities();
+            const VectorDB::Query query;
+            demo["dimension"] = db.dims;
+            demo["encoder"] = demoConfig().encoder;
+            demo["coordinateLimit"] = VectorDB::coordinateLimit;
+            demo["defaultAlgorithm"] = query.algo;
+            demo["defaultMetric"] = query.metric;
+            demo["documents"] = {{"provider",hosted ? "SageMaker" : "Ollama"},
+                                 {"embedModel",models.embedModel},{"genModel",models.genModel},
+                                 {"defaultK",docDefaultK},{"maxK",docMaxK}};
+            if (hosted) {
+                demo["documents"]["idleMinutes"] = idleMinutes;
+                demo["documents"]["chunksPerInsert"] = chunksPerInsert;
+            }
+            ss << ",\"demo\":" << demo.dump();
+            const HnswSettings defaults;
+            ss << ",\"localCollections\":" << (hosted ? "false" : "true");
+            ss << ",\"hnswDefaults\":{\"M\":" << defaults.M
+               << ",\"efConstruction\":" << defaults.efConstruction
+               << ",\"efSearch\":" << VectorDB::defaultEfSearch
+               << ",\"minM\":" << HnswSettings::minM << ",\"maxM\":" << HnswSettings::maxM
+               << ",\"maxBreadth\":" << HnswSettings::maxBreadth
+               << ",\"autoBuildLimit\":" << VectorDB::demoLimit << "},\"items\":";
+        }
+        ss << '[';
         for (size_t i = 0; i < items.size(); i++) {
             if (i) ss << ',';
             auto& v = items[i];
@@ -960,40 +696,31 @@ int main() {
                << ",\"embedding\":" << jVec(v.emb) << '}';
         }
         ss << ']';
+        if (versioned) ss << '}';
         res.set_content(ss.str(), "application/json");
     }));
 
-    svr.Get("/benchmark", scoped([&](const httplib::Request& req, httplib::Response& res,
+    svr.Get("/hnsw-info", scoped([](const httplib::Request& req, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
-        auto q = parseVec(req.get_param_value("v"));
-        if ((int)q.size() != DIMS || !finiteVector(q)) {
-            res.set_content("{\"error\":\"need " + std::to_string(DIMS) + "D vector\"}",
-                            "application/json"); return;
+        VectorDB::BuildInfo info;
+        HNSW::GraphInfo gi;
+        try {
+            gi = db.hnswInfo(readQuery(req, true), &info);
+        } catch (const VectorDB::InvalidGraph& e) {
+            res.status = 422;
+            res.set_content("{\"error\":" + jS(e.what()) + "}", "application/json");
+            return;
+        } catch (const VectorDB::GraphRequired& e) {
+            return graphError(res, e);
+        } catch (const std::invalid_argument& e) {
+            res.status = 400;
+            res.set_content("{\"error\":" + jS(e.what()) + "}", "application/json");
+            return;
         }
-        int k = 5; try { k = std::stoi(req.get_param_value("k")); } catch (...) {}
-        k = std::clamp(k, 1, 100);
-        auto metric = req.get_param_value("metric"); if (metric.empty()) metric = "cosine";
-        auto b = db.benchmark(q, k, metric);
         std::ostringstream ss;
-        ss << "{\"bruteforceUs\":" << b.bfUs << ",\"kdtreeUs\":" << b.kdUs
-           << ",\"hnswUs\":"       << b.hnswUs << ",\"itemCount\":" << b.n << '}';
-        res.set_content(ss.str(), "application/json");
-    }));
-
-    svr.Get("/hnsw-info", scoped([&](const httplib::Request&, httplib::Response& res,
-            VectorDB& db, DocumentDB&) {
-        auto gi = db.hnswInfo();
-        std::ostringstream ss;
-        ss << "{\"topLayer\":" << gi.topLayer << ",\"nodeCount\":" << gi.nodeCount
-           << ",\"nodesPerLayer\":[";
-        for (size_t i = 0; i < gi.nodesPerLayer.size(); i++) {
-            if (i) ss << ','; ss << gi.nodesPerLayer[i];
-        }
-        ss << "],\"edgesPerLayer\":[";
-        for (size_t i = 0; i < gi.edgesPerLayer.size(); i++) {
-            if (i) ss << ','; ss << gi.edgesPerLayer[i];
-        }
-        ss << "],\"nodes\":[";
+        ss << '{';
+        writeGraph(ss, info);
+        ss << ",\"nodes\":[";
         for (size_t i = 0; i < gi.nodes.size(); i++) {
             if (i) ss << ',';
             auto& n = gi.nodes[i];
@@ -1016,30 +743,36 @@ int main() {
     // Chunks the text, embeds each chunk via Ollama, stores in DocumentDB
     svr.Post("/doc/insert", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& docDB) {
-        auto title = extractStr(req.body, "title");
-        auto text  = extractStr(req.body, "text");
-        if (title.empty() || text.empty()) {
-            res.set_content("{\"error\":\"need title and text\"}", "application/json"); return;
+        const auto body = objectBody(req.body);
+        auto title = stringField(body, "title");
+        auto text = stringField(body, "text");
+        auto chunks = chunkText(text);
+        if (title.empty() || chunks.empty()) {
+            res.set_content(R"({"error":"need title and text"})", "application/json");
+            return;
         }
+        auto overLimit = [&] {
+            res.set_content(Json{{"error","Use a shorter title or document. Limit " +
+                std::to_string(chunksPerInsert) + " chunks per insert and " +
+                std::to_string(chunksPerSession) + " per session."}}.dump(), "application/json");
+        };
+        if (hosted && (chunks.size() > chunksPerInsert || docDB.size() + chunks.size() > chunksPerSession ||
+                       title.size() > 300 || text.size() > 16000)) return overLimit();
 
-        auto chunks = chunkText(text, 250, 30);
-        if (hosted && (chunks.size() > 4 || docDB.size() + chunks.size() > 24 || title.size() > 300 || text.size() > 16000)) {
-            res.set_content(R"({"error":"Use a shorter title or document. Limit 4 chunks per insert and 24 per session."})", "application/json"); return;
-        }
-        std::vector<int> ids;
-
-        for (int i = 0; i < (int)chunks.size(); i++) {
+        std::vector<DocItem> pending;
+        for (size_t i = 0; i < chunks.size(); ++i) {
             auto emb = models.embed(chunks[i]);
             if (emb.empty()) {
-                for (int id : ids) docDB.remove(id);
                 res.set_content(R"({"error":"Embedding unavailable. Please retry in a moment."})", "application/json");
                 return;
             }
-            std::string chunkTitle = (chunks.size() > 1)
+            std::string chunkTitle = chunks.size() > 1
                 ? title + " [" + std::to_string(i+1) + "/" + std::to_string(chunks.size()) + "]"
                 : title;
-            ids.push_back(docDB.insert(chunkTitle, chunks[i], emb));
+            pending.push_back({0,chunkTitle,chunks[i],std::move(emb)});
         }
+        auto ids = docDB.insertBatch(std::move(pending), hosted ? chunksPerSession : 0);
+        if (ids.empty()) return overLimit();
 
         std::ostringstream ss;
         ss << "{\"ids\":[";
@@ -1052,7 +785,13 @@ int main() {
     // DELETE /doc/delete/123
     svr.Delete(R"(/doc/delete/(\d+))", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& docDB) {
-        int id  = std::stoi(req.matches[1]);
+        int id;
+        try { id = parseNumber<int>(req.matches[1].str(), "id"); }
+        catch (const std::invalid_argument&) {
+            res.status = 400;
+            res.set_content(R"({"error":"Invalid ID"})", "application/json");
+            return;
+        }
         bool ok = docDB.remove(id);
         res.set_content("{\"ok\":" + std::string(ok ? "true" : "false") + "}",
                         "application/json");
@@ -1066,8 +805,14 @@ int main() {
         for (size_t i = 0; i < docs.size(); i++) {
             if (i) ss << ',';
             // Truncate text preview to 120 chars
-            std::string preview = docs[i].text.substr(0, 120);
-            if (docs[i].text.size() > 120) preview += "…";
+            const auto& content = docs[i].text;
+            size_t end = 0;
+            for (int chars = 0; end < content.size() && chars < 120; ++chars) {
+                ++end;
+                while (end < content.size() && (content[end] & 0xc0) == 0x80) ++end;
+            }
+            auto preview = content.substr(0,end);
+            if (end < content.size()) preview += "…";
             ss << "{\"id\":" << docs[i].id
                << ",\"title\":" << jS(docs[i].title)
                << ",\"preview\":" << jS(preview)
@@ -1082,8 +827,9 @@ int main() {
     // Fast retrieval for the UI visualizer
     svr.Post("/doc/search", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& docDB) {
-        auto question = extractStr(req.body, "question");
-        int  k        = std::clamp(extractInt(req.body, "k", 3), 1, 5);
+        const auto body = objectBody(req.body);
+        auto question = stringField(body, "question");
+        int k = documentK(body);
         if (question.empty() || question.size() > 2000) {
             res.set_content("{\"error\":\"need question\"}", "application/json"); return;
         }
@@ -1111,8 +857,9 @@ int main() {
     // Full RAG pipeline: embed → retrieve → generate
     svr.Post("/doc/ask", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& docDB) {
-        auto question = extractStr(req.body, "question");
-        int  k        = std::clamp(extractInt(req.body, "k", 3), 1, 5);
+        const auto body = objectBody(req.body);
+        auto question = stringField(body, "question");
+        int k = documentK(body);
         if (question.empty() || question.size() > 2000) {
             res.set_content("{\"error\":\"need question\"}", "application/json"); return;
         }
@@ -1175,7 +922,7 @@ int main() {
            << ",\"genModel\":"         << jS(models.genModel)
            << ",\"docCount\":"         << docDB.size()
            << ",\"docDims\":"          << docDB.getDims()
-           << ",\"demoDims\":"         << DIMS
+           << ",\"demoDims\":"         << db.dims
            << ",\"demoCount\":"        << db.size() << '}';
         res.set_content(ss.str(), "application/json");
     }));
@@ -1183,10 +930,14 @@ int main() {
     svr.Get("/stats", scoped([&](const httplib::Request&, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
         std::ostringstream ss;
-        ss << "{\"count\":"      << db.size()
-           << ",\"dims\":"       << DIMS
-           << ",\"algorithms\":[\"bruteforce\",\"kdtree\",\"hnsw\"]"
-           << ",\"metrics\":[\"euclidean\",\"cosine\",\"manhattan\"]}";
+        const auto version = db.version();
+        ss << '{';
+        writeVersion(ss, version);
+        const auto methods = collections::capabilities();
+        ss << ",\"count\":" << version.count
+           << ",\"dims\":" << db.dims
+           << ",\"algorithms\":" << methods.at("algorithms").dump()
+           << ",\"metrics\":" << methods.at("metrics").dump() << '}';
         res.set_content(ss.str(), "application/json");
     }));
 
@@ -1200,6 +951,33 @@ int main() {
                         std::istreambuf_iterator<char>()),
             "text/html");
     });
-
-    return svr.listen(hosted ? "0.0.0.0" : "127.0.0.1", port) ? 0 : 1;
 }
+
+#ifndef GRAPHVDB_NO_MAIN
+int main() try {
+    const int port = parseNumber<int>(portSetting,"PORT");
+    if (port < 1 || port > 65535) throw std::invalid_argument("PORT must be between 1 and 65535");
+    const auto key = env("INFERENCE_KEY");
+    if (hosted && (key.size() < 32 || modelOrigin.rfind("https://",0) != 0 ||
+                   appOrigin.rfind("https://",0) != 0)) {
+        std::cerr << "Missing HTTPS deployment configuration" << std::endl;
+        return 1;
+    }
+    std::cout << "GraphVDB on port " << port << " using "
+              << (hosted ? "SageMaker" : "local Ollama") << std::endl;
+
+    demoConfig();
+    Workspaces workspaces;
+    ModelClient models(hosted ? modelOrigin : env("OLLAMA_URL","http://127.0.0.1:11434"), key);
+    if (models.embeddingDimensions < 1) {
+        std::cerr << "OLLAMA_EMBED_DIMS must be positive\n";
+        return 1;
+    }
+    httplib::Server svr;
+    configureServer(svr, workspaces, models);
+    return svr.listen(hosted ? "0.0.0.0" : "127.0.0.1", port) ? 0 : 1;
+} catch (const std::exception& e) {
+    std::cerr << "Cannot start GraphVDB: " << e.what() << '\n';
+    return 1;
+}
+#endif
