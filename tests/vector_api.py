@@ -280,6 +280,11 @@ def query_contract(api, check):
         check(api("/stats")["revision"] == revision + 2, "missing insert revision")
         rounded = [r["embedding"][0] for r in api("/items") if r["id"] in ids]
         check(rounded == [1, 1], "expected the display coordinates to collide")
+        plotted = {r["id"]: r["embedding"] for r in api("/items?versioned=1")["items"]}
+        check(plotted[a] != plotted[b], "PCA inputs lost stored precision")
+        for source in ids:
+            traced = api(f"/search?sourceId={source}&algo=bruteforce&trace=1")
+            check(plotted[source] == traced["vector"], "plotted record differs from resolved query")
         for path in ("/search?", "/benchmark?"):
             api(path + params, status=409)
         numeric = api("/search?metric=euclidean&k=2&algo=bruteforce&v=1" + ",0" * 15)

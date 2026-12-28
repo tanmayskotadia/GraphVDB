@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import struct
 import os
 import tempfile
 import subprocess
@@ -12,6 +13,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmark"))
 import workload
 import run as benchmark
+from ivfpq import assess
+
+
+def pq_constraints():
+    baseline = dict(residentBytes=100, peakBytes=150)
+    flat = dict(summary=[dict(method="ivfflat", nprobe=2, p95Us=8, meanRecall=1)])
+    def check(resident=80, peak=150, ram=150, recall=.95, latency=10):
+        sample = dict(method="ivfpq", nprobe=2, p95Us=10, meanRecall=recall)
+        trial = dict(compact=True, servingMemory=dict(residentBytes=resident, peakBytes=peak),
+                     summary=[sample, dict(sample, method="ivfpq-all-candidates")])
+        row, = assess(baseline, flat, trial, ram, .95, latency)
+        assert row["ivfflat"]==flat["summary"][0] and row["ivfpq"]==sample
+        return row
+    assert check()["constraintsMet"] and check()["residentBytesSaved"]==20
+    for failure in (dict(ram=None),dict(latency=None),dict(peak=None),dict(resident=None),
+                    dict(resident=100),dict(peak=151),dict(recall=None),dict(recall=.94),dict(latency=9)):
+        row=check(**failure)
+        assert not row["constraintsMet"] and row["reasons"]
+    print("PASS IVF-PQ RAM, recall and p95 gates, unavailable measurements and equal-probe baseline")
 
 
 def fixtures(folder, binary):
@@ -116,7 +136,10 @@ def verify_metrics(samples, stats):
     assert stats["samples"] == len(times) and stats["emptyReferences"] == len(times) - len(values)
     assert stats["p50Us"] == times[math.ceil(.50 * len(times))-1]
     assert stats["p95Us"] == times[math.ceil(.95 * len(times))-1]
-    assert math.isclose(stats["meanRecall"], math.fsum(values) / len(values))
+    if values:
+        assert math.isclose(stats["meanRecall"], math.fsum(values) / len(values))
+    else:
+        assert stats["meanRecall"] is None
 
 
 def verify(folder):
@@ -172,6 +195,17 @@ def verify(folder):
         methods = methods[:-1] + [f"ivfflat@{n}" for n in probes]
     truth = {(r["k"], r["queryId"]): r for r in read_rows(folder / "truth.jsonl")}
     assert len(truth) == 200
+    categories = data.get("categories", [""]*data["count"])
+    eligible = {i for i,c in enumerate(categories,1) if i != data["excludeId"] and
+                ("category" not in data["filters"] or c == data["filters"]["category"])}
+    if data["filters"] and data["metric"]=="euclidean":
+        fmt = "<"+str(data["dimension"])+"f"
+        vectors = list(struct.iter_unpack(fmt,(folder/"train.f32").read_bytes()))
+        queries = struct.iter_unpack(fmt,(folder/"queries.f32").read_bytes())
+        for i,query in enumerate(queries,1):
+            expected = sorted(eligible,key=lambda j:(math.dist(query,vectors[j-1]),j))
+            for k in (5,10):
+                assert truth[k,i]["ids"]==expected[:k]
     rows = read_rows(folder / "samples.jsonl")
     engine = read_rows(folder / "engine.jsonl")
     assert combined == engine[0] and len(rows) == len(engine)-2 == 600 * len(methods)
@@ -190,27 +224,51 @@ def verify(folder):
         assert sample["referenceIds"] == ref["ids"] and sample["referenceDistances"] == ref["distances"]
         assert ref["ids"] == truth[10, q]["ids"][:k]
         assert len(set(actual)) == len(actual) == len(sample["distances"]) <= k
-        assert all(0 < i <= data["count"] for i in actual)
+        assert eligible.issuperset(actual+ref["ids"]) and len(ref["ids"])==min(len(eligible),k)
+        assert sample["filters"]==data["filters"] and sample["excludeId"]==data["excludeId"]
+        if "categories" in data:
+            assert sample["eligibleCount"]==len(eligible)
+            assert sample["eligibilityShortfall"]==k-len(ref["ids"])
+            assert sample["budgetShortfall"]==len(ref["ids"])-len(actual)
+            assert sample["shortfall"]==k-len(actual)
         assert sample["distances"] == sorted(sample["distances"])
         missing = [i for i in ref["ids"] if i not in set(actual)]
-        assert missing == sample["missedIds"] and math.isclose(sample["recall"], 1 - len(missing)/k)
+        assert missing == sample["missedIds"]
+        if not eligible:
+            assert sample["recall"] is None and sample["distanceEvaluations"]==0
+            if m.startswith("ivfflat@"):
+                assert sample["nprobe"]==sample["candidatesEvaluated"]==0 and not sample["listsScanned"]
+            continue
+        assert math.isclose(sample["recall"], 1 - len(missing)/len(ref["ids"]))
         assert sample["distanceEvaluations"] >= len(actual)
         if m.startswith("ivfflat@"):
             scanned = sample["listsScanned"]
             assert sample["nprobe"] == int(m.split("@")[1]) == len(scanned) == len(set(scanned))
             assert sample["nlist"] == ivf["nlist"] and all(0 <= i < ivf["nlist"] for i in scanned)
-            assert sum(ivf["listSizes"][i] for i in scanned) == sample["candidatesEvaluated"]
+            scanned_size=sum(ivf["listSizes"][i] for i in scanned)
+            if len(eligible)==data["count"]:
+                assert scanned_size==sample["candidatesEvaluated"]
+            else:
+                assert len(actual)<=sample["candidatesEvaluated"]<=min(scanned_size,len(eligible))
+                assert sample["allEligibleScored"]==(sample["candidatesEvaluated"]==len(eligible))
+                if sample["exact"]:
+                    assert sample["allEligibleScored"]
             assert sample["distanceEvaluations"] == ivf["nlist"] + sample["candidatesEvaluated"]
             assert sample["exact"] == (len(scanned)==ivf["nlist"])
             if not sample["exact"]:
                 continue
         if m == "hnsw":
-            assert sample["efSearch"] == max(k, combined["methods"][m]["efSearch"])
+            initial=max(k,combined["methods"][m]["efSearch"])
+            if data["filters"]:
+                assert initial<=sample["efSearch"]<=sample["efSearchLimit"]
+                assert sample["expanded"]<=sample["efSearch"]
+            else:
+                assert sample["efSearch"]==max(k+bool(data["excludeId"]),initial)
         else:
             assert actual == ref["ids"] and all(abs(x-y) <= 1e-5 for x, y in zip(
                 sample["distances"], ref["distances"], strict=True))
             if m == "bruteforce" or (m == "kdtree" and data["metric"] == "cosine"):
-                assert sample["distanceEvaluations"] == data["count"]
+                assert sample["distanceEvaluations"] == len(eligible)
     for k in (5, 10):
         for method in methods:
             group = [x for x in rows if x["k"] == k and x["method"] == method]
@@ -221,8 +279,9 @@ def verify(folder):
             for n, run in enumerate(stats["runs"], start=1):
                 verify_metrics([x for x in group if x["run"] == n], run)
             for key in ("meanRecall", "p50Us", "p95Us"):
-                values = sorted(r[key] for r in stats["runs"])
-                assert stats["rangeAcrossRuns"][key] == [values[0], values[-1]]
+                values = [r[key] for r in stats["runs"]]
+                expected = None if None in values else [min(values),max(values)]
+                assert stats["rangeAcrossRuns"][key] == expected
     print("PASS", folder.name, len(rows), "raw samples, exact ranks, diagnostics, profiles, recall and percentiles")
 
 
@@ -244,6 +303,7 @@ def main():
                     "--output", base], check=True)
     binary = base / ("runner.exe" if os.name == "nt" else "runner")
     fixtures(dest, binary)
+    pq_constraints()
     recommendations()
     original = base / "1000x16"
     verify(original)
@@ -261,7 +321,30 @@ def main():
         for result in summary["results"].values():
             assert result["recommendation"]["selected"] == "hnsw"
             assert result["recommendation"]["suggested"] is None
-    print("PASS Phase 05 fixtures, all three metrics and same-build replay")
+    for name in ("filtered","unknown","sparse"):
+        folder=base/name
+        folder.mkdir()
+        category="cluster-1" if name=="filtered" else name
+        data=workload.generate(folder,1000,16,123,"euclidean",category,1)
+        if name=="sparse":
+            data["categories"][:3]=[category]*3
+            workload.save(folder/"workload.json",data)
+        summary=benchmark.execute(binary,folder,dict(settings,efSearch=1),data)
+        verify(folder)
+        if name=="filtered":
+            assert summary["results"]["5"]["methods"]["ivfflat@1"]["budgetShortfalls"]>0
+            copied=base/"filtered-replay"
+            copied.mkdir()
+            benchmark.execute(binary,copied,summary["settings"],workload.replay(folder,copied),folder)
+            verify(copied)
+            keys=("ids","distances","filters","excludeId","eligibleCount","missedIds","recall","distanceEvaluations")
+            for a,b in zip(read_rows(folder/"samples.jsonl"),read_rows(copied/"samples.jsonl"),strict=True):
+                assert all(a[key]==b[key] for key in keys)
+        if name=="unknown":
+            assert summary["results"]["5"]["recommendation"]["suggested"] is None
+        if name=="sparse":
+            assert summary["results"]["5"]["methods"]["bruteforce"]["eligibilityShortfall"]==3
+    print("PASS Phase 05 fixtures, all three metrics, filtered, sparse, empty and same-build replay")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <mutex>
 #include <list>
+#include <map>
 #include <set>
 #include <memory>
 #include <limits>
@@ -35,6 +36,33 @@ struct VectorItem {
 };
 
 using Record = std::shared_ptr<const VectorItem>;
+using CategoryIndex = std::map<std::string,std::set<int>>;
+
+inline void removeMembership(CategoryIndex& index, const VectorItem& row) {
+    auto it=index.find(row.category);
+    it->second.erase(row.id);
+    if (it->second.empty()) index.erase(it);
+}
+
+// A view into the same snapshot as the vectors. An empty category string
+// is an ordinary key, distinct from an omitted filter.
+struct Eligibility {
+    const std::set<int>* members = nullptr;
+    int excluded;
+    size_t count;
+
+    Eligibility(const CategoryIndex& index, size_t total, const std::optional<std::string>& category,
+                int exclude) : excluded(exclude), count(total) {
+        if (category) {
+            static const std::set<int> empty;
+            const auto it=index.find(*category);
+            members=it==index.end() ? &empty : &it->second;
+            count=members->size();
+        }
+        if (count && excluded && (!members || members->count(excluded))) --count;
+    }
+    bool contains(int id) const { return id!=excluded && (!members || members->count(id)); }
+};
 
 using Score = long double;
 using DistFn = Score (*)(const std::vector<float>&, const std::vector<float>&);
@@ -109,6 +137,34 @@ inline DistFn getDistFn(const std::string& m) {
     throw std::invalid_argument("Unsupported metric");
 }
 
+// Request-local decision deltas. No copies of vectors, heaps or adjacency lists.
+struct SearchTrace {
+    static constexpr int maxEvents = 1024;
+    struct Event {
+        const char *type, *reason;
+        int id = 0, list = -1, layer = -1, axis = -1, displaced = 0, child = 0, rank = 0;
+        const char* side = nullptr;
+        std::optional<bool> eligible;
+        int breadth = 0;
+        std::optional<Score> distance, bound, threshold;
+        Event(const char* type, const char* reason, int id) : type(type), reason(reason), id(id) {}
+    };
+    int limit;
+    bool truncated = false;
+    std::vector<Event> events;
+
+    explicit SearchTrace(int cap) : limit(cap) {
+        if (cap < 1 || cap > maxEvents) throw std::invalid_argument("Invalid trace limit");
+    }
+    Event* add(const char* type, const char* reason, int id = 0) {
+        if (int(events.size()) >= limit) {
+            truncated = true;
+            return nullptr;
+        }
+        return &events.emplace_back(type,reason,id);
+    }
+};
+
 // The largest (distance, ID) pair is the first one to replace.
 class TopK {
     std::vector<Neighbor> heap;
@@ -122,7 +178,21 @@ public:
     bool full() const { return heap.size() == limit; }
     Score worstDistance() const { return heap.front().first; }
 
-    void offer(Neighbor candidate) {
+    void offer(Neighbor candidate, SearchTrace* log = nullptr, int list = -1) {
+        if (log) {
+            const bool replace = full() && candidate < heap.front();
+            if (auto e = log->add(!full() ? "retain" : replace ? "replace" : "reject",
+                    !full() ? "Room in top k" : replace ? "Better distance or tie ID" :
+                    "Outside top k", candidate.second)) {
+                e->distance = candidate.first;
+                e->list = list;
+                if (full()) e->threshold = worstDistance();
+                if (replace) e->displaced = heap.front().second;
+                if (!full() || replace)
+                    e->rank = 1 + int(std::count_if(heap.begin(),heap.end(),
+                        [&](const Neighbor& hit) { return hit < candidate; }));
+            }
+        }
         if (full()) {
             if (candidate >= heap.front()) return;
             std::pop_heap(heap.begin(), heap.end());
@@ -144,6 +214,21 @@ public:
 class BruteForce {
     std::vector<Record> items;
 public:
+    template<class Rows>
+    static std::vector<Neighbor> scan(const Rows& rows, const Eligibility& eligible,
+            const std::vector<float>& q, int k, DistFn dist, SearchTrace* log=nullptr) {
+        TopK best(k);
+        auto score=[&](const Record& row) {
+            if (row->id!=eligible.excluded) best.offer({dist(q,row->emb),row->id},log);
+        };
+        if (eligible.members) {
+            for (int id:*eligible.members) score(rows.at(id));
+        } else {
+            for (const auto& entry:rows) score(entry.second);
+        }
+        if (log) log->add("stop","All eligible vectors scored");
+        return best.sorted();
+    }
     void insert(const VectorItem& v) { insert(std::make_shared<const VectorItem>(v)); }
     void insert(const Record& v) {
         validateVector(v->emb, items.empty() ? v->emb.size() : items.front()->emb.size());
@@ -151,11 +236,12 @@ public:
     }
 
     std::vector<Neighbor> knn(const std::vector<float>& q, int k, DistFn dist,
-                              int excluded = 0) const {
+                              int excluded = 0, SearchTrace* log = nullptr) const {
         validateVector(q, items.empty() ? q.size() : items.front()->emb.size());
         TopK best(k);
         for (const auto& v : items)
-            if (v->id != excluded) best.offer({dist(q, v->emb), v->id});
+            if (v->id != excluded) best.offer({dist(q, v->emb), v->id}, log);
+        if (log) log->add("stop","All eligible vectors scored");
         return best.sorted();
     }
 
@@ -198,21 +284,42 @@ class KDTree {
     template<bool count>
     void visit(const KDNode* n, const std::vector<float>& q, int depth,
                DistFn dist, int excluded, TopK& best, const std::optional<std::string>& category,
-               size_t* evaluations) const {
+               size_t* evaluations, SearchTrace* log) const {
         if (!n) return;
         if (n->item->id != excluded && (!category || n->item->category == *category)) {
             if constexpr (count) ++*evaluations;
-            best.offer({dist(q, n->item->emb), n->item->id});
+            best.offer({dist(q, n->item->emb), n->item->id},log);
         }
 
         // Excluded nodes still partition the search space.
         const int axis = depth % dims;
         const Score gap = Score(q[axis]) - n->item->emb[axis];
-        visit<count>(gap < 0 ? n->left : n->right, q, depth+1, dist, excluded, best, category, evaluations);
+        const auto nearChild = gap < 0 ? n->left : n->right;
+        const auto farChild = gap < 0 ? n->right : n->left;
+        if (log) {
+            if (auto e = log->add("split",nearChild ? "Visit near side" : "Near side empty",n->item->id)) {
+                e->axis = axis;
+                e->side = gap < 0 ? "left" : "right";
+                if (nearChild) e->child = nearChild->item->id;
+            }
+        }
+        visit<count>(nearChild, q, depth+1, dist, excluded, best, category, evaluations, log);
 
         // A split gap cannot bound cosine distance. At equality a smaller ID can win.
-        if (fullTraversal(dist) || !best.full() || std::abs(gap) <= best.worstDistance())
-            visit<count>(gap < 0 ? n->right : n->left, q, depth+1, dist, excluded, best, category, evaluations);
+        if (!farChild) return;
+        const bool explore = fullTraversal(dist) || !best.full() || std::abs(gap) <= best.worstDistance();
+        if (log) {
+            const char* why = fullTraversal(dist) ? "No axis bound for cosine" :
+                !best.full() ? "Top k incomplete" : explore ? "Bound can improve or tie" : "Bound exceeds threshold";
+            if (auto e = log->add(explore ? "visit" : "prune",why,n->item->id)) {
+                e->axis = axis;
+                e->side = gap < 0 ? "right" : "left";
+                e->child = farChild->item->id;
+                if (!fullTraversal(dist)) e->bound = std::abs(gap);
+                if (best.full()) e->threshold = best.worstDistance();
+            }
+        }
+        if (explore) visit<count>(farChild, q, depth+1, dist, excluded, best, category, evaluations, log);
     }
 
 public:
@@ -233,13 +340,14 @@ public:
 
     std::vector<Neighbor> knn(const std::vector<float>& q, int k, DistFn dist,
                               int excluded = 0, const std::optional<std::string>& category = {},
-                              size_t* evaluations = nullptr) const {
+                              size_t* evaluations = nullptr, SearchTrace* log = nullptr) const {
         validateVector(q, dims);
         TopK best(k);
         if (evaluations) {
             *evaluations = 0;
-            visit<true>(root, q, 0, dist, excluded, best, category, evaluations);
-        } else visit<false>(root, q, 0, dist, excluded, best, category, nullptr);
+            visit<true>(root, q, 0, dist, excluded, best, category, evaluations, log);
+        } else visit<false>(root, q, 0, dist, excluded, best, category, nullptr, log);
+        if (log) log->add("stop","No remaining branches");
         return best.sorted();
     }
 
@@ -292,6 +400,10 @@ struct HnswTrace {
     std::string stopReason = "empty";
 };
 
+struct FilterBudget {
+    int effective = 0, limit = 0, expanded = 0;
+};
+
 class HNSW {
     struct Node {
         Record item;
@@ -313,8 +425,62 @@ class HNSW {
 
     int capacity(int layer) const { return layer ? settings.M : 2 * settings.M; }
 
+    // On the base layer a nonmatch can still be the only path to a match.
+    // Bound expansions, not the eligible result heap or the number of links
+    // read from an expanded node. Widen without revisiting previous nodes.
+    std::vector<Neighbor> filteredLayer(const std::vector<float>& q, int ep, int k, int ef,
+            const Eligibility& eligible, FilterBudget& budget, HnswTrace* counters, SearchTrace* log) const {
+        budget={ef,std::min(HnswSettings::maxBreadth,ef*4),0};
+        TopK matches(std::min<size_t>(k,eligible.count));
+        std::priority_queue<Neighbor,std::vector<Neighbor>,std::greater<>> frontier;
+        std::unordered_set<int> seen;
+        auto record=[&](const char* type,const char* reason,Neighbor hit) {
+            if (log) {
+                if (auto e=log->add(type,reason,hit.second)) {
+                    e->layer=0;
+                    e->breadth=budget.effective;
+                    e->distance=hit.first;
+                    e->eligible=eligible.contains(hit.second);
+                }
+            }
+        };
+        auto enqueue=[&](int id) {
+            if (!seen.insert(id).second) return;
+            if (counters) {
+                counters->visited.insert(id);
+                ++counters->distanceCount;
+            }
+            Neighbor hit{dist(q,G.at(id).item->emb),id};
+            frontier.push(hit);
+            const bool match=eligible.contains(id);
+            if (match) matches.offer(hit);
+            record(id==ep ? "entry" : "candidate",match ? "Eligible for top k" : "Navigation only",hit);
+        };
+        enqueue(ep);
+        const char* reason="candidates exhausted";
+        Neighbor last=frontier.top();
+        while (!frontier.empty()) {
+            if (budget.expanded==budget.effective) {
+                if (matches.full() || budget.effective==budget.limit) {
+                    reason=matches.full() ? "Search breadth reached" : "Filtered search limit reached";
+                    break;
+                }
+                budget.effective=std::min(budget.limit,budget.effective*2);
+                record("widen","Too few eligible hits",frontier.top());
+            }
+            last=frontier.top();
+            frontier.pop();
+            ++budget.expanded;
+            record("expand","Closest queued candidate",last);
+            for (int id:G.at(last.second).nbrs[0]) enqueue(id);
+        }
+        if (counters) counters->stopReason=reason;
+        record("stop",reason,last);
+        return matches.sorted();
+    }
+
     std::vector<Neighbor> searchLayer(const std::vector<float>& q, int ep, int ef,
-                                      int layer, HnswTrace* trace = nullptr) const {
+                                      int layer, HnswTrace* trace = nullptr, SearchTrace* log = nullptr) const {
         std::unordered_set<int> seen{ep};
         std::priority_queue<Neighbor, std::vector<Neighbor>, std::greater<>> candidates;
         std::priority_queue<Neighbor> found;
@@ -326,25 +492,38 @@ class HNSW {
             return {dist(q, G.at(id).item->emb), id};
         };
 
+        auto record = [&](const char* type, const char* reason, Neighbor node) {
+            if (auto e = log->add(type,reason,node.second)) {
+                e->layer = layer;
+                e->distance = node.first;
+                if (int(found.size()) >= ef) e->threshold = found.top().first;
+            }
+        };
         if (trace) trace->stopReason = "candidates exhausted";
         candidates.push(measure(ep));
+        if (log) record("entry","Start layer",candidates.top());
         found.push(candidates.top());
         while (!candidates.empty()) {
             auto [score, id] = candidates.top();
             candidates.pop();
             if (int(found.size()) >= ef && score > found.top().first) {
                 if (trace) trace->stopReason = "distance bound";
+                if (log) record("stop","Next candidate exceeds distance bound",{score,id});
                 break;
             }
+            if (log) record("expand","Closest queued candidate",{score,id});
             for (int next : G.at(id).nbrs.at(layer)) {
                 if (!seen.insert(next).second) continue;
                 auto candidate = measure(next);
                 if (int(found.size()) < ef || candidate < found.top()) {
+                    if (log) record("candidate",int(found.size()) < ef ?
+                        "Room in search set" : "Improves search set",candidate);
                     candidates.push(candidate);
                     found.push(candidate);
                     if (int(found.size()) > ef) found.pop();
-                }
+                } else if (log) record("skip","Outside search set",candidate);
             }
+            if (log && candidates.empty()) record("stop","Candidates exhausted",{score,id});
         }
         std::vector<Neighbor> result(found.size());
         for (auto it = result.rbegin(); it != result.rend(); ++it) {
@@ -397,13 +576,34 @@ public:
     }
 
     std::vector<Neighbor> knn(const std::vector<float>& q, int k, int ef,
-                              HnswTrace* trace = nullptr) const {
+                              HnswTrace* trace = nullptr, SearchTrace* log = nullptr,
+                              const Eligibility* eligible = nullptr, FilterBudget* budget = nullptr) const {
         if (trace) *trace = {};
-        if (entryPt == -1) return {};
+        if (budget) *budget={};
+        if (eligible && !eligible->count) {
+            if (log) log->add("stop","No eligible vectors");
+            return {};
+        }
+        if (entryPt == -1) {
+            if (log) log->add("stop","Empty graph");
+            return {};
+        }
         int ep = entryPt;
-        for (int layer = topLayer; layer > 0; --layer)
-            ep = searchLayer(q, ep, 1, layer, trace).front().second;
-        auto hits = searchLayer(q, ep, std::max(ef, k), 0, trace);
+        for (int layer = topLayer; layer > 0; --layer) {
+            auto best = searchLayer(q, ep, 1, layer, trace, log).front();
+            ep = best.second;
+            if (log) {
+                if (auto e = log->add("descend","Take closest node to next layer",ep)) {
+                    e->layer = layer;
+                    e->distance = best.first;
+                }
+            }
+        }
+        if (eligible) {
+            if (!budget) throw std::invalid_argument("Missing filtered search budget");
+            return filteredLayer(q,ep,k,std::max(ef,k),*eligible,*budget,trace,log);
+        }
+        auto hits = searchLayer(q, ep, std::max(ef, k), 0, trace, log);
         if (int(hits.size()) > k) hits.resize(k);
         return hits;
     }
@@ -677,6 +877,22 @@ public:
         assign(rows);
     }
 
+    const std::string& distanceMetric() const { return metric; }
+
+    // Both flat and compressed searches must route the same query to the same lists.
+    static std::vector<std::pair<double,int>> probeOrder(const Center& point,
+            const std::vector<Center>& centers, int nprobe) {
+        if (nprobe < 1 || size_t(nprobe) > centers.size())
+            throw std::invalid_argument("nprobe must be between 1 and nlist");
+        std::vector<std::pair<double,int>> order;
+        for (int c = 0; c < int(centers.size()); ++c) {
+            if (point.size()!=centers[c].size()) throw std::invalid_argument("IVF dimension mismatch");
+            order.emplace_back(squared(point,centers[c]),c);
+        }
+        std::partial_sort(order.begin(),order.begin()+nprobe,order.end());
+        return order;
+    }
+
     struct Probe {
         std::vector<int> scanned;
         size_t candidates = 0;
@@ -685,26 +901,36 @@ public:
     template<bool recordProbes = true>
     std::vector<Neighbor> knn(const std::vector<float>& query, int k, int nprobe, Probe& work,
                               int excluded = 0, const std::optional<std::string>& category = {},
-                              bool legacy = false) const {
-        if (nprobe < 1 || size_t(nprobe) > lists.size())
-            throw std::invalid_argument("nprobe must be between 1 and nlist");
+                              bool legacy = false, SearchTrace* log = nullptr) const {
         work = {};
-        auto point = route(query);
-        std::vector<std::pair<double,int>> order;
-        for (int c = 0; c < int(lists.size()); ++c)
-            order.emplace_back(squared(point,info.centers[c]),c);
-        std::partial_sort(order.begin(),order.begin()+nprobe,order.end());
+        auto order = probeOrder(route(query),info.centers,nprobe);
+        if (log) {
+            // Only the selected prefix is ordered by the search. Rank the skipped
+            // centers for display without changing that prefix.
+            std::sort(order.begin()+nprobe,order.end());
+            for (int i=0; i<int(order.size()); ++i) {
+                auto e = log->add(i<nprobe ? "select" : "skip",i<nprobe ?
+                    "Inside probe budget" : "Outside probe budget");
+                if (!e) break;
+                e->list = order[i].second;
+                e->distance = std::sqrt(order[i].first);
+            }
+        }
         TopK best(k);
         const auto score = metric == "euclidean" ? euclidean : legacy ? cosine : collectionCosine;
         for (int i = 0; i < nprobe; ++i) {
             const int list = order[i].second;
             if constexpr (recordProbes) work.scanned.push_back(list);
+            if (log) {
+                if (auto e = log->add("probe","Scan selected list")) e->list = list;
+            }
             for (const auto& row : lists[list]) {
                 if (row->id == excluded || (category && *category != row->category)) continue;
                 if constexpr (recordProbes) ++work.candidates;
-                best.offer({score(query,row->emb),row->id});
+                best.offer({score(query,row->emb),row->id},log,list);
             }
         }
+        if (log) log->add("stop","Selected lists exhausted");
         return best.sorted();
     }
 
@@ -726,6 +952,7 @@ public:
 
 class VectorDB {
     std::unordered_map<int, Record> store;
+    CategoryIndex categories;
     BruteForce bf;
     KDTree     kdt;
     std::mutex mu;
@@ -843,6 +1070,7 @@ public:
         const int id = nextId++;
         auto v = std::make_shared<const VectorItem>(VectorItem{id, meta, cat, emb, std::uint64_t(id)});
         store.emplace(id, v);
+        categories[cat].insert(id);
         bf.insert(v); kdt.insert(v);
         graphs.clear();
         ivfBuild.reset();
@@ -853,6 +1081,7 @@ public:
     bool remove(int id) {
         std::lock_guard<std::mutex> lk(mu);
         if (!store.count(id)) return false;
+        removeMembership(categories,*store.at(id));
         store.erase(id); bf.remove(id);
         graphs.clear();
         ivfBuild.reset();
@@ -865,6 +1094,8 @@ public:
 
     struct Hit { int id; std::string meta, cat; std::vector<float> emb; Score dist; };
     struct Query : GraphRequest {
+        std::optional<std::string> category;
+        int traceLimit = 0;
         int efSearch = defaultEfSearch;
         bool diagnostics = false;
         std::optional<int> nlist;
@@ -885,6 +1116,9 @@ public:
         long long buildUs;
     };
     struct SearchOut {
+        FilterBudget budget;
+        size_t eligibleCount = 0, distanceEvaluations = 0;
+        int requestedK = 0;
         std::vector<Hit> hits;
         long long us;
         std::string algo, metric;
@@ -892,6 +1126,7 @@ public:
         std::optional<BuildInfo> graph;
         int effectiveEfSearch = 0;
         std::optional<HnswTrace> trace;
+        std::optional<SearchTrace> replay;
         std::shared_ptr<const IVFBuild> ivf;
         IVFFlat::Probe probes;
         std::string error;
@@ -906,8 +1141,12 @@ public:
     };
     struct Stale : std::runtime_error { using std::runtime_error::runtime_error; };
 
-    Version version() {
+    Version version(std::vector<std::string>* builds = nullptr) {
         std::lock_guard<std::mutex> lk(mu);
+        if (builds) {
+            for (const auto& graph : graphs) builds->push_back(graph.info.buildId);
+            if (ivfBuild) builds->push_back(ivfBuild->id);
+        }
         return {instanceId, revision, store.size()};
     }
 
@@ -963,33 +1202,59 @@ public:
             throw std::invalid_argument("Expected 1 <= nprobe <= nlist");
         Result result{{instanceId, revision, store.size()},
                       q.sourceId ? store.at(q.sourceId)->emb : q.vector, {}};
+        const Eligibility eligible(categories,store.size(),q.category,q.excludeId);
+        const bool empty = !eligible.count && (q.category || q.excludeId);
+        auto scan = [&](SearchTrace* log) {
+            return q.category ? BruteForce::scan(store,eligible,result.vector,q.k,dist,log)
+                              : bf.knn(result.vector,q.k,dist,q.excludeId,log);
+        };
         // HNSW may need one extra candidate to replace an excluded hit.
-        const int graphCount = q.k + (q.excludeId != 0);
+        const int graphCount = q.k + (!q.category && q.excludeId != 0);
         const int breadth = std::max(graphCount, q.efSearch);
-        const Build* build = (compare || q.algo == "hnsw") ? &resolveGraph(q) : nullptr;
+        const Build* build = !empty && (compare || q.algo == "hnsw") ? &resolveGraph(q) : nullptr;
         auto run = [&](const std::string& method) {
             SearchOut out{};
             out.algo = method;
             out.metric = q.metric;
-            out.exact = method == "ivfflat" ? q.nprobe == nlist : method != "hnsw";
+            out.requestedK = q.k;
+            out.eligibleCount = eligible.count;
             out.fullTraversal = method == "kdtree" && KDTree::fullTraversal(dist);
+            if (empty) {
+                out.exact=true;
+                if (!compare && q.traceLimit)
+                    out.replay.emplace(q.traceLimit).add("stop","No eligible vectors");
+                result.methods.push_back(std::move(out));
+                return;
+            }
+            out.exact = method == "ivfflat" ? q.nprobe == nlist : method != "hnsw";
             if (method == "ivfflat") out.ivf = resolveIVF(q, nlist);
             using Clock = std::chrono::steady_clock;
-            const auto start = Clock::now();
             const auto& v = result.vector;
-            auto raw = method == "bruteforce" ? bf.knn(v, q.k, dist, q.excludeId)
-                     : method == "kdtree" ? kdt.knn(v, q.k, dist, q.excludeId)
-                     : out.ivf ? out.ivf->index.knn(v,q.k,q.nprobe,out.probes,q.excludeId,{},true)
-                     : build->graph.knn(v, graphCount, breadth);
+            auto searchIndex = [&](SearchTrace* log, HnswTrace* counters, size_t* evaluations) {
+                return method == "bruteforce" ? scan(log)
+                     : method == "kdtree" ? kdt.knn(v, q.k, dist, q.excludeId, q.category,evaluations,log)
+                     : out.ivf ? out.ivf->index.knn(v,q.k,q.nprobe,out.probes,q.excludeId,q.category,true,log)
+                     : build->graph.knn(v, graphCount, breadth, counters, log,
+                                        q.category ? &eligible : nullptr,&out.budget);
+            };
+            const auto start = Clock::now();
+            auto raw = searchIndex(nullptr,nullptr,nullptr);
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                 Clock::now() - start).count();
             out.us = us;
             if (method == "hnsw") {
                 out.graph = build->info;
-                out.effectiveEfSearch = breadth;
-                if (q.diagnostics)
-                    build->graph.knn(v, graphCount, breadth, &out.trace.emplace());
+                out.effectiveEfSearch = q.category ? out.budget.effective : breadth;
             }
+            // Replay the pinned search outside the timer. Comparisons never record events.
+            auto log = !compare && q.traceLimit ? &out.replay.emplace(q.traceLimit) : nullptr;
+            auto counters = method == "hnsw" && (q.diagnostics || q.category) ? &out.trace.emplace() : nullptr;
+            auto evaluations = method=="kdtree" && q.category ? &out.distanceEvaluations : nullptr;
+            if ((log || counters || evaluations) && searchIndex(log,counters,evaluations) != raw)
+                throw std::logic_error("Diagnostic search disagrees with timed results");
+            if (counters) out.distanceEvaluations=counters->distanceCount;
+            if (method=="bruteforce") out.distanceEvaluations=eligible.count;
+            if (out.ivf) out.distanceEvaluations=out.probes.candidates+nlist;
             for (auto [distance, id] : raw) {
                 if (id == q.excludeId || !store.count(id)) continue;
                 const auto& item = *store.at(id);
@@ -1016,12 +1281,12 @@ public:
             }
         } else run(q.algo);
         // Report overlap outside the timer, against the same locked revision.
-        if (compare || q.algo == "ivfflat") {
+        if (compare || q.algo == "ivfflat" || q.category || empty) {
             std::vector<int> reference;
             if (compare) {
                 for (const auto& hit : result.methods.front().hits) reference.push_back(hit.id);
             } else {
-                for (const auto& hit : bf.knn(result.vector,q.k,dist,q.excludeId)) reference.push_back(hit.second);
+                for (const auto& hit : scan(nullptr)) reference.push_back(hit.second);
             }
             for (auto& method : result.methods) {
                 if (!method.error.empty()) continue;

@@ -1,4 +1,6 @@
 build/
+.graphvdb/
+*.gvdb
 benchmark/
 *.exe
 *.cpp

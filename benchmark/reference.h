@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,10 +35,12 @@ inline long double score(const Point& a, const Point& b, const std::string& metr
 
 // Index i in the fixture has ID i+1, even after deletion.
 inline std::vector<Expected> reference(const std::vector<Point>& rows, const Point& q,
-                                const std::string& metric, int k, int excluded, int deleted, bool legacy = true) {
+                                const std::string& metric, int k, int excluded, int deleted, bool legacy = true,
+                                const std::vector<std::string>& categories = {},
+                                const std::optional<std::string>& category = {}) {
     std::vector<Expected> result;
     for (int id = 1; id <= int(rows.size()); ++id) {
-        if (id != excluded && id != deleted)
+        if (id != excluded && id != deleted && (!category || categories.at(id-1)==*category))
             result.push_back({id, score(q, rows[id-1], metric, legacy)});
     }
     std::sort(result.begin(), result.end(), [](const Expected& a, const Expected& b) {

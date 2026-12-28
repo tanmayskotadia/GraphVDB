@@ -86,11 +86,15 @@ std::string jS(const std::string& s) {
     return Json(s).dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
-std::string jVec(const std::vector<float>& v) {
+std::string jVec(const std::vector<float>& v, bool precise = false) {
     std::ostringstream ss; ss << '[';
     for (size_t i = 0; i < v.size(); i++) {
         if (i) ss << ',';
-        ss << std::fixed << std::setprecision(4) << v[i];
+        if (precise) {
+            char buffer[64];
+            auto end = std::to_chars(buffer, buffer + sizeof buffer, v[i]).ptr;
+            ss.write(buffer,end-buffer);
+        } else ss << std::fixed << std::setprecision(4) << v[i];
     }
     return ss.str() + ']';
 }
@@ -168,7 +172,7 @@ VectorDB::Query readQuery(const httplib::Request& req, bool graphOnly = false) {
     if (!graphOnly && req.has_param("v") == req.has_param("sourceId"))
         throw std::invalid_argument("Supply exactly one of v or sourceId");
     for (const auto& [key, value] : req.params) {
-        if (req.get_param_value_count(key) != 1 || value.empty())
+        if (req.get_param_value_count(key) != 1 || (value.empty() && key!="category"))
             throw std::invalid_argument("Duplicate or empty query field");
         if (key == "metric") q.metric = value;
         else if (key == "M") q.settings.M = parseNumber<int>(value, "M");
@@ -176,10 +180,18 @@ VectorDB::Query readQuery(const httplib::Request& req, bool graphOnly = false) {
         else if (key == "seed") q.settings.seed = parseNumber<std::uint32_t>(value, "seed");
         else if (key == "build" && (value == "0" || value == "1")) q.build = value == "1";
         else if (graphOnly) throw std::invalid_argument("Invalid graph parameter");
+        else if (key == "category") q.category=value;
         else if (key == "nlist") q.nlist = parseNumber<int>(value, "nlist");
         else if (key == "nprobe") q.nprobe = parseNumber<int>(value, "nprobe");
         else if (key == "efSearch") q.efSearch = parseNumber<int>(value, "efSearch");
         else if (key == "diagnostics" && (value == "0" || value == "1")) q.diagnostics = value == "1";
+        else if (key == "trace" && (value == "0" || value == "1")) {
+            if (value == "1" && !req.has_param("traceLimit")) q.traceLimit = SearchTrace::maxEvents;
+        } else if (key == "traceLimit") {
+            q.traceLimit = parseNumber<int>(value,"traceLimit");
+            if (req.get_param_value("trace") != "1" || q.traceLimit < 1 || q.traceLimit > SearchTrace::maxEvents)
+                throw std::invalid_argument("Invalid trace limit or tracing disabled");
+        }
         else if (key == "v") {
             q.vector = demoVector(value);
             if (q.vector.size() != size_t(demoConfig().dimension))
@@ -233,7 +245,7 @@ void graphError(httplib::Response& res, const VectorDB::GraphRequired& e) {
     res.set_content("{\"error\":" + jS(e.what()) + ",\"buildRequired\":true}", "application/json");
 }
 
-void writeMethod(std::ostream& out, const VectorDB::SearchOut& method, int requestedEf) {
+void writeMethod(std::ostream& out, const VectorDB::SearchOut& method, const VectorDB::Query& q) {
     if (!method.error.empty()) {
         out << "\"algo\":" << jS(method.algo) << ",\"status\":\"error\",\"message\":" << jS(method.error)
             << ",\"buildRequired\":" << (method.buildRequired ? "true" : "false");
@@ -251,20 +263,29 @@ void writeMethod(std::ostream& out, const VectorDB::SearchOut& method, int reque
             << ",\"embedding\":" << jVec(h.emb) << '}';
     }
     out << ']';
+    auto report=collections::coverage(method.requestedK,method.eligibleCount,method.hits.size(),method.budget);
+    if (q.category) report["distanceEvaluations"]=method.distanceEvaluations;
+    if (method.algo=="ivfflat" && !method.ivf) report["ivfflat"]=collections::emptyProbes();
+    for (const auto& field:report.items()) out << ',' << jS(field.key()) << ':' << field.value().dump();
     if (method.ivf) {
         const auto& build = *method.ivf;
-        auto info = collections::ivfDetails(build.index,method.probes);
+        auto info = collections::ivfDetails(build.index,method.probes,method.eligibleCount);
         info["buildId"] = build.id;
         info["buildUs"] = build.buildUs;
         out << ",\"ivfflat\":" << info.dump() << ",\"buildId\":" << jS(build.id);
     }
-    if (method.ivf || method.recall)
+    if (method.eligibleCount && (method.ivf || method.recall))
         out << ",\"recall\":" << (method.recall ? collections::Json(*method.recall).dump() : "null")
             << ",\"missingIds\":" << collections::Json(method.missingIds).dump();
+    if (method.replay) {
+        auto id = method.graph ? method.graph->buildId : method.ivf ? method.ivf->id : "";
+        out << ",\"trace\":" << collections::describeTrace(*method.replay,method.algo,id,
+            method.ivf ? &method.ivf->index : nullptr,method.missingIds).dump();
+    }
     if (method.graph) {
         out << ",\"hnsw\":{";
         writeGraph(out, *method.graph);
-        out << ",\"efSearch\":" << requestedEf << ",\"effectiveEfSearch\":" << method.effectiveEfSearch;
+        out << ",\"efSearch\":" << q.efSearch << ",\"effectiveEfSearch\":" << method.effectiveEfSearch;
         if (method.trace) {
             const auto& t = *method.trace;
             out << ",\"diagnostics\":{\"visitedNodes\":" << t.visited.size()
@@ -281,6 +302,7 @@ void handleQuery(const httplib::Request& req, httplib::Response& res, VectorDB& 
     };
     try {
         const auto q = readQuery(req);
+        if (compare && q.traceLimit) throw std::invalid_argument("Tracing is available on Search only");
         const auto result = db.execute(q, compare);
         std::ostringstream out;
         out << '{' << std::setprecision(std::numeric_limits<Score>::max_digits10);
@@ -288,28 +310,22 @@ void handleQuery(const httplib::Request& req, httplib::Response& res, VectorDB& 
         out << ",\"metric\":" << jS(q.metric) << ",\"k\":" << q.k;
         if (q.sourceId) out << ",\"sourceId\":" << q.sourceId;
         if (q.excludeId) out << ",\"excludeId\":" << q.excludeId;
-        out << ",\"vector\":[";
-        for (size_t i = 0; i < result.vector.size(); ++i) {
-            if (i) out << ',';
-            // Show the shortest decimal that round-trips to the stored float.
-            char buffer[64];
-            auto end = std::to_chars(buffer, buffer + sizeof buffer, result.vector[i]).ptr;
-            out.write(buffer, end - buffer);
-        }
-        out << "],";
+        if (q.category) out << ",\"filter\":{\"category\":" << jS(*q.category) << '}';
+        out << ",\"vector\":" << jVec(result.vector,true) << ',';
         if (compare) {
             out << "\"itemCount\":" << result.version.count;
+            out << ",\"eligibleCount\":" << result.methods.front().eligibleCount;
             for (const auto& method : result.methods) if (method.error.empty())
                 out << ",\"" << method.algo << "Us\":" << method.us;
             out << ",\"methods\":[";
             for (size_t i = 0; i < result.methods.size(); ++i) {
                 if (i) out << ',';
                 out << '{';
-                writeMethod(out, result.methods[i], q.efSearch);
+                writeMethod(out, result.methods[i], q);
                 out << '}';
             }
             out << ']';
-        } else writeMethod(out, result.methods.front(), q.efSearch);
+        } else writeMethod(out, result.methods.front(), q);
         out << '}';
         res.set_content(out.str(), "application/json");
     } catch (const VectorDB::InvalidGraph& e) {
@@ -613,15 +629,19 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     };
 
     if (!hosted) {
-        auto local = [&](const httplib::Request& req, httplib::Response& res) {
+        auto store=std::make_shared<collections::snapshots::Store>(
+            env("GRAPHVDB_SNAPSHOT_DIR",".graphvdb/snapshots"));
+        auto local = [&,store](const httplib::Request& req, httplib::Response& res) {
             cors(res);
             if (auto space = workspaces.acquire(req, res))
-                collections::handle(space->collections, req, res);
+                collections::handle(space->collections, *store, req, res);
         };
+        svr.Get("/snapshots",local);
+        svr.Post("/snapshots/open",local);
         svr.Get("/collections", local);
         svr.Post("/collections", local);
         svr.Get(R"(/collections/([^/]+)/(vectors|indexes))", local);
-        svr.Post(R"(/collections/([^/]+)/(vectors|indexes|search|compare))", local);
+        svr.Post(R"(/collections/([^/]+)/(vectors|indexes|search|compare|save))", local);
         const char* itemPath = R"(/collections/([^/]+)/(vectors)/([^/]+))";
         svr.Put(itemPath, local);
         svr.Delete(itemPath, local);
@@ -711,7 +731,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             ss << "{\"id\":"        << v.id
                << ",\"metadata\":"  << jS(v.metadata)
                << ",\"category\":"  << jS(v.category)
-               << ",\"embedding\":" << jVec(v.emb) << '}';
+               << ",\"embedding\":" << jVec(v.emb,versioned) << '}';
         }
         ss << ']';
         if (versioned) ss << '}';
@@ -948,11 +968,13 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     svr.Get("/stats", scoped([&](const httplib::Request&, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
         std::ostringstream ss;
-        const auto version = db.version();
+        std::vector<std::string> builds;
+        const auto version = db.version(&builds);
         ss << '{';
         writeVersion(ss, version);
         const auto methods = collections::capabilities();
         ss << ",\"count\":" << version.count
+           << ",\"buildIds\":" << collections::Json(builds).dump()
            << ",\"dims\":" << db.dims
            << ",\"algorithms\":" << methods.at("algorithms").dump()
            << ",\"metrics\":" << methods.at("metrics").dump() << '}';

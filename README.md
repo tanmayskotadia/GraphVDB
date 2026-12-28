@@ -231,7 +231,10 @@ Use **Compare** on the website for a single query. For repeatable CPU measuremen
 python benchmark/run.py --output build/evidence/my-run
 python tests/phase05.py --verify build/evidence/my-run
 python benchmark/run.py --replay build/evidence/my-run/10000x16
+python benchmark/run.py --sizes 1000 --dims 16 --category cluster-0 --exclude-id 1
 ```
+
+The last command measures a filtered workload. The generator labels rows by their source cluster and copies the label when duplicating a row. The workload saves the categories, filter and exclusion for replay. The independent reference, warm-ups and measured queries use the same eligible IDs. Samples report eligible counts and distinguish missing matches from search limits.
 
 Choose a new output directory or omit `--output` for an automatically named directory. For a shorter run, use `--sizes 1000 --dims 16`. The default workloads are **synthetic** 1,000 and 10,000 row collections at 16 and 768 dimensions, using Euclidean distance and seed 202605. Use `--metric cosine` or `--metric manhattan` to change distance. Set `--seed` for a new workload and `--ef-search` to vary graph search breadth. The 768D vectors test computation cost, not embedding quality.
 
@@ -246,6 +249,25 @@ Each workload directory contains the following files.
 
 Suggestions use the lowest pooled p95 at each k among methods meeting the recall target and isolated memory ceiling. Defaults are `--recall 0.95 --budget-mib 256`. The budget screens both resident and peak build bytes for recommendations. It does not limit process allocation. If no approximate configuration qualifies, the report recommends the exact scan when it fits, or shows it as a reference only. Use `--manual` with a method name or an IVF configuration such as `ivfflat@4` to keep your selection alongside the suggestion. The website's current selection is unaffected.
 
+### Experimental IVF-PQ benchmark
+
+Use a completed Euclidean workload to compare IVF-Flat and IVF-PQ with the same centers, list assignments, probes, categories and exclusions. The experiment runs locally and leaves the website and default search unchanged. Choose new output directories.
+
+```sh
+python benchmark/run.py --sizes 1000 --dims 768 --output build/evidence/pq-base
+python benchmark/ivfpq.py build/evidence/pq-base/1000x768 --compact --output build/evidence/pq-trial
+```
+
+The default trial trains 256 residual representatives per group from the IVF training rows. A 768-dimensional vector uses 96 groups of eight coordinates and one byte per group. Use `--groups` for an equal split, `--seed` for codebook training and `--shortlist` to vary the number of candidates rescored. The default shortlist is five times `--k`. The budget must be at least k.
+
+`model.json` records the partition and model IDs, revision, seed, training IDs, centers and codebooks. `report.json` records samples, recall, p95, build timings and process memory. The worker verifies exhaustive rescoring against IVF-Flat at each probe count and against the independent reference when all lists are visited.
+
+IVF-PQ ranks compressed codes by approximate squared distance. Only shortlisted IDs receive full Euclidean distances. A limited shortlist can miss true neighbors even with every list visited.
+
+`--compact` adds a separate worker that releases the training collection and full-vector indexes before searching. It keeps IDs, metadata, routing centers, codebooks and codes. It checks every result against the resident run and saves `compact.json`. Compare `servingMemory` immediately after the build and `afterQueries` with the sample log in memory. The peak includes training. Read counts cover original records, and bytes include the checked header. The OS may cache these reads. The code byte count alone cannot establish a memory saving.
+
+`assessment.json` pairs each shortlist run with IVF-Flat at the same probe count. It reports resident bytes saved against the workload's isolated IVF-Flat profile, peak build memory, recall, p95, reads and any failed or missing constraints. Use `--budget-mib` for the deployment RAM ceiling, `--max-p95-us` for the latency ceiling and `--min-recall` to override the workload's recall target. Missing ceilings block a pass. Exhaustive rescoring is a correctness check. The benchmark leaves deployment decisions to the user.
+
 ## Offline regression checks
 
 From the repository root, run the following with Python 3 and a C++17 `g++` toolchain. No models, cloud credentials or Python packages are required.
@@ -258,7 +280,11 @@ python tests/phase05.py
 Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner compiles the engine tests, the normal server and a separate test server, uses disposable loopback ports and stops its own processes. The Phase 05 runner requires Python 3.10+ and checks seeded exports, M1 and M2, all three metrics, same-build replay, memory and manual selection. It recomputes the statistics from raw IDs and latencies. A failed build or check exits nonzero. The existing `db.exe` is never used.
 
 - `tests/vector_tests.cpp` exercises the engine without HTTP. It checks known neighbors, distances, ties, empty indexes, versioning, exclusions, stored-vector precision and deletion.
+- `tests/ivfpq_tests.cpp` checks the P1 and P2 fixtures, persisted models, all 256 byte values, filtered shortlists, stale versions and exhaustive rescoring against an independent full sort.
+- `tests/compact_tests.cpp` checks stable IDs, revision mismatches and damaged files. `tests/ivfpq_api.py` tests both modes across edits, restart, replay and failures. `tests/ivfpq_browser.py` checks the controls, comparison and build reuse in Chrome.
+- `tests/trace_tests.cpp` and `tests/trace_api.py` check T1, KD-Tree branch decisions, IVF probe recovery and benchmark isolation. The browser suite runs `tests/trace_browser.py` to check playback, truncation and invalidation on both pages.
 - `tests/collection_tests.cpp` checks isolation, competing writes, superseded builds, pinned reads, resets and balanced-tree rankings. `tests/collection_api.py` exercises the collection endpoints against the real server. The browser suite includes `tests/collection_browser.py` for the local controls, conflict retries and document overlays.
+- `tests/snapshot_tests.cpp` pauses a save during an edit and checks exact search while the restored indexes rebuild. `tests/snapshot_api.py` restarts the server, checks S1 and F1, and tests a separate binary fixture and corrupted copies. `tests/snapshot_browser.py` covers Save, Open, cancellation, unsaved changes and restart in Chrome. The tests use their own snapshot directories.
 - `tests/ivf_tests.cpp` checks seeded training, duplicate and zero vectors, deterministic empty-list recovery, late builds, the fixed-center I1 fixture, filtering and updates. It compares full probing against an independent sort in 2D, 16D and 768D.
 - `tests/hnsw_tests.cpp` removes successive entry points until the graph is empty, compares survivors with a fresh graph and checks build reuse. It prints every missed ID against Brute Force on the same 48 seeded queries at four search breadths. The document fixture also exercises the nine-to-ten chunk transition directly with fixed vectors.
 - `tests/exact_tests.cpp` compares Brute Force and KD-Tree against an independent full scan on E1–E3 and 128 seeded datasets. It checks IDs in order and allows an absolute distance error of 0.00001. On a mismatch it prints the seed, insertion order, query, exclusions and both rankings.
@@ -298,7 +324,7 @@ g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto
 ### Tab 1: Search (Demo Vectors)
 
 1. Choose **Keywords**, **16 coordinates** or **Use stored vector**. Try `binary tree`, enter 16 comma- or space-separated numbers, or choose an ID. Keywords ignore capitalization and repeated whitespace.
-2. Optionally exclude a record. A stored query includes its own record unless you exclude that ID.
+2. Optionally select a category and an ID to exclude. Categories come from the current records. A stored vector can supply the query even if its ID falls outside the filter.
 3. Choose **HNSW**, **KD-Tree**, **Brute Force** or **IVF-Flat**. Set the distance metric and the number of neighbors. Lower distances are closer.
 4. Click **Search** to see the query coordinates, revision, method and ranked IDs. Changing the slider reuses the vector and reruns the active action.
 5. Click **Compare All Algos** to see compatible rankings, recall, missed IDs and timings for the same query and data. The selected method supplies the detailed cards. After a write or a version conflict, run a new search or comparison.
@@ -309,15 +335,37 @@ Open **HNSW settings** to adjust the graph. A different metric, M, construction 
 
 Changing **efSearch** reuses the current build. Try 10, 25, 50 and 100 with the same stored ID and compare the ranked IDs with Brute Force. The method label shows the effective breadth. The graph panel reports construction time and an untimed replay with distinct visited nodes, distance evaluations and the base-layer stop reason. The search timer excludes both construction and replay.
 
-**The scatter plot** fits PCA to the current demo records. Its legend uses the groups from the active configuration. The starter dataset has 20 vectors in four categories.
+**The scatter plot** fits PCA to the current records and applies the same mean and axes to the resolved query. The white star stays put when only k changes. The plot can collapse to a line or a single location. Distances and KD-Tree splits use the original coordinates.
+
+### Replay a search
+
+Check **Record search for replay** in the demo or a local collection and select **Search**. The recording shows the method, revision, and any category or exclusion used. Use **Back**, **Step** and **Finish**, or focus the event list and use Left, Right and End. A new query, a change to the records or index, or reopening a snapshot invalidates the recording. Compare runs without recording.
+
+Brute Force shows the best IDs after each score. KD-Tree explains each far branch decision. HNSW distinguishes visited and queued IDs from final matches. IVF-Flat shows routing centers, selected and skipped lists, and the list containing each missed ID. Increase the probe count and search again to see which matches return.
 
 ### Local collections
 
-Open **Collections** in the local header. Create a named collection with its dimension, vector source and default metric. Each collection has its own records and ID sequence. Numeric collections work without a model. They live in memory until the local server stops. Hosted sessions keep the legacy demo and document tools.
+Open **Collections** in the local header. Create a named collection with its dimension, vector source and default metric. Each collection has its own records and ID sequence. Numeric collections work without a model. Hosted sessions keep the temporary demo and document tools.
 
 1. Enter one vector per line, with comma-separated coordinates. Metadata and category apply to the whole batch. To replace or delete one record, select its ID under **Action**.
-2. Enter query coordinates or select a stored ID. Brute Force works immediately. Select KD-Tree, HNSW or IVF-Flat and click **Build index** for the selected metric. Adjust the optional graph settings before building.
+2. Enter query coordinates or select a stored ID. Optionally choose a category and an **Exclude ID**. With a stored query, **Exclude this ID** temporarily overrides that choice and excludes the query itself. Brute Force works immediately. Select KD-Tree, HNSW or IVF-Flat and click **Build index** for the selected metric. Adjust the optional graph settings before building.
 3. Select **Search** for one method or **Compare all** for ordered results and recall. Missing and stale indexes appear alongside the methods that succeeded. Rebuild after a write. If another writer wins, review the latest revision and retained draft before choosing **Retry with latest revision**.
+
+#### Try IVF-PQ
+
+Choose Euclidean distance and **IVF-PQ** in a local collection with enough distinct training vectors. Choose a group count that divides the dimension and click **Build index**. The server reuses a compatible IVF-Flat partition or builds one. Change probes or the shortlist without retraining. Changing the groups, list count, seed or storage mode requires a matching build.
+
+Leave the shortlist blank for the server default. Compare against IVF-Flat using the same probe count. A larger shortlist can improve recall. Results remain approximate even though each returned distance uses the original vector. Expand the result to check the codebook, partition, training settings and storage details. Refreshing the collection selects matching settings even if a different IVF-Flat build was added later.
+
+**Rescore from disk** reads the shortlisted originals from a temporary file tied to this build. The editable collection stays in memory for writes and exact comparisons. Use the isolated benchmark above to measure memory savings. If a build or read fails, Brute Force remains available.
+
+#### Save and reopen a local collection
+
+Click **Save snapshot** to keep the current numeric collection. Each save replaces its previous snapshot only after the new file has been written and verified. Check **Last saved revision** before stopping the server. New index settings can cause **Unsaved changes** even when the record revision stays the same. If records or settings changed during the save, save again to include them.
+
+After a restart, open **Collections**, choose a saved revision and click **Open snapshot**. Confirm the replacement if that collection is already open. Brute Force works immediately while the other indexes rebuild. Run **Compare all** to check recall. Opening a snapshot discards later edits to that collection. Other collections stay open. The starter demo, documents and chat are outside the snapshot.
+
+The default directory is `.graphvdb/snapshots` under the server's working directory. Set `GRAPHVDB_SNAPSHOT_DIR` before starting the local server to choose another private directory. Use the same directory on restart. Files contain the original coordinates and text in plain binary form. The server never saves or opens them automatically. If validation fails, the current records remain available. Keep the damaged file separate and recover from a known good copy.
 
 ### Tab 2: Documents (Real Embeddings)
 
@@ -368,6 +416,12 @@ Search defaults to HNSW, cosine distance and five results. Lower distances are c
 | `GET` | `/hnsw-info` | HNSW graph structure and layer stats |
 | `GET` | `/stats` | Database statistics |
 
+#### Category filters and missing results
+
+Add a URL-encoded `category` to `/search` or `/benchmark`. Collection search and comparison use a JSON field such as `"filter":{"category":"cs"}`. Both accept `excludeId`. Equality is case-sensitive. Omit the category for all records. An empty string selects only records with an empty category. A missing category value in the data yields zero hits and zero distance evaluations. Recall is unavailable for an empty reference.
+
+`eligibleCount` counts matching records after exclusion. `eligibilityShortfall` counts slots that no method could fill. `budgetShortfall` counts additional slots left by a limited search. They sum to `shortfall`. For example, requesting five neighbors when two qualify and one is found leaves three slots due to eligibility and one due to the search limit. Increase probes or graph breadth, or run an exact scan with the same filter. IVF reports the lists visited, eligible candidates scored and `allEligibleScored`.
+
 #### IVF-Flat parameters
 
 Select **IVF-Flat** for Euclidean or cosine distance. The starter demo defaults to four lists and one probe. Use `/items?versioned=1` for the actual defaults and supported metrics. For example, `/search?algo=ivfflat&metric=euclidean&sourceId=1&k=3&nlist=4&nprobe=2` scores all eligible vectors in the two nearest lists. Use the same settings on `/benchmark` to compare methods. The original three methods still support Manhattan.
@@ -389,9 +443,17 @@ Select **IVF-Flat** for Euclidean or cosine distance. The starter demo defaults 
 | `seed` | 42 | Unsigned 32-bit level generator seed |
 | `build` | 0 | Set to 1 to allow a missing build above the automatic cutoff |
 
-On the two query routes, `efSearch` accepts 1–4096 and defaults to 50. Effective breadth is at least k plus one when excluding an ID, or at least k otherwise. Use `diagnostics=1` to replay the search after timing. For example, `/benchmark?sourceId=1&metric=euclidean&efSearch=25&diagnostics=1` returns graph details under the HNSW method's `hnsw` field. A single search returns the same field at the top level.
+On the two query routes, `efSearch` accepts 1–4096 and defaults to 50. Without a category, effective breadth is at least k plus one when excluding an ID, or at least k otherwise. With a category, the graph can navigate through any ID. Only eligible IDs enter the results. The base layer starts with `max(k, efSearch)` expansions and doubles the budget if matches are scarce, up to four times the initial breadth or 4096, whichever is smaller. Results report `expanded`, `effectiveEfSearch` and `efSearchLimit` for these searches.
+
+Use `diagnostics=1` to replay the search after timing. For example, `/benchmark?sourceId=1&metric=euclidean&efSearch=25&diagnostics=1` returns graph details under the HNSW method's `hnsw` field. A single search returns the same field at the top level.
 
 Each build reports its ID, workspace, revision, settings, construction time, entry point and layers. `payloadBytes` counts vector coordinates and stored links only. `components` counts weakly connected base-layer groups. `unreachable` counts nodes that directed base links cannot reach from the entry. A disconnected candidate is discarded without evicting a working graph. HTTP 422 with `buildRequired: true` means a current build needs explicit permission. An invalid graph returns HTTP 422 with the reason.
+
+#### Search events
+
+Add `trace=1` to a demo search or `"trace": true` to a local collection search. The optional integer `traceLimit` ranges from 1 to the server's `maxTraceEvents`, which is also the default cap. Both settings are specific to Search. The existing HNSW `diagnostics` option still returns aggregate counts.
+
+The server first measures the ordinary search. It then records the same search against the same pinned records and checks that both rankings agree. The response contains the resolved vector, instance, revision, final results and `trace` with `events`, `limit` and `truncated`. Each event identifies the method and build. A null build ID denotes a scan or the demo's revision-bound tree. Axes and lists start at zero. Ranks and event ordinals start at one. Reaching the cap leaves the final results intact.
 
 #### Repeat a search against the same data
 
@@ -423,12 +485,34 @@ Include the last returned `instanceId` and `revision` at the top level of every 
 | `POST /vectors` | `records` is a nonempty array of objects containing `vector` and optional `id`, `category` and `metadata`. Returns `ids` in batch order. |
 | `PUT /vectors/{id}` | `record` contains the full replacement vector, category and metadata. The ID and insertion position stay fixed. |
 | `DELETE /vectors/{id}` | Retires the ID. A second delete at the new revision returns 404 without a write. |
-| `POST /indexes` | `type` is `kdtree`, `hnsw` or `ivfflat`. IVF-Flat requires `nlist`. Supply `metric` and optionally `seed`. HNSW also accepts `M` and `efConstruction`. |
+| `POST /indexes` | Supply `type`, `metric` and optionally `seed`. Choose `kdtree`, `hnsw` (optional `M` and `efConstruction`), `ivfflat` or experimental `ivfpq`. Both IVF types require `nlist`. Euclidean IVF-PQ also accepts `groups` and boolean `compact`. |
 | `GET /indexes` | Lists build IDs, source versions, settings and states. Building, Ready, Stale and Failed are distinct. |
-| `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. IVF-Flat accepts `nprobe`. |
+| `POST /save` | Save the specified instance and revision. Returns current collection details including `savedRevision` and `unsaved`. |
+| `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. Both IVF methods accept `nprobe`. IVF-PQ accepts `shortlist` of at least `k`. |
 | `POST /compare` | Replace the algorithm fields with an ordered `methods` array, for example `[{"algorithm":"bruteforce"},{"algorithm":"kdtree"}]`. Each method can include its search settings. |
 
+Use `GET /snapshots` to list saved handles, names, revisions and checksums. Send the selected `handle`, `checksum` and `"confirm":true` to `POST /snapshots/open`. When replacing a live collection, include its current `instanceId` and `revision`. Refresh on a conflict. The returned collection keeps its opaque collection ID and receives a fresh instance and new build IDs. The server accepts no filesystem paths from the page.
+
 Both query operations accept `metric` (defaults to the collection metric), `excludeId` and an optional exact category `filter` such as `{"category":"cs"}`. Results report the executed algorithm, version, exactness, actual result count as `effectiveK`, shortfall, distances and build ID when applicable. HNSW can return fewer matches within its breadth. Compare computes recall against the eligible Brute Force IDs and returns `missingIds`. An empty reference has null recall.
+
+Read the experimental settings from `GET /collections` and `defaultGroups` from the selected collection. IVF-PQ returns `exact: false`, model and partition IDs, byte counts, probes, candidates, `rescored`, `reads`, `bytesRead` and cumulative `readFailures`. Trace replays report their additional bytes separately. A missing, stale or damaged original aborts the method without partial hits.
+
+When a comparison includes one IVF-Flat and one IVF-PQ request, omit the flat `buildId` to use the compressed build's matching partition. For this pair, specifying `nprobe` on just one method applies it to both. Explicit build IDs, separate probe counts and multi-configuration sweeps keep their requested settings.
+
+#### Snapshot format v1
+
+The [independent fixture](tests/snapshot_api.py) encodes little-endian unsigned integers and IEEE 754 float32 coordinates. Strings have a uint32 byte length followed by UTF-8 bytes. The file starts with `GVDB`, then three uint32 values for the format version, payload byte count and CRC-32 of the payload.
+
+| Payload section | Fields in order |
+| --- | --- |
+| Collection | uint64 revision, ID, name, source, metric, uint32 dimension and highest issued ID, uint64 last insertion position, uint32 active count |
+| Each active record | uint32 ID, uint64 insertion position, metadata, category, one float32 per dimension |
+| Index recipes | uint32 count, then each type and metric followed by six uint32 fields for M, construction breadth, seed, list count, IVF sampling limit and iteration limit |
+| Extra fields per `ivfpq` recipe | Three uint32 values immediately after the common fields for model format, group count and disk flag (0 or 1). Reopening retrains the codebooks and recreates any temporary files. |
+
+The snapshot includes ready and building recipes for the saved revision. Training uses the saved vectors and seed. Limits are 256 MiB per file, 1 MiB per text field, 1,000,000 records, 65,536 dimensions and 64 recipes. Exceeding a limit fails the operation and preserves the previous save.
+
+#### Collection writes and index state
 
 Each successful batch, replacement or delete advances the revision once. Explicit positive IDs must exceed the previous high-water mark. Automatic IDs follow any explicit IDs reserved in that batch. Inputs must fit finite float32 coordinates at the declared dimension. Cosine rejects zero vectors, including during builds on data originally stored with another metric.
 
@@ -469,7 +553,11 @@ curl -X POST http://localhost:8080/doc/ask `
 VectorDB/
 ├── main.cpp        ← HTTP handlers, workspaces, document store and model client
 ├── demo.json       ← Starter vectors, category labels and keyword encoder settings
+├── collection_data.h ← Shared version and record types
 ├── collections.h   ← Versioned records, immutable builds and pinned queries
+├── ivfpq.h         ← Residual codebooks, approximate scoring and exact rescoring
+├── compact.h       ← Temporary originals and checked reads by ID
+├── snapshots.h     ← Local snapshot validation, atomic save and index restoration
 ├── collection_api.h ← Local collection handlers and strict input validation
 ├── json.hpp        ← Pinned nlohmann JSON header
 ├── vector_engine.h ← Metrics, BruteForce, KDTree, HNSW, IVFFlat and VectorDB

@@ -1,6 +1,7 @@
 """Phase 04. Exercise actual local handlers, including a second writer."""
 import re
 from playwright.sync_api import expect
+from trace_browser import playback
 
 
 def run_collections(page, origin, folder):
@@ -25,6 +26,7 @@ def run_collections(page, origin, folder):
     status, results = loc("#cStatus"), loc("#cResults")
     demo = page.request.get(origin + "/items?versioned=1").json()
     click("openCollections")
+    expect(loc("#collections")).to_have_js_property("inert", False)
     create("demo2", 2)
     first = loc("#collectionPicker").input_value()
     fill("cVectors", "1, 0\n3, 0\n5")
@@ -39,7 +41,11 @@ def run_collections(page, origin, folder):
     fill("cK", "2")
     click("cSearch")
     expect(results).to_contain_text("ID 1 (1) · ID 2 (3)")
+    loc("#cRecord").check()
+    click("cSearch")
+    playback(loc("#cReplay"))
     click("cCompare")
+    expect(loc("#cReplay")).to_be_hidden()
     expect(loc("#cResults .missing")).to_have_count(3)
     expect(results).to_contain_text("Recall 100")
     for method in ("kdtree", "hnsw", "ivfflat"):
@@ -57,6 +63,18 @@ def run_collections(page, origin, folder):
         expect(status).to_contain_text("Ready")
         click("cSearch")
         expect(results).to_contain_text("ID 1 (1) · ID 2 (3)")
+        playback(loc("#cReplay"))
+        if method == "kdtree":
+            path = f"{origin}/collections/{first}/indexes"
+            headers = {"Connection":"close"}
+            live = page.request.get(path,headers=headers).json()
+            assert page.request.post(path,headers=headers,data=dict(type=method,metric="euclidean",
+                instanceId=live["instanceId"],revision=live["revision"])).json()["state"] == "Ready"
+            loc("#cReplay").get_by_text("Back", exact=True).click()
+            expect(loc("#cReplay")).to_be_hidden()
+            expect(status).to_contain_text("index changed")
+    page.screenshot(path=folder / "collection-replay.png")
+    loc("#cRecord").uncheck()
     click("cCompare")
     expect(loc("#cResults > div")).to_have_count(4)
     expect(results).to_contain_text("2 scored")
@@ -127,8 +145,12 @@ def run_collections(page, origin, folder):
     click("cSave")
     expect(status).to_contain_text("Inserted IDs 1")
     choose("cQuerySource","1")
+    loc("#cRecord").check()
     click("cSearch")
     expect(results).to_contain_text("ID 1 (0)")
+    playback(loc("#cReplay"))
+    assert page.evaluate("currentCollection.projection(currentCollection.records[0].vector)") == [0,0]
+    loc("#cRecord").uncheck()
     page.route(f"**/collections/{first}/vectors", lambda route: route.fulfill(
         status=503, json={"error":"Temporarily unavailable"}), times=1)
     choose("collectionPicker",first)

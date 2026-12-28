@@ -111,6 +111,19 @@ button {
 /* ── DEMO QUERY ── */
 .query-controls { display:flex; flex-direction:column; gap:8px; }
 .query-controls [hidden] { display:none; }
+.record { font-size:12px; cursor:pointer; }
+.record input { vertical-align:middle; accent-color:var(--accent); }
+.replay { font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+.replay .sec span { text-transform:none; letter-spacing:normal; }
+.replay nav { display:flex; gap:6px; margin:8px 0; }
+.replay button { padding:7px; }
+.replay button:disabled { cursor:default; }
+.replay ol { max-height:145px; overflow:auto; padding-left:38px; margin-top:6px; color:#aaaac6; }
+.replay li { padding:5px 6px; }
+.replay [aria-current] { color:#fff; background:#28254d; border-radius:4px; }
+.replay strong { color:var(--red); }
+.replay [role=status] { max-height:10em; overflow:auto; }
+.replay canvas { width:100%; height:auto; display:block; margin:10px 0; }
 #coordinates { min-height:74px; }
 .hint, #queryMessage, #queryVector, .neighbors { font-size:11px; line-height:1.55; overflow-wrap:anywhere; }
 .hint, .neighbors { color:var(--muted); }
@@ -210,12 +223,15 @@ button {
 #collections :is(input,select,textarea):focus { outline:1px solid var(--cs); }
 #collections textarea { resize:vertical; }
 #collections .c-row { display:flex; align-items:center; gap:10px; margin:10px 0; }
+#collections .c-row[hidden] { display:none; }
 #collections .c-row > * { min-width:0; }
 #collections .c-row button { width:auto; flex-shrink:0; }
 #cWorkspace .c-row button { flex:1; }
 #collections .c-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 24px; }
 #collections .c-grid section { min-width:0; }
 #cVersion, #cStatus { color:var(--green); }
+#cSaved[data-unsaved=true] { color:var(--text); }
+#cWorkspace #saveSnapshot { flex:none; margin-left:auto; }
 #cStatus[data-error=true], #cDelete, #cResults .missing { color:var(--red); }
 #cResults > div, #cIndexes > div { border-top:1px solid var(--border); padding:8px 0; }
 #cResults strong { color:var(--text); }
@@ -257,6 +273,7 @@ button {
         <input type="text" id="qInput" aria-label="Keywords" placeholder="Enter keywords" />
         <textarea id="coordinates" hidden aria-label="Numeric coordinates"></textarea>
         <select id="sourceId" hidden aria-label="Stored vector"></select>
+        <select id="categoryFilter" aria-label="Filter by category"></select>
         <select id="excludeId" aria-label="Exclude a vector"><option value="">No exclusion</option></select>
         <div id="eligibility" class="hint" hidden></div>
       </div>
@@ -289,6 +306,7 @@ button {
       <div class="hint" id="graphHint"></div>
     </details>
     <div class="query-controls">
+      <label class="record" id="recordOption" hidden><input type="checkbox" id="record"> Record search for replay</label>
       <button class="btn-p" onclick="runSearch()">⚡ SEARCH</button>
       <button class="btn-s" onclick="runBenchmark()">▶ COMPARE ALL ALGOS</button>
       <div id="queryMessage" role="status" aria-live="polite"></div>
@@ -310,7 +328,7 @@ button {
   </div>
 
   <!-- ══ CENTER: SCATTER PLOT ══ -->
-  <div class="center-panel"><canvas id="scatter"></canvas></div>
+  <div class="center-panel"><canvas id="scatter" aria-label="2D PCA projection of demo vectors"></canvas></div>
 
   <!-- ══ RIGHT PANEL: TABS ══ -->
   <div class="right-panel">
@@ -326,7 +344,10 @@ button {
         <div class="sec">Search Latency</div>
         <div class="lat-big" id="latBig">—</div>
         <div class="lat-sub" id="latSub">No query yet</div>
+        <div class="hint" id="coverage"></div>
+        <button class="btn-s" id="exactScan" hidden>Run exact scan</button>
       </div>
+      <section class="replay" id="replay" hidden></section>
       <div>
         <div class="sec">Query coordinates</div>
         <div id="queryVector">—</div>
@@ -407,7 +428,11 @@ button {
     <h2 id="collectionsTitle">Local collections</h2>
     <button class="btn-s" id="closeCollections">Close</button>
   </div>
-  <div class="hint">In memory on this server. Restarting the server clears these records.</div>
+  <div class="hint">Save a snapshot on this computer before restarting. Unsaved changes will be lost.</div>
+  <div class="c-row" id="snapshotRow" hidden>
+    <select id="snapshotPicker" aria-label="Saved snapshots"></select>
+    <button class="btn-s" id="openSnapshot">Open snapshot</button>
+  </div>
   <div class="c-row">
     <select id="collectionPicker" aria-label="Collection"></select>
     <button class="btn-s" id="refreshCollections">Refresh</button>
@@ -429,6 +454,10 @@ button {
       <strong id="cVersion"></strong>
       <span id="cSourceInfo" class="hint"></span>
     </div>
+    <div class="c-row">
+      <span id="cSaved" class="hint" role="status"></span>
+      <button class="btn-s" id="saveSnapshot">Save snapshot</button>
+    </div>
     <div class="c-grid">
       <section>
         <h3>Records</h3>
@@ -446,7 +475,12 @@ button {
         <h3>Find neighbors</h3>
         <label>Query source<select id="cQuerySource"></select></label>
         <textarea id="cQuery" aria-label="Query vector" rows="2" spellcheck="false"></textarea>
+        <div class="c-row">
+          <label>Category<select id="cFilter"></select></label>
+          <label id="cExcludeChoice">Exclude ID<select id="cExcludeId"></select></label>
+        </div>
         <label id="cExcludeBox" hidden><input type="checkbox" id="cExclude"> Exclude this ID</label>
+        <div class="hint" id="cEligibility"></div>
         <div class="c-row">
           <label>Metric<select id="cMetric"></select></label>
           <label>Top K<input type="number" min="1" id="cK"></label>
@@ -461,7 +495,15 @@ button {
             <label>Probes (nprobe)<input type="number" id="cProbes" min="1" required></label>
           </div>
           <label>Training seed<input type="number" id="cIvfSeed" min="0" required></label>
-          <div class="hint">Build after changing lists or seed. Adjust probes without rebuilding.</div>
+          <div id="cPqOptions" hidden>
+            <div class="c-row">
+              <label>Groups<input type="number" id="cGroups" min="1" required></label>
+              <label>Shortlist<input type="number" id="cShortlist" min="1"></label>
+            </div>
+            <label><input type="checkbox" id="cCompact"> Rescore from disk</label>
+            <div class="hint" id="cPqHint"></div>
+          </div>
+          <div class="hint">Adjust probes without rebuilding.</div>
         </div>
         <div class="hint" id="cIvfHint" hidden></div>
         <details id="cGraphOptions" hidden>
@@ -473,18 +515,33 @@ button {
           <label>Seed<input type="number" id="cSeed" min="0"></label>
         </details>
         <button class="btn-s" id="cBuild" hidden>Build index</button>
+        <label class="record" id="cRecordOption" hidden><input type="checkbox" id="cRecord"> Record search for replay</label>
         <div class="c-row">
           <button class="btn-p" id="cSearch">Search</button>
           <button class="btn-s" id="cCompare">Compare all</button>
         </div>
       </section>
     </div>
+    <section class="replay" id="cReplay" hidden></section>
     <div id="cResults" aria-live="polite"></div>
+    <button class="btn-s" id="cExactScan" hidden>Run exact scan</button>
     <h3>Index builds</h3>
     <div id="cIndexes" class="hint"></div>
   </section>
 </dialog>
 
+<template id="replayTemplate">
+  <div class="sec">Search replay <span></span></div>
+  <strong></strong>
+  <nav aria-label="Search replay">
+    <button class="btn-s" type="button">Back</button>
+    <button class="btn-p" type="button">Step</button>
+    <button class="btn-s" type="button">Finish</button>
+  </nav>
+  <div role="status"></div>
+  <div class="hint"></div>
+  <ol tabindex="0" aria-label="Recorded decisions"></ol>
+</template>
 <div id="tip"></div>
 
 <script>
@@ -542,6 +599,7 @@ function configureDemo(config) {
     throw new Error('Invalid demo configuration. Refresh the vectors.');
   const initial=!demo;
   demo=config;
+  el('recordOption').hidden=!config.maxTraceEvents;
   cachedInput=undefined;
   const metric=el('metric').value, category=el('addCat').value;
   optionsFor('metric',config.metrics,m=>m[0].toUpperCase()+m.slice(1)+' distance');
@@ -610,50 +668,91 @@ function textToEmbedding(text) {
 // ════════════════════════════════════════════════════════════
 //  PCA
 // ════════════════════════════════════════════════════════════
-let projectQuery = () => [0,0];
+// Fit once per loaded dataset. Queries and routing centers never affect the axes.
 function pca2D(embs) {
-  const n = embs.length, d = embs[0].length;
-  const mean = new Array(d).fill(0);
-  for (const e of embs) for (let i=0;i<d;i++) mean[i]+=e[i]/n;
-  const X = embs.map(e => e.map((v,i)=>v-mean[i]));
-  function powerIter(X,excl) {
-    let v = Array.from({length:d}, (_,i)=>Math.sin((i+1)*(excl ? 2 : 1)));
-    if (excl) { let dot=v.reduce((s,vi,i)=>s+vi*excl[i],0); v=v.map((vi,i)=>vi-dot*excl[i]); }
-    let nrm = Math.sqrt(v.reduce((s,vi)=>s+vi*vi,0));
-    if (nrm<1e-10) return new Array(d).fill(0);
-    v = v.map(vi=>vi/nrm);
+  const n=embs.length, d=embs[0]?.length || 0;
+  // Average offsets so repeated decimal coordinates have exactly zero variance.
+  const mean=Array(d).fill(0);
+  for (const row of embs) for (let j=0;j<d;j++) mean[j]+=row[j]-embs[0][j];
+  for (let j=0;j<d;j++) mean[j]=embs[0][j]+mean[j]/n;
+  const rows=embs.map(row=>row.map((x,j)=>x-mean[j]));
+  const dot=(a,b)=>a.reduce((sum,x,j)=>sum+x*b[j],0);
+  const energy=rows.reduce((sum,x)=>sum+dot(x,x),0);
+  function axis(previous) {
+    const zero=Array(d).fill(0);
+    if (!energy) return zero;
+    // Remove the first direction before fitting the second. A rank-one
+    // dataset has no residual variance, even for a query off the line.
+    const residual=previous ? rows.map(row=>{
+      const weight=dot(row,previous);
+      return row.map((x,j)=>x-weight*previous[j]);
+    }) : rows;
+    const variance=zero.slice();
+    for (const row of residual) for (let j=0;j<d;j++) variance[j]+=row[j]*row[j];
+    const seed=variance.reduce((best,x,j)=>x>variance[best]?j:best,0);
+    if (variance[seed]<=energy*Number.EPSILON**2*d*d) return zero;
+    // A dense start also reaches correlated directions outside the
+    // highest-variance coordinate. Fall back if the start is in the null space.
+    let v=variance.map((x,j)=>Math.sqrt(x)*Math.sin(j+1));
+    if (!residual.some(row=>dot(row,v)!==0)) v[seed]=1;
     for (let it=0;it<200;it++) {
-      const Xv=X.map(xi=>xi.reduce((s,xij,j)=>s+xij*v[j],0));
-      const nv=new Array(d).fill(0);
-      for (let k=0;k<n;k++) for (let j=0;j<d;j++) nv[j]+=X[k][j]*Xv[k];
-      if (excl) { let dot=nv.reduce((s,vi,i)=>s+vi*excl[i],0); for (let i=0;i<d;i++) nv[i]-=dot*excl[i]; }
-      nrm=Math.sqrt(nv.reduce((s,vi)=>s+vi*vi,0));
-      if (nrm<1e-10) break;
-      const prev=v.slice(); v=nv.map(vi=>vi/nrm);
-      if (v.reduce((s,vi,i)=>s+(vi-prev[i])**2,0)<1e-12) break;
+      const next=zero.slice();
+      for (const row of residual) {
+        const weight=dot(row,v);
+        for (let j=0;j<d;j++) next[j]+=weight*row[j];
+      }
+      if (previous) {
+        const overlap=dot(next,previous);
+        for (let j=0;j<d;j++) next[j]-=overlap*previous[j];
+      }
+      const norm=Math.sqrt(dot(next,next));
+      if (!norm) return zero;
+      const old=v;
+      v=next.map(x=>x/norm);
+      if (v.reduce((sum,x,j)=>sum+(x-old[j])**2,0)<1e-20) break;
     }
     return v;
   }
-  const pc1=powerIter(X,null), pc2=powerIter(X,pc1);
-  projectQuery = e => [pc1,pc2].map(axis=>axis.reduce((s,v,i)=>s+v*(e[i]-mean[i]),0));
-  return embs.map(projectQuery);
+  const first=axis(), axes=[first,axis(first)];
+  const project=row=>axes.map(a=>a.reduce((sum,x,j)=>sum+x*(row[j]-mean[j]),0));
+  return {mean,axes,project};
+}
+let projectQuery=pca2D([]).project;
+
+function extent(points) {
+  if (!points.length) return {minX:-1,maxX:1,minY:-1,maxY:1};
+  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for (const {x,y} of points) {
+    minX=Math.min(minX,x); maxX=Math.max(maxX,x);
+    minY=Math.min(minY,y); maxY=Math.max(maxY,y);
+  }
+  const px=(maxX-minX)*.18||.1, py=(maxY-minY)*.18||.1;
+  return {minX:minX-px,maxX:maxX+px,minY:minY-py,maxY:maxY+py};
+}
+function projected(project,row) {
+  const [x,y]=project(row);
+  return {x,y};
 }
 
 // ════════════════════════════════════════════════════════════
 //  SCATTER PLOT
 // ════════════════════════════════════════════════════════════
-const sc=document.getElementById('scatter'), ctx=sc.getContext('2d');
+const sc=document.getElementById('scatter');
 let bounds={minX:-1,maxX:1,minY:-1,maxY:1};
 
 function resize() { const r=sc.parentElement.getBoundingClientRect(); sc.width=r.width; sc.height=r.height; }
 window.addEventListener('resize', resize);
 
-function w2c(wx,wy) {
-  const P=70,W=sc.width,H=sc.height,rx=bounds.maxX-bounds.minX||1,ry=bounds.maxY-bounds.minY||1;
-  return [P+((wx-bounds.minX)/rx)*(W-2*P), H-P-((wy-bounds.minY)/ry)*(H-2*P)];
+function w2c(wx,wy,canvas=sc,range=bounds) {
+  const W=canvas.width,H=canvas.height,P=Math.min(70,W/5,H/4);
+  const {minX,maxX,minY,maxY}=range;
+  const rx=maxX-minX||1,ry=maxY-minY||1;
+  return [P+((wx-minX)/rx)*(W-2*P), H-P-((wy-minY)/ry)*(H-2*P)];
 }
 
-function drawFrame() {
+let demoFrame=null;
+function drawPlot(sc,pcaPoints,range,queryPt,hitIds,frame) {
+  const ctx=sc.getContext('2d'), pixel=pt=>w2c(pt.x,pt.y,sc,range);
   ctx.clearRect(0,0,sc.width,sc.height);
   ctx.fillStyle='#07070f'; ctx.fillRect(0,0,sc.width,sc.height);
   ctx.strokeStyle='#0e0e1e'; ctx.lineWidth=1;
@@ -662,26 +761,14 @@ function drawFrame() {
     ctx.beginPath();ctx.moveTo(tx,70);ctx.lineTo(tx,sc.height-70);ctx.stroke();
     ctx.beginPath();ctx.moveTo(70,ty);ctx.lineTo(sc.width-70,ty);ctx.stroke();
   }
-  ctx.fillStyle='#1a1a38'; ctx.font='11px Fira Code,monospace';
+  ctx.fillStyle='#8585a6'; ctx.font='11px Fira Code,monospace';
   ctx.fillText('PC₁ →',sc.width/2-40,sc.height-18);
   ctx.save();ctx.translate(18,sc.height/2+50);ctx.rotate(-Math.PI/2);ctx.fillText('PC₂ →',0,0);ctx.restore();
-  ctx.fillStyle='#151530'; ctx.font='12px Fira Code,monospace';
-  ctx.fillText('2D PCA Projection  ·  Semantic Space',80,28);
-
-  if (queryPt && hitIds.size>0) {
-    const [qx,qy]=w2c(queryPt.x,queryPt.y);
-    for (const pt of pcaPoints) {
-      if (!hitIds.has(pt.item.id)) continue;
-      const [px,py]=w2c(pt.x,pt.y);
-      ctx.strokeStyle='rgba(108,99,255,0.18)'; ctx.lineWidth=1; ctx.setLineDash([4,4]);
-      ctx.beginPath();ctx.moveTo(qx,qy);ctx.lineTo(px,py);ctx.stroke();
-      ctx.setLineDash([]);
-    }
-  }
+  ctx.fillText('2D PCA projection · scores use original dimensions',20,28,sc.width-40);
   for (const pt of pcaPoints) {
-    const [cx,cy]=w2c(pt.x,pt.y);
+    const [cx,cy]=pixel(pt);
     const col=colorOf(pt.item);
-    const isHit=hitIds.has(pt.item.id), r=isHit?10:7;
+    const id=pt.item.id, isHit=(frame?.highlight || hitIds).has(id), r=isHit?10:7;
     if (isHit) {
       const pr=r+7+Math.sin(pulse)*3.5;
       ctx.beginPath();ctx.arc(cx,cy,pr,0,2*Math.PI);
@@ -691,12 +778,24 @@ function drawFrame() {
     grd.addColorStop(0,col+(isHit?'bb':'88'));grd.addColorStop(1,'transparent');
     ctx.beginPath();ctx.arc(cx,cy,r*3,0,2*Math.PI);ctx.fillStyle=grd;ctx.fill();
     ctx.beginPath();ctx.arc(cx,cy,r,0,2*Math.PI);ctx.fillStyle=col;ctx.fill();
-    if (hoverItem&&hoverItem.id===pt.item.id) {
+    if (frame && (frame.current===id || frame.child===id || frame.visited.has(id))) {
+      ctx.strokeStyle=frame.current===id?'white':frame.child===id?'#ffb74d':'#8ca7c7';
+      ctx.lineWidth=frame.current===id?3:1.5;
+      ctx.beginPath();ctx.arc(cx,cy,r+5,0,2*Math.PI);ctx.stroke();
+    }
+    if (sc.id==='scatter' && hoverItem&&hoverItem.id===pt.item.id) {
       ctx.beginPath();ctx.arc(cx,cy,r+5,0,2*Math.PI);ctx.strokeStyle=col;ctx.lineWidth=1.5;ctx.stroke();
     }
   }
+  frame?.centers.forEach((center,i)=>{
+    const [x,y]=pixel(center);
+    ctx.strokeStyle=ctx.fillStyle=frame.list===i?'white':frame.selected.has(i)?'#69f0ae':'#9999b5';
+    ctx.lineWidth=2;
+    ctx.strokeRect(x-10,y-10,20,20);
+    ctx.fillText('L'+i,x+13,y-12);
+  });
   if (queryPt) {
-    const [qx,qy]=w2c(queryPt.x,queryPt.y);
+    const [qx,qy]=pixel(queryPt);
     ctx.save();ctx.translate(qx,qy);
     ctx.shadowColor='#fff';ctx.shadowBlur=18;
     ctx.beginPath();
@@ -706,9 +805,12 @@ function drawFrame() {
     ctx.fillStyle='#aaaacc';ctx.font='10px Fira Code,monospace';ctx.fillText('query',qx+16,qy+4);
   }
   if (!pcaPoints.length && !queryPt) {
-    ctx.fillStyle='#1a1a38';ctx.font='13px Fira Code,monospace';ctx.textAlign='center';
-    ctx.fillText(demoVersion ? 'No demo vectors' : 'Connecting to VectorDB…',sc.width/2,sc.height/2);ctx.textAlign='left';
+    ctx.fillStyle='#aaaac6';ctx.font='13px Fira Code,monospace';ctx.textAlign='center';
+    ctx.fillText(demoVersion ? 'No vectors' : 'Connecting to VectorDB…',sc.width/2,sc.height/2);ctx.textAlign='left';
   }
+}
+function drawFrame() {
+  drawPlot(sc,pcaPoints,bounds,queryPt,hitIds,demoFrame);
   pulse+=0.05;
   requestAnimationFrame(drawFrame);
 }
@@ -759,8 +861,157 @@ async function demoJSON(path, options) {
   return data;
 }
 
+function clearReplay(panel) {
+  panel.hidden=true;
+  panel.replaceChildren();
+  if (panel.id==='replay') demoFrame=null;
+}
+
+function decisionText(e) {
+  const parts=[e.type];
+  if (e.layer!=null) parts.push('layer '+e.layer);
+  if (e.breadth) parts.push('breadth '+e.breadth);
+  if (e.list!=null) parts.push('list '+e.list);
+  if (e.id) parts.push('ID '+e.id);
+  if (e.axis!=null) parts.push('axis '+e.axis, e.side+(e.child?' to ID '+e.child:''));
+  if (e.distance!=null) parts.push((e.list!=null && !e.id?'routing distance ':'distance ')+formatDistance(e.distance));
+  if (e.bound!=null) parts.push('bound '+formatDistance(e.bound));
+  if (e.threshold!=null) parts.push('threshold '+formatDistance(e.threshold));
+  if (e.displaced) parts.push('displaced ID '+e.displaced);
+  return parts.join(' · ')+' — '+e.reason;
+}
+
+// Fold a bounded prefix, so moving backwards cannot leave a later candidate behind.
+function replayState(events,position) {
+  const best=[], visited=new Set(), selected=new Set(), skipped=new Set(), queue=new Set();
+  let scored=0;
+  for (let i=0;i<position;i++) {
+    const e=events[i];
+    if (e.scored) scored=e.scored;
+    if (e.displaced) best.pop();
+    if (e.rank) best.splice(e.rank-1,0,e.id);
+    if (e.type==='select') selected.add(e.list);
+    if (e.type==='skip' && e.list!=null) skipped.add(e.list);
+    if (e.layer!=null) {
+      if (e.type==='entry') queue.clear();
+      if (['entry','candidate','skip'].includes(e.type)) visited.add(e.id);
+      if (['entry','candidate'].includes(e.type)) queue.add(e.id);
+      if (e.type==='expand') queue.delete(e.id);
+      if (e.type==='stop') queue.clear();
+    }
+  }
+  return {best,visited,selected,skipped,queue,scored};
+}
+
+async function checkReplay(row,collection) {
+  const path=collection ? '/collections/'+encodeURIComponent(collection.collectionId)+'/indexes' : '/stats';
+  const live=await demoJSON(path,{cache:'no-store'});
+  const buildId=row.hnsw?.buildId ?? row.buildId;
+  const validBuild=!buildId || (collection ?
+    live.indexes.some(b=>b.buildId===buildId && b.state==='Ready') : live.buildIds.includes(buildId));
+  if (!validBuild || live.instanceId!==row.instanceId || live.revision!==row.revision)
+    throw new Error('Data or index changed. Refresh and run Search again.');
+}
+
+function showReplay(row,collection=null) {
+  const panel=el(collection?'cReplay':'replay'), method=row.algo || row.algorithm;
+  const buildId=row.hnsw?.buildId ?? row.buildId ?? null;
+  const trace=row.trace, events=trace?.events;
+  if (!events?.length || events.length>trace.limit ||
+      !events.every((e,i)=>e.ordinal===i+1 && e.method===method && e.buildId===buildId))
+    throw new Error('Search recording unavailable. Run Search again.');
+  panel.replaceChildren(el('replayTemplate').content.cloneNode(true));
+  const context=[methodNames[method], 'rev '+row.revision];
+  if (row.filter) context.push('Category '+(row.filter.category || '(empty category)'));
+  if (row.excludeId) context.push('Excluded ID '+row.excludeId);
+  panel.querySelector('.sec span').textContent='· '+context.join(' · ');
+  const list=panel.querySelector('ol'), status=panel.querySelector('[role=status]');
+  const [back,step,finish]=panel.querySelectorAll('button');
+  const finalIds=row.results.map(r=>r.id);
+  const project=collection ? (collection.projection ??= pca2D(collection.records.map(r=>r.vector)).project) : projectQuery;
+  const points=collection ? collection.records.map(item=>({...projected(project,item.vector),item}))
+    : pcaPoints.filter(p=>!p.chunkId);
+  const centers=((row.ivfflat || row).centers || []).map(c=>projected(project,c));
+  const star=points.length ? projected(project,row.vector) : null;
+  const range=star ? extent([...points,...centers,star]) : extent([]);
+  let canvas;
+  if (collection) {
+    canvas=document.createElement('canvas');
+    canvas.width=800;
+    canvas.height=320;
+    canvas.setAttribute('aria-label','2D PCA projection of collection and query');
+    panel.prepend(canvas);
+  } else bounds=range;
+  if (trace.truncated)
+    panel.querySelector('strong').textContent='Recording truncated at '+events.length+' events. Final results are complete.';
+  const hint=panel.querySelector('.hint');
+  hint.textContent='White ring · current ID';
+  if (method==='hnsw') hint.append('   /   Blue rings · visited');
+  if (method==='kdtree') hint.append('   /   Orange ring · branch root. Axes refer to original coordinates.');
+  if (centers.length) hint.append('   /   Squares · routing centers. Green · selected.');
+  for (const miss of trace.misses || []) hint.append(' Missed ID '+miss.id+' in list '+miss.list+'.');
+  for (const e of events) {
+    const item=document.createElement('li');
+    item.textContent=decisionText(e);
+    list.append(item);
+  }
+  panel.hidden=false;
+  let position=0, pending=false;
+  function render(next) {
+    list.children[position-1]?.removeAttribute('aria-current');
+    position=next;
+    const event=events[next-1], active=list.children[next-1], done=next===events.length;
+    if (active) active.setAttribute('aria-current','step');
+    list.scrollTop=active ? active.offsetTop-list.firstElementChild.offsetTop : 0;
+    back.disabled=!next;
+    step.disabled=finish.disabled=done;
+    const state=replayState(events,next);
+    const ids=values=>Array.from(values).join(', ') || '—';
+    const summary=[next+' / '+events.length, active?.textContent || 'Ready'];
+    if (method==='hnsw') summary.push('Visited '+ids(state.visited),'Queued '+ids(state.queue));
+    else summary.push(state.scored+' scored','Best IDs '+ids(state.best));
+    if (centers.length) summary.push('Selected '+ids(state.selected),'Skipped '+ids(state.skipped));
+    if (done) summary.splice(2,0,'Final IDs '+ids(finalIds));
+    status.textContent=summary.join(' · ');
+    status.scrollTop=0;
+    const frame={...state,centers,current:event?.id,child:event?.child,list:event?.list,
+      highlight:new Set(done ? finalIds : state.best)};
+    if (collection) drawPlot(canvas,points,range,star,new Set(finalIds),frame);
+    else demoFrame=frame;
+  }
+  async function move(next) {
+    if (pending || !list.isConnected) return;
+    pending=true;
+    try {
+      await checkReplay(row,collection);
+      if (!list.isConnected) return;
+      render(next);
+    } catch (error) {
+      if (!list.isConnected) return;
+      if (collection) {
+        clearCollectionOutput();
+        collectionMessage(error.message,true);
+      } else {
+        clearResults();
+        message(error.message,true);
+      }
+    } finally { pending=false; }
+  }
+  back.onclick=()=>move(position-1);
+  step.onclick=()=>move(position+1);
+  finish.onclick=()=>move(events.length);
+  list.onkeydown=e=>{
+    const keys={ArrowLeft:back,ArrowRight:step,End:finish};
+    if (Object.hasOwn(keys,e.key)) { e.preventDefault(); keys[e.key].click(); }
+  };
+  render(1);
+}
+
 function clearResults(note='', keepQuery=false) {
   ++requestId;
+  el('coverage').textContent='';
+  el('exactScan').hidden=true;
+  clearReplay(el('replay'));
   el('ivfResult').hidden=true;
   el('ivfResult').replaceChildren();
   el('diagnostics').textContent='';
@@ -783,16 +1034,38 @@ function clearResults(note='', keepQuery=false) {
   message(note);
 }
 
+// Index zero is the only unfiltered choice. An empty string is a real category.
+function selectedCategory(select) {
+  return select.selectedIndex>0 ? select.value : undefined;
+}
+
+function categoryChoices(select,records,preserve) {
+  const previous=preserve ? selectedCategory(select) : undefined;
+  const categories=[...new Set(records.map(row=>row.category))].sort();
+  select.replaceChildren(new Option('All categories',''));
+  for (const category of categories)
+    select.append(new Option(category || '(empty category)',category));
+  if (previous!==undefined && !categories.includes(previous)) {
+    categories.push(previous);
+    select.append(new Option((previous || '(empty category)')+' · no matches',previous));
+  }
+  select.selectedIndex=categories.indexOf(previous)+1;
+}
+
+function sourceEligibility(source,records,category,excluded) {
+  const record=records.find(item=>String(item.id)===source);
+  if (!record) return 'ID '+source+' is unavailable.';
+  if (excluded) return 'ID '+source+' is excluded.';
+  if (category!==undefined && record.category!==category) return 'ID '+source+' is outside this category.';
+  return 'ID '+source+' is eligible.';
+}
+
 function showEligibility() {
   const source=el('sourceId').value;
   const stored=el('queryMode').value==='stored';
   el('eligibility').hidden=!stored || !source;
-  if (!allItems.some(item=>String(item.id)===source)) {
-    el('eligibility').textContent=`ID ${source} is unavailable.`;
-    return;
-  }
-  el('eligibility').textContent=source===el('excludeId').value
-    ? `ID ${source} is excluded.` : `ID ${source} is eligible.`;
+  el('eligibility').textContent=sourceEligibility(source,allItems,
+    selectedCategory(el('categoryFilter')),source===el('excludeId').value);
 }
 
 function updateChoices(select, placeholder) {
@@ -832,18 +1105,11 @@ async function loadItems() {
     el("openCollections").hidden=!data.localCollections;
     updateChoices(el('sourceId'),'Choose a stored vector');
     updateChoices(el('excludeId'),'No exclusion');
+    categoryChoices(el('categoryFilter'),allItems,!replaced);
     showEligibility();
-    pcaPoints=[];
-    projectQuery=()=>[0,0];
-    plotBounds={minX:-1,maxX:1,minY:-1,maxY:1};
-    if (allItems.length) {
-      const coords=pca2D(allItems.map(v=>v.embedding));
-      pcaPoints=allItems.map((item,i)=>({x:coords[i][0],y:coords[i][1],item}));
-      const xs=coords.map(c=>c[0]), ys=coords.map(c=>c[1]);
-      const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
-      const px=(x1-x0)*.18||.1, py=(y1-y0)*.18||.1;
-      plotBounds={minX:x0-px,maxX:x1+px,minY:y0-py,maxY:y1+py};
-    }
+    projectQuery=pca2D(allItems.map(v=>v.embedding)).project;
+    pcaPoints=allItems.map(item=>({...projected(projectQuery,item.embedding),item}));
+    plotBounds=extent(pcaPoints);
     projectDocuments();
     bounds=plotBounds;
     el('statsLabel').textContent=`${allItems.length} vectors · ${demo.dimension} dims · rev ${data.revision}`;
@@ -913,7 +1179,13 @@ function configureIVF(reset) {
 function ivfReport(info) {
   const box=document.createElement('div');
   box.className='hint ivf-report';
+  if (!info.nprobe) {
+    box.textContent='No lists probed · '+info.candidatesEvaluated+' scored';
+    return box;
+  }
   box.append(`Lists scanned: ${info.listsScanned.join(', ')} · ${info.candidatesEvaluated} scored · ${info.indexBytes.toLocaleString()} index bytes`);
+  if (info.allEligibleScored!=null)
+    box.append(info.allEligibleScored?' · All eligible vectors scored':' · Some eligible vectors unscored');
   const details=document.createElement('details'), summary=document.createElement('summary');
   summary.textContent=`${info.nlist} centers · ${info.iterations} iterations · ${info.stopReason}`;
   details.append(summary);
@@ -933,6 +1205,22 @@ function ivfReport(info) {
 function quality(row) {
   if (row.recall==null) return '';
   return 'Recall '+(row.recall*100).toFixed(1)+'% · Missed IDs '+(row.missingIds.join(', ')||'none');
+}
+
+function coverageText(row) {
+  if (row.eligibleCount==null) return '';
+  const parts=[row.eligibleCount+' eligible'];
+  if (!row.eligibleCount) parts.push('Recall unavailable');
+  else if (row.eligibilityShortfall) parts.push(row.eligibilityShortfall+' fewer than requested');
+  if (row.efSearchLimit) parts.push(row.expanded+' expanded','breadth '+row.effectiveEfSearch+' of '+row.efSearchLimit);
+  if (row.budgetShortfall) parts.push('Search limit left '+row.budgetShortfall+' unfilled',
+    row.ivfflat || row.listsScanned ? 'Increase probes or run an exact scan.' : 'Increase efSearch or run an exact scan.');
+  return parts.join(' · ');
+}
+
+function offerScan(button,rows,filtered) {
+  button.hidden=!rows.some(row=>row.budgetShortfall ||
+    (filtered && !row.exact && row.eligibleCount && row.eligibilityShortfall));
 }
 
 function numericVector(input) {
@@ -966,7 +1254,9 @@ function buildRequest() {
     params.set('v',cachedVector.join(','));
   }
   if (el('excludeId').value) params.set('excludeId',el('excludeId').value);
-  return {params,k,metric,algo:selAlgo,vector:mode==='stored'?null:cachedVector,...demoVersion};
+  const category=selectedCategory(el('categoryFilter'));
+  if (category!==undefined) params.set('category',category);
+  return {params,k,metric,category,algo:selAlgo,vector:mode==='stored'?null:cachedVector,...demoVersion};
 }
 
 const formatDistance = d => Number(d.toPrecision(7)).toString();
@@ -986,6 +1276,7 @@ function renderComparison(data) {
       <div class="blabel"><span style="color:${colors[method.algo]}">${escapeHtml(methodLabel(method))}</span><span>${elapsed(method.latencyUs)}</span></div>
       <div class="btrack"><div class="bfill" style="width:${method.latencyUs/max*100}%;background:${colors[method.algo]}"></div></div>
       <div class="hint">${escapeHtml(quality(method))}</div>
+      <div class="hint">${escapeHtml(coverageText(method))}</div>
       <div class="neighbors">${hits.join('<br>') || 'No eligible vectors'}</div>
     </div>`;
   }).join('');
@@ -998,11 +1289,8 @@ function showQuery(data, method) {
   el('latBig').textContent=elapsed(method.latencyUs);
   el('latSub').textContent=`${methodLabel(method)} · ${data.metric} · k=${data.k} · rev ${data.revision}`;
   el('queryVector').textContent=data.vector.join(', ');
-  const [x,y]=projectQuery(data.vector);
-  queryPt={x,y};
-  const b=plotBounds;
-  bounds={minX:Math.min(b.minX,x),maxX:Math.max(b.maxX,x),
-          minY:Math.min(b.minY,y),maxY:Math.max(b.maxY,y)};
+  queryPt=allItems.length ? projected(projectQuery,data.vector) : null;
+  bounds=queryPt ? extent([...pcaPoints.filter(pt=>!pt.chunkId),queryPt]) : plotBounds;
   renderResults(searchResults);
   drawVecChart(data.vector);
 }
@@ -1031,13 +1319,16 @@ async function runQuery(compare,build=false) {
       }
     }
     if (build) q.params.set('build','1');
-    if (!compare) q.params.set('algo',q.algo);
-    const data=await demoJSON((compare?'/benchmark?':'/search?')+q.params);
+    if (!compare) {
+      q.params.set('algo',q.algo);
+      if (el('record').checked) q.params.set('trace','1');
+    }
+    const data=await demoJSON((compare?'/benchmark?':'/search?')+q.params,{cache:'no-store'});
     if (id!==requestId) return;
     if (data?.instanceId!==q.instanceId || data.revision!==q.revision)
       throw Object.assign(new Error('Dataset version mismatch. Refresh the vectors.'),{status:409});
     const rows=compare?data.methods:[data];
-    if (data.k!==q.k || data.metric!==q.metric ||
+    if (data.k!==q.k || data.metric!==q.metric || data.filter?.category!==q.category ||
         (data.sourceId ?? 0)!==Number(q.params.get('sourceId')) ||
         (data.excludeId ?? 0)!==Number(q.params.get('excludeId')) ||
         !Array.isArray(data.vector) ||
@@ -1050,12 +1341,22 @@ async function runQuery(compare,build=false) {
           Number.isFinite(m.latencyUs) && Array.isArray(m.results) &&
           m.results.length<=q.k && new Set(m.results.map(r=>r.id)).size===m.results.length &&
           m.results.every(r=>Number.isInteger(r.id) &&
+            (q.category===undefined || r.category===q.category) &&
             r.id!==data.excludeId && Number.isFinite(r.distance)))))
       throw new Error('Invalid query response. Please retry.');
     const selected=rows.find(m=>m.algo===q.algo);
     if (!selected) throw new Error('The server returned a different algorithm.');
-    if (compare || q.algo==='hnsw')
+    if (q.params.has('trace')) {
+      const original=q.vector || allItems.find(item=>item.id===data.sourceId)?.embedding;
+      if (!original || data.vector.some((n,i)=>Math.fround(n)!==Math.fround(original[i])))
+        throw new Error('Recording does not match this query. Refresh and retry.');
+      await checkReplay(data);
+      if (id!==requestId) return;
+    }
+    if ((compare || q.algo==='hnsw') && data.eligibleCount!==0)
       renderGraph(rows.find(m=>m.algo==='hnsw')?.hnsw,q.params);
+    else if (data.eligibleCount===0) resetGraph();
+    offerScan(el('exactScan'),rows,q.category!==undefined);
     if (compare) renderComparison(data);
     if (rows.some(row=>row.buildRequired)) {
       el('buildGraph').hidden=false;
@@ -1066,6 +1367,9 @@ async function runQuery(compare,build=false) {
       return;
     }
     showQuery(data,selected);
+    el('coverage').textContent=[coverageText(selected),
+      !compare && !selected.ivfflat ? quality(selected) : ''].filter(Boolean).join(' · ');
+    if (q.params.has('trace')) showReplay(data);
     const ivf=rows.find(m=>m.ivfflat);
     if (ivf) {
       const box=el('ivfResult');
@@ -1091,7 +1395,12 @@ async function runQuery(compare,build=false) {
 }
 
 function runSearch() { return runQuery(false); }
+el('exactScan').onclick=()=>{
+  setAlgo(document.querySelector('#algorithms [data-algo="bruteforce"]'));
+  return runSearch();
+};
 function runBenchmark() { return runQuery(true); }
+el('record').onchange=()=>clearResults();
 
 el('queryMode').addEventListener('change',()=>{
   const mode=el('queryMode').value;
@@ -1112,7 +1421,7 @@ for (const id of [...graphFields,'metric']) {
     if (id!=='efSearch' && graphDefaults) resetGraph();
   });
 }
-for (const id of ['sourceId','excludeId']) {
+for (const id of ['sourceId','excludeId','categoryFilter']) {
   el(id).addEventListener('change',()=>{showEligibility();clearResults();});
 }
 for (const id of ['qInput','coordinates']) {
@@ -1409,22 +1718,11 @@ async function askAI() {
   const plotRequest=requestId, docRequest=docLoadId;
   function showMatches(data) {
     if (!demoVersion || requestId!==plotRequest || docRequest!==docLoadId) return;
-    if (data.contexts && data.contexts.length > 0) {
-      hitIds = new Set();
-      let sx=0, sy=0, sw=0;
-      data.contexts.forEach((ctx, i) => {
-        const pt = pcaPoints.find(p => p.chunkId===ctx.id);
-        if (pt) {
-          hitIds.add(pt.item.id);
-          const w = 1/(i+1); sx += pt.x*w; sy += pt.y*w; sw += w;
-        }
-      });
-      if (sw > 0) queryPt = {x:sx/sw, y:sy/sw};
-    } else {
-      hitIds = new Set();
-      const [x,y]=projectQuery(textToEmbedding(question));
-      queryPt={x,y};
-    }
+    // Document overlays have a different embedding space. Preserve an active
+    // vector query and never infer a query position from retrieved chunks.
+    if (activeAction) return;
+    hitIds=new Set(data.contexts.map(match=>'chunk-'+match.id));
+    queryPt=null;
   }
 
   try {
@@ -1469,7 +1767,7 @@ async function askAI() {
 
 // Local numeric data stays separate from the demo projection and its requests.
 const collectionPanel=el('collections');
-let catalog, currentCollection;
+let catalog, currentCollection, snapshots=[];
 const valueOf=id=>el(id).value;
 const collectionPath=()=>'/collections/'+encodeURIComponent(currentCollection.collectionId);
 const collectionVersion=()=>({instanceId:currentCollection.instanceId,revision:currentCollection.revision});
@@ -1479,6 +1777,8 @@ function collectionMessage(message='',error=false) {
   el('cStatus').dataset.error=String(error);
 }
 function clearCollectionOutput() {
+  el('cExactScan').hidden=true;
+  clearReplay(el('cReplay'));
   el('cResults').replaceChildren();
   el('cRetry').hidden=true;
   collectionMessage();
@@ -1492,10 +1792,17 @@ function editorMode() {
   el('cDelete').hidden=!editing;
   el('cEntryLabel').textContent=currentCollection.dimension+' coordinates '+(editing?'for this record':'per line, separated by commas');
 }
+function collectionExclusion() {
+  const source=valueOf('cQuerySource');
+  return source && el('cExclude').checked ? source : valueOf('cExcludeId');
+}
 function sourceMode() {
   const stored=!!valueOf('cQuerySource');
   el('cQuery').hidden=stored;
   el('cExcludeBox').hidden=!stored;
+  el('cExcludeChoice').hidden=stored && el('cExclude').checked;
+  el('cEligibility').textContent=stored ? sourceEligibility(valueOf('cQuerySource'),currentCollection.records,
+    selectedCategory(el('cFilter')),collectionExclusion()===valueOf('cQuerySource')) : '';
 }
 function methodMode() {
   const method=valueOf('cMethod');
@@ -1504,9 +1811,11 @@ function methodMode() {
   for (const option of el('cMethod').options) option.disabled=!supported.includes(option.value);
   for (const option of el('cMetric').options)
     option.disabled=!!catalog[method]?.metrics && !catalog[method].metrics.includes(option.value);
-  el('cIvfOptions').hidden=method!=='ivfflat';
+  const pq=method==='ivfpq';
+  el('cIvfOptions').hidden=method!=='ivfflat' && !pq;
+  el('cPqOptions').hidden=!pq;
   el('cIvfHint').hidden=!ivf || (method!=='ivfflat' && supported.includes('ivfflat'));
-  el('cIvfHint').textContent=ivf?.unsupported || '';
+  el('cIvfHint').textContent=(pq?catalog.ivfpq:ivf)?.unsupported || '';
   el('cBuild').hidden=!catalog.indexTypes.includes(method);
   el('cBreadth').hidden=el('cGraphOptions').hidden=method!=='hnsw';
 }
@@ -1514,6 +1823,22 @@ function resetEditor() {
   el('cEdit').value='';
   el('cVectors').value=el('cMetadata').value=el('cCategory').value='';
   editorMode();
+}
+
+function loadIvfSettings(view,state,metric) {
+  const active=state.indexes.filter(b=>b.metric===metric && ['Ready','Building'].includes(b.state));
+  // Default to a comparable pair even if an unrelated flat index was built later.
+  const pq=active.findLast(b=>b.type==='ivfpq');
+  const ready=pq ?? active.findLast(b=>b.type==='ivfflat');
+  const lists=el('cLists'), probes=el('cProbes');
+  lists.value=ready?.nlist ?? (view.count ? Math.min(view.count,catalog.ivfflat.nlist) : '');
+  el('cIvfSeed').value=ready?.seed ?? catalog.defaultSeed;
+  probes.max=lists.value;
+  probes.value=catalog.ivfflat.nprobe;
+  if (catalog.ivfpq) {
+    el('cGroups').value=pq?.groups ?? view.defaultGroups;
+    el('cCompact').checked=pq?.compact ?? false;
+  }
 }
 
 async function loadCollection(id,preserve=false) {
@@ -1535,24 +1860,27 @@ async function loadCollection(id,preserve=false) {
   }
   const edit=preserve?valueOf('cEdit'):'', source=preserve?valueOf('cQuerySource'):'';
   currentCollection=view;
-  currentCollection.indexes=state.indexes;
+  if (catalog.ivfpq && !preserve) {
+    el('cGroups').max=view.dimension;
+    el('cShortlist').value='';
+    el('cShortlist').placeholder=catalog.defaultK*catalog.ivfpq.shortlistFactor;
+    el('cPqHint').textContent='Experimental · Needs '+catalog.ivfpq.representatives+
+      ' distinct training vectors. Change the shortlist without rebuilding. The editable collection stays in memory.';
+  }
   if (catalog.ivfflat) {
-    const lists=el('cLists'), probes=el('cProbes'), seed=el('cIvfSeed');
-    const ready=state.indexes.findLast(b=>b.type==='ivfflat' && b.metric===view.metric && b.state==='Ready');
+    const lists=el('cLists');
     lists.max=view.count;
-    seed.max=catalog.maxSeed;
-    if (!preserve || !lists.value || Number(lists.value)>view.count) {
-      lists.value=ready?.nlist ?? (view.count ? Math.min(view.count,catalog.ivfflat.nlist) : '');
-      seed.value=ready?.seed ?? catalog.defaultSeed;
-      probes.value=catalog.ivfflat.nprobe;
-    }
-    probes.max=lists.value;
+    el('cIvfSeed').max=catalog.maxSeed;
+    if (!preserve || !lists.value || Number(lists.value)>view.count)
+      loadIvfSettings(view,state,preserve?valueOf('cMetric'):view.metric);
   }
   el('cWorkspace').hidden=false;
   el('createCollection').hidden=true;
   el('cVersion').textContent=`${view.count} vectors · ${view.dimension}D · rev ${view.revision}`;
   el('cSourceInfo').textContent=view.source+' · '+view.metric+' default';
-  for (const [control,placeholder,selected] of [['cEdit','Add records',edit],['cQuerySource','Enter coordinates',source]]) {
+  categoryChoices(el('cFilter'),view.records,preserve);
+  for (const [control,placeholder,selected] of [['cEdit','Add records',edit],['cQuerySource','Enter coordinates',source],
+       ['cExcludeId','No exclusion',preserve ? valueOf('cExcludeId') : '']]) {
     const select=el(control);
     select.replaceChildren(new Option(placeholder,''));
     for (const row of view.records)
@@ -1573,15 +1901,25 @@ async function loadCollection(id,preserve=false) {
     el('cEf').max=graphDefaults.maxBreadth;
     el('cM').min=graphDefaults.minM;
     el('cM').max=graphDefaults.maxM;
-    el('cM').value=graphDefaults.M;
-    el('cConstruction').value=graphDefaults.efConstruction;
+    const graph=state.indexes.findLast(b=>b.type==='hnsw' && b.metric===view.metric && ['Ready','Building'].includes(b.state));
+    el('cM').value=graph?.M ?? graphDefaults.M;
+    el('cConstruction').value=graph?.efConstruction ?? graphDefaults.efConstruction;
     el('cConstruction').max=graphDefaults.maxBreadth;
-    el('cSeed').value=catalog.defaultSeed;
+    el('cSeed').value=graph?.seed ?? catalog.defaultSeed;
     el('cSeed').max=catalog.maxSeed;
   }
   el('cQuery').placeholder='Enter '+view.dimension+' coordinates';
   editorMode(); sourceMode(); methodMode();
   el('cResults').replaceChildren();
+  showIndexes(view,state);
+}
+
+function showIndexes(view,state) {
+  el('cSaved').dataset.unsaved=String(state.unsaved);
+  el('cSaved').textContent=(state.savedRevision==null?'Never saved':'Last saved revision '+state.savedRevision)
+    +(state.unsaved?' · Unsaved changes':' · Up to date');
+  if (state.unsaved && state.savedRevision===state.revision) el('cSaved').append(' (index settings)');
+  view.indexes=state.indexes;
   const list=el('cIndexes');
   list.replaceChildren();
   if (!state.indexes.length) list.textContent='No indexes yet. Brute Force is available.';
@@ -1592,12 +1930,67 @@ async function loadCollection(id,preserve=false) {
       +(b.type==='ivfflat'?` · ${b.nlist} lists · seed ${b.seed}`:'')
       +(b.message?' \u00b7 '+b.message:'')+' \u00b7 '+b.buildId;
     if (b.listSizes) line.append(' · sizes '+b.listSizes.join(', ')+' · '+b.stopReason);
+    if (b.type==='ivfpq') {
+      line.append(' · '+b.groups+' groups · '+b.nlist+' lists · seed '+b.seed+(b.compact?' · Disk':' · Memory'));
+      if (b.codeBytes!=null) line.append(' · '+b.codeBytes.toLocaleString()+' code bytes');
+      if (b.readFailures) line.append(' · '+b.readFailures+' failed reads');
+    }
     list.append(line);
   }
+  if (state.indexes.some(b=>b.state==='Building')) {
+    list.prepend('Rebuilding indexes. Brute Force is available.');
+    setTimeout(async()=>{
+      if (currentCollection!==view || !collectionPanel.open) return;
+      try {
+        const next=await demoJSON(collectionPath()+'/indexes');
+        if (currentCollection===view && next.instanceId===view.instanceId && next.revision===view.revision)
+          showIndexes(view,next);
+      } catch {
+        if (currentCollection===view) list.prepend('Refresh to check index status. ');
+      }
+    },500);
+  }
+}
+
+async function loadSnapshots(selected) {
+  el('snapshotRow').hidden=true;
+  snapshots=await demoJSON('/snapshots');
+  const picker=el('snapshotPicker');
+  picker.replaceChildren(...snapshots.map(s=>new Option(
+    s.name?s.name+' · saved revision '+s.revision:'Unreadable snapshot · '+s.handle,s.handle)));
+  if (snapshots.some(s=>s.handle===selected)) picker.value=selected;
+  el('snapshotRow').hidden=!snapshots.length;
+}
+
+async function saveSnapshot() {
+  collectionMessage('Saving revision '+currentCollection.revision+'…');
+  const result=await sendCollection(collectionPath()+'/save','POST',collectionVersion());
+  await loadCollection(result.collectionId,true);
+  await loadSnapshots(result.collectionId);
+  collectionMessage('Saved revision '+result.savedRevision+'.');
+}
+
+async function openSnapshot() {
+  const snapshot=snapshots.find(s=>s.handle===valueOf('snapshotPicker'));
+  if (!snapshot) return;
+  const live=(await demoJSON('/collections')).collections.find(c=>c.collectionId===snapshot.handle);
+  const body={handle:snapshot.handle,checksum:snapshot.checksum,confirm:true};
+  const label=snapshot.name?snapshot.name+' at revision '+snapshot.revision:'this snapshot';
+  let prompt='Open '+label+'?';
+  if (live) {
+    prompt+=' This replaces '+live.name+' at revision '+live.revision+'. Unsaved changes will be lost.';
+    Object.assign(body,{instanceId:live.instanceId,revision:live.revision});
+  }
+  if (!window.confirm(prompt)) return;
+  const opened=await sendCollection('/snapshots/open','POST',body);
+  await loadCatalog(opened.collectionId);
+  collectionMessage('Opened revision '+opened.revision+'.');
 }
 
 async function loadCatalog(selected) {
   catalog=await demoJSON('/collections');
+  for (const key of catalog.algorithms) if (catalog[key]?.label) methodNames[key]=catalog[key].label;
+  el('cRecordOption').hidden=!catalog.maxTraceEvents;
   optionsFor('cDefaultMetric',catalog.metrics);
   optionsFor('cMetric',catalog.metrics);
   optionsFor('cMethod',catalog.algorithms,key=>methodNames[key]);
@@ -1605,6 +1998,8 @@ async function loadCatalog(selected) {
   const picker=el('collectionPicker');
   picker.replaceChildren(...catalog.collections.map(c=>new Option(c.name,c.collectionId)));
   if (selected && catalog.collections.some(c=>c.collectionId===selected)) picker.value=selected;
+  try { await loadSnapshots(selected); }
+  catch (error) { collectionMessage(error.message,true); }
   if (picker.value) await loadCollection(picker.value);
   else {
     currentCollection=null;
@@ -1673,10 +2068,16 @@ async function buildIndex() {
     Object.assign(body,{M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),
       seed:Number(valueOf('cSeed'))});
   }
-  if (type==='ivfflat') {
+  if (type==='ivfflat' || type==='ivfpq') {
     if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
       throw new Error('Enter a valid list count and seed.');
     Object.assign(body,{nlist:Number(valueOf('cLists')),seed:Number(valueOf('cIvfSeed'))});
+    if (type==='ivfpq') {
+      body.groups=Number(valueOf('cGroups'));
+      body.compact=el('cCompact').checked;
+      if (!el('cGroups').checkValidity() || currentCollection.dimension%body.groups)
+        throw new Error('Groups must divide the vector dimension.');
+    }
   }
   const result=await sendCollection(collectionPath()+'/indexes','POST',body);
   await loadCollection(currentCollection.collectionId,true);
@@ -1686,37 +2087,66 @@ async function buildIndex() {
 async function queryCollection(compare) {
   const source=Number(valueOf('cQuerySource'));
   const body={...collectionVersion(),metric:valueOf('cMetric'),k:Number(valueOf('cK'))};
-  if (source) {
-    body.sourceId=source;
-    if (el('cExclude').checked) body.excludeId=source;
-  } else body.vector=vectorLine(valueOf('cQuery'));
+  if (source) body.sourceId=source;
+  else body.vector=vectorLine(valueOf('cQuery'));
+  const excluded=collectionExclusion();
+  if (excluded) body.excludeId=Number(excluded);
+  const category=selectedCategory(el('cFilter'));
+  if (category!==undefined) body.filter={category};
   const method=algorithm=>{
     if (algorithm==='hnsw') {
       if (!valueOf('cEf') || !el('cEf').checkValidity()) throw new Error('Enter a valid efSearch.');
       return {algorithm,efSearch:Number(valueOf('cEf'))};
     }
-    if (algorithm!=='ivfflat') return {algorithm};
+    if (algorithm!=='ivfflat' && algorithm!=='ivfpq') return {algorithm};
     if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
       throw new Error('Enter a valid list count and seed.');
     const ready=currentCollection.indexes.filter(b=>b.type===algorithm && b.metric===body.metric && b.state==='Ready');
-    const match=ready.findLast(b=>b.nlist===Number(valueOf('cLists')) && b.seed===Number(valueOf('cIvfSeed')));
-    if (!match && ready.length) throw new Error('Build IVF-Flat with these lists and seed before searching.');
+    const pq=algorithm==='ivfpq';
+    const match=ready.findLast(b=>b.nlist===Number(valueOf('cLists')) && b.seed===Number(valueOf('cIvfSeed')) &&
+      (!pq || (b.groups===Number(valueOf('cGroups')) && b.compact===el('cCompact').checked)));
+    if (!match && ready.length) throw new Error('Build '+methodNames[algorithm]+' with these settings before searching.');
     if (!el('cProbes').checkValidity()) throw new Error('Enter a probe count between 1 and the list count.');
-    return {algorithm,nprobe:Number(valueOf('cProbes')),buildId:match?.buildId};
+    const request={algorithm,nprobe:Number(valueOf('cProbes')),buildId:match?.buildId};
+    if (pq) {
+      if (valueOf('cShortlist')) request.shortlist=Number(valueOf('cShortlist'));
+      if (!el('cShortlist').checkValidity() || request.shortlist<body.k)
+        throw new Error('Shortlist must be at least k.');
+    }
+    return request;
   };
   // A missing build or invalid setting must not hide results for valid methods.
   const unavailable=[];
   if (compare) {
     body.methods=[];
     for (const algorithm of availableMethods(catalog,body.metric)) {
+      if (catalog[algorithm]?.experimental && valueOf('cMethod')!==algorithm &&
+          !currentCollection.indexes.some(b=>b.type===algorithm && b.state==='Ready')) continue;
       try { body.methods.push(method(algorithm)); }
       catch (error) { unavailable.push({algorithm,status:'error',message:error.message}); }
     }
   } else Object.assign(body,method(valueOf('cMethod')));
+  if (!compare && el('cRecord').checked) body.trace=true;
   const response=await sendCollection(collectionPath()+(compare?'/compare':'/search'),'POST',body);
   if (response.instanceId!==body.instanceId || response.revision!==body.revision)
     throw Object.assign(new Error('Collection version changed.'),{code:'version_conflict'});
   const results=el('cResults');
+  const rows=compare ? response.methods : [response];
+  if (response.filter?.category!==category || response.excludeId!==body.excludeId ||
+      rows.some(row=>row.status!=='error' && row.results.some(hit=>hit.id===body.excludeId ||
+        (category!==undefined && hit.category!==category))))
+    throw new Error('Results do not match this selection. Refresh and retry.');
+  offerScan(el('cExactScan'),rows,category!==undefined);
+  if (body.trace) {
+    const vector=source ? currentCollection.records.find(r=>r.id===source).vector : body.vector;
+    if (response.collectionId!==currentCollection.collectionId || response.algorithm!==body.algorithm ||
+        response.metric!==body.metric || response.k!==body.k || response.vector?.length!==vector.length ||
+        response.vector.some((n,i)=>Math.fround(n)!==Math.fround(vector[i])) ||
+        (body.buildId && response.buildId!==body.buildId))
+      throw new Error('Search recording does not match this query. Refresh and retry.');
+    await checkReplay(response,currentCollection);
+    showReplay(response,currentCollection);
+  }
   for (const row of compare?[...response.methods,...unavailable]:[response]) {
     const line=document.createElement('div');
     const title=document.createElement('strong');
@@ -1729,12 +2159,29 @@ async function queryCollection(compare) {
       line.append(' · '+(row.exact?'Exact':'Approximate')+' · '+elapsed(row.latencyUs));
       if (row.effectiveEfSearch) line.append(' · efSearch '+row.effectiveEfSearch);
       if (row.recall!=null) line.append(' · Recall '+(row.recall*100).toFixed(1)+'%');
-      if (row.shortfall) line.append(' · Short by '+row.shortfall);
+      line.append(' · '+coverageText(row));
       if (row.missingIds?.length) line.append(' · Missed IDs '+row.missingIds.join(', '));
       const neighbors=document.createElement('div');
       neighbors.textContent=row.results.map(r=>'ID '+r.id+' ('+formatDistance(r.distance)+')').join(' · ') || 'No matches';
       line.append(neighbors);
-      if (row.listsScanned) line.append(ivfReport(row));
+      if (row.algorithm==='ivfpq') {
+        const info=document.createElement('div');
+        info.className='hint';
+        info.textContent=row.nprobe+' lists probed · '+row.candidatesEvaluated+' codes scored · '+
+          row.rescored+' rescored · shortlist '+row.shortlist+' · '+row.bytesPerCode+' bytes per code';
+        if (row.compact) info.append(' · '+row.reads+' reads · '+row.bytesRead.toLocaleString()+' bytes read');
+        const details=document.createElement('details'), summary=document.createElement('summary');
+        summary.textContent='Experimental · '+row.groups+' groups × '+row.groupWidth+' coordinates';
+        details.append(summary,'Build '+row.buildId+' · '+row.nlist+' lists · seed '+row.seed+' · '+row.trainingCount+
+          ' training vectors · '+row.codeBytes.toLocaleString()+' code bytes · '+
+          row.originalBytes.toLocaleString()+' original bytes · '+row.codebookBytes.toLocaleString()+
+          ' codebook bytes · '+row.diskBytes.toLocaleString()+' file bytes');
+        const model=document.createElement('div');
+        model.textContent='Codebook v'+row.modelVersion+' · '+row.modelId+' · IVF partition '+row.partitionId;
+        if (row.replayBytesRead) model.append(' · '+row.replayBytesRead.toLocaleString()+' extra bytes for replay');
+        details.append(model);
+        line.append(info,details);
+      } else if (row.listsScanned) line.append(ivfReport(row));
       else if (row.buildId) {
         const build=document.createElement('div');
         build.className='hint';
@@ -1751,6 +2198,8 @@ el('openCollections').onclick=()=>{
   collectionAction(()=>loadCatalog(valueOf('collectionPicker')));
 };
 el('closeCollections').onclick=()=>collectionPanel.close();
+el('saveSnapshot').onclick=()=>collectionAction(saveSnapshot);
+el('openSnapshot').onclick=()=>collectionAction(openSnapshot);
 el('newCollection').onclick=()=>{
   clearCollectionOutput();
   el('createCollection').hidden=false;
@@ -1782,14 +2231,25 @@ el('cEdit').onchange=()=>{
     editorMode();
   }
 };
-el('cQuerySource').onchange=sourceMode;
+el('cQuerySource').onchange=el('cFilter').onchange=el('cExclude').onchange=el('cExcludeId').onchange=sourceMode;
+el('cExactScan').onclick=()=>{
+  el('cMethod').value='bruteforce';
+  methodMode();
+  return collectionAction(()=>queryCollection(false));
+};
 el('cMethod').onchange=methodMode;
-el('cMetric').onchange=methodMode;
+el('cMetric').onchange=()=>{
+  if (catalog.ivfflat) loadIvfSettings(currentCollection,currentCollection,valueOf('cMetric'));
+  methodMode();
+};
 el('cLists').oninput=()=>{el('cProbes').max=valueOf('cLists');};
 el('cWorkspace').addEventListener('input',clearCollectionOutput);
 el('cSave').onclick=()=>collectionAction(()=>changeCollection());
 el('cDelete').onclick=()=>collectionAction(()=>changeCollection(true));
 el('cBuild').onclick=()=>collectionAction(buildIndex);
+el('cK').oninput=()=>{
+  if (catalog.ivfpq) el('cShortlist').placeholder=Number(valueOf('cK'))*catalog.ivfpq.shortlistFactor;
+};
 el('cSearch').onclick=()=>collectionAction(()=>queryCollection(false));
 el('cCompare').onclick=()=>collectionAction(()=>queryCollection(true));
 

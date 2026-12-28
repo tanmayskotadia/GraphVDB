@@ -32,11 +32,11 @@ def build(folder, name, source, *, server=False):
 
 
 @contextmanager
-def vector_server(binary, *, demo_file=None):
+def vector_server(binary, *, demo_file=None, snapshot_dir=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    env = dict(os.environ, PORT=str(port))
+    env = dict(os.environ, PORT=str(port), GRAPHVDB_SNAPSHOT_DIR=str(snapshot_dir or binary.parent/"snapshots"))
     for name in ("APP_ORIGIN", "MODEL_ORIGIN", "INFERENCE_KEY"):
         env.pop(name, None)
     for key in ("GRAPHVDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
@@ -71,10 +71,20 @@ def main():
     run(build(folder, "exact_tests", "tests/exact_tests.cpp"))
     run(build(folder, "hnsw_tests", "tests/hnsw_tests.cpp"))
     run(build(folder, "ivf_tests", "tests/ivf_tests.cpp"))
+    run(build(folder, "ivfpq_tests", "tests/ivfpq_tests.cpp"))
+    run(build(folder, "compact_tests", "tests/compact_tests.cpp"))
+    run(build(folder, "trace_tests", "tests/trace_tests.cpp"))
+    run(build(folder, "filter_tests", "tests/filter_tests.cpp"))
+    run(build(folder, "snapshot_tests", "tests/snapshot_tests.cpp"), folder)
     run(build(folder, "collection_tests", "tests/collection_tests.cpp"))
-    with vector_server(build(folder, "graphvdb", "main.cpp", server=True)) as port:
+    server = build(folder, "graphvdb", "main.cpp", server=True)
+    with vector_server(server) as port:
         run(sys.executable, "tests/vector_api.py", f"http://127.0.0.1:{port}")
         run(sys.executable, "tests/collection_api.py", str(port))
+        run(sys.executable, "tests/trace_api.py", str(port))
+        run(sys.executable, "tests/filter_api.py", str(port))
+    run(sys.executable, "tests/snapshot_api.py", server)
+    run(sys.executable, "tests/ivfpq_api.py", server)
     fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
     run(sys.executable, "-u", "tests/rag_api.py", fixture)
     print("PASS Phase 00 offline checks")

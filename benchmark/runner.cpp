@@ -1,40 +1,17 @@
 // Local, single-threaded worker. Run via run.py in a disposable directory.
 #include "../collections.h"
-#include "../json.hpp"
-#include "reference.h"
+#include "points.h"
 #include "memory.h"
 #include <tuple>
 
-using Json = nlohmann::json;
-using oracle::Point;
-
-std::vector<Point> load(const char* file, int count, int dims, const std::string& metric) {
-    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
-    const int one = 1;
-    if (*reinterpret_cast<const char*>(&one) != 1)
-        throw std::runtime_error("Expected a little-endian CPU");
-    std::ifstream input(file, std::ios::binary);
-    std::vector<Point> rows;
-    for (int i = 0; i < count; ++i) {
-        Point row(dims);
-        if (!input.read(reinterpret_cast<char*>(row.data()), dims * sizeof(float)))
-            throw std::runtime_error(std::string("Short input: ") + file);
-        validateVector(row, dims);
-        if (metric == "cosine" && std::all_of(row.begin(), row.end(), [](float x){return x == 0;}))
-            throw std::runtime_error("Zero cosine vector");
-        rows.push_back(std::move(row));
-    }
-    if (input.peek() != EOF) throw std::runtime_error("Unexpected trailing bytes");
-    return rows;
-}
-
 // Independent arithmetic, unrounded full sort, then a prefix for each k.
 void truth(const std::vector<Point>& train, const std::vector<Point>& queries,
-           const std::string& metric, const std::vector<int>& ks) {
+           const std::string& metric, const std::vector<int>& ks, const Selection& selection) {
     for (size_t i = 0; i < queries.size(); ++i) {
-        auto best = oracle::reference(train, queries[i], metric, *std::max_element(ks.begin(), ks.end()), 0, 0, false);
+        auto best = oracle::reference(train, queries[i], metric, *std::max_element(ks.begin(), ks.end()),
+                                      selection.excluded,0,false,selection.categories,selection.category);
         for (int k : ks) {
-            Json row = {{"queryId", i+1}, {"k", k}};
+            Json row = {{"queryId", i+1}, {"k", k}, {"ids",Json::array()}, {"distances",Json::array()}};
             for (const auto& hit : best) {
                 row["ids"].push_back(hit.id);
                 row["distances"].push_back(double(hit.distance));
@@ -81,7 +58,11 @@ std::string label(const Method& m) {
 
 void measure(const Collection& db, const Version& version, const Json& protocol,
              const std::vector<Point>& warm, const std::vector<Point>& queries,
-             const std::vector<int>& ks, std::vector<Method> methods) {
+             const std::vector<int>& ks, std::vector<Method> methods, const Selection& selection) {
+    auto request=[&](int k, const Point& point) {
+        return Read(db,version,db.metric,k,point,0,selection.excluded,selection.category);
+    };
+    const auto eligible=request(ks.front(),queries.front()).eligibleCount();
     struct Sample {
         int k, run;
         std::string method;
@@ -98,12 +79,12 @@ void measure(const Collection& db, const Version& version, const Json& protocol,
             for (const auto& method : methods) {
                 size_t warmed = 0;
                 for (const auto& point : warm) {
-                    Read(db, version, db.metric, k, point).run<false>(method);
+                    request(k,point).run<false>(method);
                     ++warmed;
                 }
                 const size_t first = samples.size();
                 for (size_t i = 0; i < queries.size(); ++i) {
-                    Read read(db, version, db.metric, k, queries[i]);
+                    auto read=request(k,queries[i]);
                     samples.push_back({k, run, label(method), i, read.run<false>(method)});
                 }
                 schedule.push_back({{"run",run}, {"k",k}, {"method",label(method)},
@@ -120,7 +101,7 @@ void measure(const Collection& db, const Version& version, const Json& protocol,
         for (int k : ks) {
             for (size_t i = 0; i < queries.size(); ++i) {
                 size_t count = 0;
-                auto observed = Read(db, version, db.metric, k, queries[i]).run(method, &count);
+                auto observed = request(k,queries[i]).run(method, &count);
                 diagnostics.emplace(Key{k,label(method),i}, std::make_pair(std::move(observed),count));
             }
         }
@@ -131,6 +112,7 @@ void measure(const Collection& db, const Version& version, const Json& protocol,
         if (observed.hits != r.hits || observed.buildId != r.buildId)
             throw std::logic_error("Diagnostic pass changed results");
         Json row = {{"method",sample.method}, {"k",sample.k}, {"run",sample.run},
+                    {"eligibleCount",eligible},
                     {"queryId",sample.query+1}, {"latencyUs",double(r.ns)/1000},
                     {"buildId", r.buildId.empty() ? Json(nullptr) : Json(r.buildId)},
                     {"distanceEvaluations",count}, {"ids",Json::array()}, {"distances",Json::array()}};
@@ -139,9 +121,14 @@ void measure(const Collection& db, const Version& version, const Json& protocol,
             row["nprobe"] = observed.probes.scanned.size();
             row["listsScanned"] = observed.probes.scanned;
             row["candidatesEvaluated"] = observed.probes.candidates;
-            row["exact"] = row["nlist"] == row["nprobe"];
+            row["allEligibleScored"] = observed.probes.candidates==eligible;
+            row["exact"] = !eligible || row["nlist"] == row["nprobe"];
         }
         if (r.breadth) row["efSearch"] = r.breadth;
+        if (r.budget.limit) {
+            row["efSearchLimit"]=r.budget.limit;
+            row["expanded"]=r.budget.expanded;
+        }
         for (const auto& [distance,id] : r.hits) {
             row["ids"].push_back(id);
             row["distances"].push_back(double(distance));
@@ -151,6 +138,7 @@ void measure(const Collection& db, const Version& version, const Json& protocol,
 }
 
 void benchmark(const std::string& mode, std::vector<Point> train, const Json& data) {
+    const Selection selection(data);
     const Json settings = Json::parse(std::ifstream("settings.json"));
     const auto& protocol = data.at("protocol");
     const int dims = data.at("dimension");
@@ -165,7 +153,7 @@ void benchmark(const std::string& mode, std::vector<Point> train, const Json& da
     std::vector<VectorItem> rows;
     rows.reserve(count);
     for (auto& point : train)
-        rows.push_back({int(rows.size()+1), "", "", std::move(point)});
+        rows.push_back({int(rows.size()+1), "", selection.categories.at(rows.size()), std::move(point)});
     train.clear();
     auto snapshot = db.publish(db.prepareInsert(*db.snapshot(), std::move(rows)));
     profile["importUs"] = microsSince(start);
@@ -234,7 +222,7 @@ void benchmark(const std::string& mode, std::vector<Point> train, const Json& da
     if (mode == "combined") {
         auto queries = load("queries.f32", protocol.at("measured"), dims, metric);
         auto warm = load("warmup.f32", protocol.at("warmups"), dims, metric);
-        measure(db, *snapshot, protocol, warm, queries, protocol.at("ks"), methods);
+        measure(db, *snapshot, protocol, warm, queries, protocol.at("ks"), methods,selection);
     }
 }
 
@@ -250,7 +238,7 @@ int main(int argc, char** argv) try {
     auto train = load("train.f32", data.at("count"), dims, metric);
     const auto ks = protocol.at("ks").get<std::vector<int>>();
     if (mode == "truth") {
-        truth(train, load("queries.f32", protocol.at("measured"), dims, metric), metric, ks);
+        truth(train, load("queries.f32", protocol.at("measured"), dims, metric), metric, ks,Selection(data));
         return 0;
     }
     benchmark(mode, std::move(train), data);

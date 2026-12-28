@@ -15,6 +15,10 @@ from playwright.sync_api import expect, sync_playwright
 from phase00 import ROOT, build, vector_server
 from rag_api import fixture_server
 from collection_browser import run_collections, run_overlay
+from trace_browser import run_replay
+from filter_browser import demo_filters, collection_filters
+from snapshot_browser import run_snapshots
+from ivfpq_browser import run_pq
 
 
 def static_build(folder):
@@ -307,11 +311,17 @@ def run_page(browser, port, folder, static=None):
         loc("#graphStatus").scroll_into_view_if_needed()
         page.screenshot(path=folder / f"{label}-graph.png")
         print("PASS H1 graph controls, reuse, metric, construction, exclusion and diagnostics", label)
+        run_replay(page, origin, folder, label)
+        demo_filters(page,folder,label)
 
         if static:
             expect(loc("#openCollections")).to_be_hidden()
+            expect(loc("#openSnapshot")).to_be_hidden()
+            expect(loc("#saveSnapshot")).to_be_hidden()
         else:
             run_collections(page, origin, folder)
+            collection_filters(page,origin,folder)
+            run_pq(page,origin,folder)
             # Only seed the disposable local server. Hosted workspaces have a quota.
             snapshot = page.request.get(origin + "/items?versioned=1").json()
             limit = snapshot["hnswDefaults"]["autoBuildLimit"]
@@ -381,6 +391,7 @@ def alternate_demo(browser, server, folder):
             expect(loc("#ollamaBadge")).to_contain_text("FIXTURE")
             expect(loc("#legend")).to_contain_text("Northern")
             expect(loc("#addCat option")).to_have_count(2)
+            assert loc("#categoryFilter option").all_text_contents()==["All categories","north","south"]
             expect(loc("#numericMode")).to_have_text("4 coordinates")
             expect(loc("#kSlider")).to_have_attribute("max","100")
             loc("#qInput").fill("snow")
@@ -422,6 +433,7 @@ def main():
             with vector_server(server) as port:
                 run_page(browser, port, folder)
             alternate_demo(browser,server,folder)
+            run_snapshots(browser,server,folder)
             with fixture_server(fixture, True) as (port, model):
                 run_page(browser, port, folder, html)
                 assert not model.calls, "Unexpected provider request"

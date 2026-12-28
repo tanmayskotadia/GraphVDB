@@ -231,10 +231,11 @@ class Contract:
         api, expect = self.api, self.expect
         row = {"metadata": "marker", "category": "cs", "embedding": [1] + [0] * 15}
         expect(api("/items?versioned=1")["localCollections"], False, "custom collections local only")
-        for method in ("GET","POST"):
+        for method,path in (("GET","/collections"),("POST","/collections"),("GET","/snapshots"),
+                            ("POST","/snapshots/open"),("POST","/collections/1/save")):
             conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
             try:
-                conn.request(method, "/collections", body="{}" if method == "POST" else None)
+                conn.request(method, path, body="{}" if method == "POST" else None)
                 expect(conn.getresponse().status, 404, "hosted collections unavailable")
             finally:
                 conn.close()

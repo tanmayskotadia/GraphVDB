@@ -24,8 +24,8 @@ def build(folder):
     libs = ["-lpsapi"] if os.name == "nt" else ["-pthread"]
     binary = folder / ("runner.exe" if os.name == "nt" else "runner")
     subprocess.run(["g++", *flags, "benchmark/runner.cpp", "-o", binary, *libs], cwd=ROOT, check=True)
-    sources = ["collections.h", "vector_engine.h", "json.hpp", "demo.json",
-               "benchmark/runner.cpp", "benchmark/reference.h", "benchmark/memory.h",
+    sources = ["collections.h", "collection_data.h", "compact.h", "ivfpq.h", "vector_engine.h", "json.hpp", "demo.json",
+               "benchmark/runner.cpp", "benchmark/points.h", "benchmark/reference.h", "benchmark/memory.h",
                "benchmark/run.py", "benchmark/workload.py"]
     try:
         revision = output("git", "rev-parse", "HEAD")
@@ -61,7 +61,7 @@ def recommend(results, profiles, settings):
     if approximate.isdisjoint(eligible):
         best = "bruteforce" if "bruteforce" in eligible else None
         why = ("No approximate method qualified. Use the exact scan for full recall." if best else
-               "No approximate method qualified. The exact scan is a reference only. Check the memory budget.")
+               "No method qualified. Check recall availability and the memory budget.")
     else:
         best = min(eligible, key=lambda name: results[name]["p95Us"])
         why = f"Lowest pooled p95 among qualifying methods ({results[best]['p95Us']} us)."
@@ -83,24 +83,34 @@ def summarize(rows, profiles, settings):
                 values = [run[key] for run in runs]
                 ranges[key] = [min(values), max(values)] if None not in values else None
             by_method[name] = dict(**workload.metrics(samples), runs=runs, rangeAcrossRuns=ranges,
+                                   budgetShortfalls=sum(r["budgetShortfall"] > 0 for r in samples),
+                                   eligibilityShortfall=samples[0]["eligibilityShortfall"],
                                    misses=sum(len(r["missedIds"]) for r in samples))
         results[str(k)] = dict(methods=by_method, recommendation=recommend(by_method, profiles, settings))
     return results
 
 
 def export(folder, profiles, data, config):
-    raw = (folder / "engine.jsonl").read_text().splitlines()
+    raw = (folder / "engine.jsonl").read_text(encoding="utf8").splitlines()
     combined = profiles["combined"] = json.loads(raw[0])
     truth = {(r["k"], r["queryId"]): r for r in map(json.loads, (folder / "truth.jsonl").read_text().splitlines())}
     schedule = json.loads(raw[1])
     rows = []
     failures = []
+    eligible = {i for i, label in enumerate(data.get("categories", [""]*data["count"]), 1)
+                if i != data["excludeId"] and (not data["filters"] or label == data["filters"]["category"])}
     with (folder / "samples.jsonl").open("w", encoding="utf8") as out:
         for line in raw[2:]:
             row = json.loads(line)
             name = row["method"]
             q = row["queryId"]
             ref = truth[row["k"], q]
+            target = min(row["k"], len(eligible))
+            if (row["eligibleCount"] != len(eligible) or len(ref["ids"]) != target
+                    or len(row["ids"]) > target or not eligible.issuperset(ref["ids"] + row["ids"])):
+                raise ValueError("Export contains ineligible IDs or inconsistent counts")
+            row.update(eligibilityShortfall=row["k"]-target, budgetShortfall=target-len(row["ids"]),
+                       shortfall=row["k"]-len(row["ids"]))
             settings = combined["methods"][name.split("@")[0]]
             if row["buildId"] != settings["buildId"]:
                 raise ValueError("Build changed during measurement")
@@ -148,7 +158,8 @@ def execute(binary, folder, settings, data, replay=None):
     if settings["manual"] and settings["manual"] not in variants(settings):
         raise ValueError("Manual setting unavailable for this workload")
     workload.save(folder / "settings.json", settings)
-    workload.validate(folder)
+    if workload.validate(folder) != data:
+        raise ValueError("Workload differs from the saved manifest")
     print("Synthetic", data["count"], "x", data["dimension"], data["metric"], folder, flush=True)
 
     def worker(mode, file):
@@ -188,13 +199,18 @@ def main():
     parser.add_argument("--metric", choices=("euclidean", "cosine", "manhattan"))
     parser.add_argument("--seed", type=int)
     parser.add_argument("--ef-search", type=int)
+    parser.add_argument("--category", help="Exact synthetic label, e.g. cluster-0. Unknown labels match nothing.")
+    parser.add_argument("--exclude-id", type=int, help="Omit this training ID from every ranking")
     parser.add_argument("--budget-mib", type=int, help="Per-method memory ceiling for suggestions")
     parser.add_argument("--recall", type=float)
     choices = METHODS + tuple(f"ivfflat@{p}" for p in PROBE_SWEEP)
     parser.add_argument("--manual", choices=choices)
     args = parser.parse_args()
-    if args.replay and any(x is not None for x in (args.seed, args.sizes, args.dims, args.metric, args.ef_search)):
+    if args.replay and any(x is not None for x in (args.seed, args.sizes, args.dims, args.metric,
+                                                 args.ef_search, args.category, args.exclude_id)):
         parser.error("Replay uses the saved inputs and index settings")
+    if args.exclude_id is not None and not 1 <= args.exclude_id <= min(args.sizes or [1000,10000]):
+        parser.error("Excluded ID must exist in every workload")
     settings = dict(graphSeed=42, efSearch=args.ef_search, budgetBytes=256 * 2**20,
                     recallTarget=0.95, manual=None)
     if args.replay:
@@ -237,7 +253,7 @@ def main():
             folder = base / f"{size}x{dims}"
             folder.mkdir()
             data = workload.generate(folder, size, dims, 202605 if args.seed is None else args.seed,
-                                     args.metric or "euclidean")
+                                     args.metric or "euclidean", args.category, args.exclude_id)
             execute(binary, folder, settings, data)
 
 

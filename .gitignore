@@ -6,6 +6,8 @@ a.out
 
 # Build directories
 build/
+.graphvdb/
+*.gvdb
 bin/
 
 # IDE files

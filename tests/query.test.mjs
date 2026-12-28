@@ -90,6 +90,26 @@ test('A one-dimensional demo has a finite horizontal plot and case-insensitive k
   assert.equal(run("textToEmbedding('SNOW')[0]"),0.5);
 });
 
+test('PCA reuses the fitted directions, including empty and rank-deficient datasets', async()=>{
+  const {run}=await page();
+  const fit=run('pca2D');
+  assert.deepEqual([...fit(Array(3).fill([0.1,0.2])).project([1,2])],[0,0]);
+  for (const rows of [[], [[4,9]], [[2,3],[2,3]], [[-2,-5],[0,1],[2,7]],
+                      [[1e-30,2e-30],[3e-30,6e-30]], [[-1e30,2e30],[1e30,-2e30]]]) {
+    const model=fit(rows);
+    for (const point of [...rows,[2,-9]]) {
+      const xy=model.project(point);
+      assert.ok(xy.every(Number.isFinite));
+      assert.equal(xy[1],0);
+      assert.deepEqual(xy,fit(rows).project(point));
+    }
+  }
+  const full=fit([[1,1],[1,5],[3,1],[3,5]]);
+  assert.deepEqual([...full.mean],[2,3]);
+  assert.ok(Math.abs(Math.abs(full.project([2,7])[0])-4)<1e-9);
+  assert.ok(Math.abs(Math.abs(full.project([4,3])[1])-2)<1e-9);
+});
+
 test('Document overlays use real chunk IDs and never mutate the demo', async()=>{
   const {ctx,run,element}=await page();
   const normal=ctx.fetch;
@@ -232,6 +252,33 @@ test('Q2 stored requests send only IDs, report eligibility, and use resolved coo
   assert.doesNotMatch(element('benchBars').innerHTML,/ID 1 /);
   run('allItems=allItems.filter(item=>item.id!==1); showEligibility()');
   assert.equal(element('eligibility').textContent,'ID 1 is unavailable.');
+});
+
+test('Changing category discards late replies and preserves a literal empty category', async () => {
+  const {ctx,run,element,requests}=await page();
+  const normal=ctx.fetch;
+  let release;
+  ctx.fetch=url=>new Promise(resolve=>{release=()=>resolve(normal(url));});
+  const earlier=run('runSearch()');
+  const select=element('categoryFilter');
+  select.selectedIndex=1;
+  select.value='';
+  select.change();
+  ctx.fetch=async url=>{
+    const reply=await normal(url);
+    const row=await reply.json();
+    return json({...row,filter:{category:''},eligibleCount:0,results:[],recall:null});
+  };
+  await run('runSearch()');
+  assert.equal(requests[0].get('category'),'');
+  release();
+  await earlier;
+  assert.equal(run('searchResults.length'),0);
+  assert.match(element('coverage').textContent,/0 eligible/);
+  select.value="Tech & Arts";
+  select.change();
+  assert.equal(run("buildRequest().params.get('category')"),select.value);
+  assert.equal(element('coverage').textContent,'');
 });
 
 test('Q3 hold the first reply until a newer search finishes, then write while comparing', async () => {
