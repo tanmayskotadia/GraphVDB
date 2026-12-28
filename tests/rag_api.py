@@ -8,7 +8,8 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from urllib.request import ProxyHandler, build_opener
 
@@ -45,11 +46,19 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = body["prompt"]
+        if self.server.pause == prompt or (self.server.pause == "generate" and body["model"] != EMBED):
+            self.server.paused.set()
+            if not self.server.resume.wait(5):
+                self.send_error(503)
+                return
         if body["model"] == EMBED:
             # Only the last two coordinates carry information. Truncating to the
             # demo's 16 dimensions would lose every match.
             tail = self.server.vectors.get(prompt, [1, 0])
-            self.respond("embeddings", {"embedding": [0] * 766 + tail}, body)
+            result = {"embedding": [0] * 766 + tail}
+            if prompt in self.server.reported_models:
+                result["model"] = self.server.reported_models[prompt]
+            self.respond("embeddings", result, body)
         elif body["model"] == self.server.generator and body.get("stream") is False:
             answer = "Bluebird 47" if DOC["text"] in prompt else "General answer"
             self.respond("generate", {"response": answer}, body)
@@ -61,8 +70,11 @@ class Provider(BaseHTTPRequestHandler):
 def fixture_server(binary, hosted):
     with HTTPServer(("127.0.0.1", 0), Provider) as model:
         model.hosted = hosted
+        model.pause = None
+        model.paused, model.resume = Event(), Event()
         model.generator = "llama3.2:1b" if hosted else "llama3.2"
         model.calls, model.vectors, model.available = [], {}, True
+        model.reported_models = {}
         thread = Thread(target=model.serve_forever, daemon=True)
         thread.start()
         # The sentinel deliberately fails production HTTPS configuration. The
@@ -192,7 +204,9 @@ class Contract:
         print("PASS multi-chunk failure, Unicode preview and ID validation")
 
     def retrieval(self):
-        api, expect = self.api, self.expect
+        expect = self.expect
+        def api(path, body):
+            return self.api(path, body, session="1"*32)
         # Cosine distances 0, 0.7, 0.72 and 1 for query (1, 0).
         self.model.vectors.update({"boundary": [3, 91 ** 0.5], "far": [7, 24], "other": [0, 1]})
         ids = []
@@ -200,14 +214,140 @@ class Contract:
             ids.extend(api("/doc/insert", {"title": text, "text": text})["ids"])
             if len(ids) in (9, 10):
                 hits = api("/doc/search", dict(ASK, k=5))["contexts"]
+                enhanced = api("/doc/search", dict(ASK, k=5, filter={}))
+                expect(enhanced["denseAlgorithm"], "bruteforce" if len(ids) == 9 else "hnsw", "method")
+                expect([row["id"] for row in enhanced["contexts"]], [ids[0], ids[1]], "enhanced cutoff")
                 expect([(h["id"], h["distance"]) for h in hits],
                        [(ids[0], 0), (ids[1], 0.7)], f"cutoff at {len(ids)} chunks")
         for _ in range(5):
-            api("/doc/insert", {"title": "more", "text": "match"})
+            ids.extend(api("/doc/insert", {"title": "more", "text": "match"})["ids"])
         for path in ("/doc/search", "/doc/ask"):
             for k, count in [(None, 3), (0, 1), (6, 5)]:
                 data = {"question": ASK["question"]} if k is None else dict(ASK, k=k)
                 expect(len(api(path, data)["contexts"]), count, f"{path} k={k}")
+
+        for id in ids:
+            self.api(f"/doc/delete/{id}", session="1"*32, method="DELETE")
+
+    def passages(self):
+        api, expect, model = self.api, self.expect, self.model
+        session = "e" * 32
+        def request(path, body=None, **kwargs):
+            return api(path, body, session=session, **kwargs)
+
+        def listing():
+            return request("/doc/list?details=1")
+
+        def source(id, view, **kwargs):
+            return request(f"/doc/source/{id}?instanceId={view['instanceId']}&revision={view['revision']}", **kwargs)
+
+        words = [f"é{i}🟦" for i in range(251)]
+        prefix = "  "
+        separator = "  \n\t"
+        first = prefix + separator.join(words[:250]) + "  "
+        second = prefix + separator.join(words) + "  "
+        left = request("/doc/insert", dict(title="same", category="ops", text=first), capture=True)
+        expect(left["chunks"], 1, "250 words")
+        expect(model.calls[-1][1]["prompt"], first, "legacy single window")
+        before = listing()
+        initial = request("/status")
+        last = " ".join(words[220:])
+        for invalid in ([1], [1, float("nan")], [[1], 0]):
+            model.vectors[last] = invalid
+            request("/doc/insert", dict(title="same", category="cs", text=second), status=503)
+            expect(listing(), before, "no partial commit")
+            expect(request("/status"), initial, "no partial stats")
+        del model.vectors[last]
+        model.reported_models[last] = "other-encoder"
+        request("/doc/insert", dict(title="same", category="cs", text=second), status=503)
+        expect(listing(), before, "wrong model on second embedding")
+        del model.reported_models[last]
+        right = request("/doc/insert", dict(title="same", category="cs", text=second), capture=True)
+        expect(right["chunks"], 2, "251 words")
+        expect([call[1]["prompt"] for call in model.calls[-2:]], [" ".join(words[:250]), last], "legacy windows")
+        view = listing()
+        rows = {row["id"]: row for row in view["documents"]}
+        expect([rows[id]["words"] for id in left["ids"] + right["ids"]],
+               [250, 250, 31], "count words across whitespace")
+        expect([rows[id]["documentTitle"] for id in right["ids"]], ["same", "same"], "parent title")
+        expect([rows[id]["title"] for id in right["ids"]], ["same [1/2]", "same [2/2]"], "chunk titles")
+        expect(rows[left["ids"][0]]["preview"], first[:120]+"…", "original whitespace in preview")
+        expect(next(row["words"] for row in request("/doc/list") if row["id"] == left["ids"][0]),
+               first.count(" ")+1, "legacy list remains compatible")
+        expect(view["revision"], before["revision"]+1, "one revision for batch")
+        expect([row["ordinal"] for row in right["passages"]], [0, 1], "ordered chunks")
+        expect(left["documentId"] != right["documentId"], True, "duplicate title parents")
+        for result, text, starts in [(left, first, [0]), (right, second, [0, 220])]:
+            encoded = text.encode()
+            for row, start in zip(result["passages"], starts):
+                begin = len(text[:text.index(words[start])].encode()) if start else 0
+                end = len(text[:text.index(words[250])].encode()) if len(starts)==2 and not start else len(encoded)
+                expect((row["startByte"], row["endByte"]), (begin, end), "UTF-8 half-open offsets")
+                expect(source(row["id"], view)["text"], encoded[begin:end].decode(), "raw passage")
+
+        parent = right["documentId"]
+        for filter, expected in [({"category":"cs","documentIds":[parent]}, right["ids"]),
+                                 ({"category":"ops","documentIds":[parent]}, []),
+                                 ({"documentIds":[]}, []), ({"documentIds":[left["documentId"]]}, left["ids"])]:
+            calls = len(model.calls)
+            result = request("/doc/search", dict(ASK, filter=filter, k=5))
+            expect([row["id"] for row in result["contexts"]], expected, "pre-ranking intersection")
+            if not expected:
+                result = request("/doc/ask", dict(ASK, filter=filter, k=5))
+                expect(result["contexts"], [], "empty eligibility")
+                expect(len(model.calls), calls, "no model for empty eligibility")
+        for filter in ({"documentIds":[0]}, {"documentIds":"all"}, {"category":1}, {"unknown":1}):
+            request("/doc/search", dict(ASK, filter=filter, k=5), status=400)
+        for k in (0, 6, 1.5):
+            request("/doc/ask", dict(ASK, filter={}, k=k), status=400)
+        if model.hosted:
+            api(f"/doc/source/{left['ids'][0]}?instanceId={view['instanceId']}&revision={view['revision']}",
+                session=B, status=409)
+            api("/doc/search", dict(ASK, filter={}, instanceId=view["instanceId"]), session=B, status=409)
+
+        def race(pause, path, body, id):
+            model.pause = pause
+            model.paused.clear()
+            model.resume.clear()
+            with ThreadPoolExecutor(1) as pool:
+                pending = pool.submit(request, path, body, status=409)
+                try:
+                    assert model.paused.wait(3), "provider did not pause"
+                    expect(request(f"/doc/delete/{id}", method="DELETE"), {"ok":True}, "concurrent delete")
+                finally:
+                    model.resume.set()
+                expect("error" in pending.result(), True, "stale reply")
+            model.pause = None
+
+        deleted, kept = right["ids"]
+        race("generate", "/doc/ask", dict(ASK, filter={"documentIds":[parent]}), deleted)
+        after = listing()
+        expect(next(row["documentTitle"] for row in after["documents"] if row["id"] == kept),
+               "same", "parent title survives deletion")
+        expect(request(f"/doc/delete/{deleted}", method="DELETE"), {"ok":False}, "repeat delete")
+        expect(listing(), after, "no revision on repeated delete")
+        source(deleted, after, status=404)
+        source(kept, view, status=409)
+        expect(source(kept, after)["text"], second[second.index(words[220]):], "overlap retained")
+        race(last, "/doc/insert", dict(title="same", text=second, category="cs"), left["ids"][0])
+        expect([row["id"] for row in listing()["documents"]], [kept], "stale batch rejected")
+        fresh = request("/doc/insert", dict(title="same", text="new", category="ops"))
+        expect(fresh["ids"], [kept+1], "no recycled IDs")
+        expect(source(kept, listing())["text"], second[second.index(words[220]):], "source after reinsertion")
+        expect([row["id"] for row in request("/doc/search", dict(ASK, filter={"documentIds":[parent]}, k=5))["contexts"]],
+               [kept], "surviving parent")
+        for id in [kept, *fresh["ids"]]:
+            request(f"/doc/delete/{id}", method="DELETE")
+        print("PASS 250/251 UTF-8, atomic faults, duplicate titles, pinned filters, deletion and stale generation")
+
+    def large_coordinates(self):
+        session = "2"*32
+        self.model.vectors["large"] = [1e30, 0]
+        inserted = self.api("/doc/insert", {"title":"Large", "text":"large"}, session=session)
+        contexts = self.api("/doc/search", {"question":"large"}, session=session)["contexts"]
+        self.expect(contexts, [{"id":inserted["ids"][0], "title":"Large", "distance":0}],
+                    "finite cosine for large float coordinates")
+        self.api(f"/doc/delete/{inserted['ids'][0]}", session=session, method="DELETE")
 
     def limits(self):
         api, expect = self.api, self.expect
@@ -295,6 +435,8 @@ def run(binary):
                 contract.limits()
                 contract.hosted_vectors()
             contract.retrieval()
+            contract.passages()
+            contract.large_coordinates()
             print(f"PASS document API ({contract.checks} checks, {contract.requests} requests)")
             if hosted:
                 # The existing smoke test always calls /status. Use its own fresh

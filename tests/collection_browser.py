@@ -27,7 +27,12 @@ def run_collections(page, origin, folder):
     demo = page.request.get(origin + "/items?versioned=1").json()
     click("openCollections")
     expect(loc("#collections")).to_have_js_property("inert", False)
+    catalog=page.request.get(origin+"/collections").json()
+    assert catalog["hnswDefaults"]==demo["hnswDefaults"]
+    assert loc("#cMethod option").all_text_contents()==[catalog[k]["label"] for k in catalog["algorithms"]]
+    assert all(demo["demo"][k]["label"]==catalog[k]["label"] for k in demo["demo"]["algorithms"])
     create("demo2", 2)
+    expect(loc("#cMethod")).to_have_value(catalog["defaultAlgorithm"])
     first = loc("#collectionPicker").input_value()
     fill("cVectors", "1, 0\n3, 0\n5")
     click("cSave")
@@ -110,6 +115,40 @@ def run_collections(page, origin, folder):
     expect(loc("#cResults > div")).to_have_count(4)
     fill("cProbes","2")
     print("PASS real IVF build time and partial comparison for changed lists and invalid probes")
+    # Build another graph from a second client. Search and Compare must respect the displayed seed.
+    choose("cMethod","hnsw")
+    path=origin+"/collections/"+first
+    live=page.request.get(path+"/indexes").json()
+    original=next(b for b in live["indexes"] if b["type"]=="hnsw")
+    alternative=page.request.post(path+"/indexes",data=dict(
+        instanceId=live["instanceId"],revision=live["revision"],type="hnsw",metric="euclidean",
+        M=original["M"],efConstruction=original["efConstruction"],seed=1)).json()
+    assert alternative["state"]=="Ready"
+    click("refreshCollections")
+    expect(loc("#collections")).to_have_js_property("inert",False)
+    choose("cMethod","hnsw")
+    choose("cMetric","cosine")
+    expect(loc("#cSeed")).to_have_value(str(catalog["defaultSeed"]))
+    choose("cMetric","euclidean")
+    expect(loc("#cSeed")).to_have_value("1")
+    fill("cQuery","0, 0")
+    loc("#cGraphOptions summary").click()
+    fill("cSeed","0")
+    for button in ("cSearch","cCompare"):
+        click(button)
+        expect(results).to_contain_text(original["buildId"])
+        expect(results).not_to_contain_text(alternative["buildId"])
+    fill("cSeed","2")
+    click("cSearch")
+    expect(status).to_contain_text("Build HNSW")
+    click("cCompare")
+    expect(loc("#cResults .missing")).to_contain_text("Build HNSW")
+    expect(results).to_contain_text("ID 1 (1)")
+    fill("cSeed","0")
+    loc("#cGraphOptions summary").click()
+    choose("cMethod","ivfflat")
+    fill("cProbes","2")
+    print("PASS catalog labels, matching HNSW builds, metric changes and partial comparison")
     choose("cQuerySource", "1")
     loc("#cExclude").check()
     click("cSearch")
@@ -214,6 +253,125 @@ def run_overlay(browser, port, folder):
         print("PASS failed requests retain inputs, real insert, ask and delete with local model double, unchanged demo and user doc record")
     except Exception:
         page.screenshot(path=folder / "overlay-failure.png")
+        raise
+    finally:
+        page.context.close()
+
+
+def run_sources(browser, port, folder, static=None):
+    origin = f"http://127.0.0.1:{port}"
+    page = browser.new_page(viewport={"width": 1440, "height": 960})
+    page.set_default_timeout(6000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    loc = page.locator
+
+    def route_request(route):
+        url = route.request.url
+        if not url.startswith(origin + "/"):
+            route.abort()
+        elif static and url == origin + "/":
+            route.fulfill(content_type="text/html; charset=utf-8",
+                          body=static.replace("https://example.onrender.com", origin))
+        else:
+            route.continue_()
+
+    page.route("**/*", route_request)
+    label = "static" if static else "local"
+    try:
+        page.goto(origin)
+        loc(".tab").nth(1).click()
+        expect(loc("#docCountLabel")).to_have_text("0")
+        texts = ["First passage", "  Second  passage\nwith é and <b>markup</b>  "]
+        for count, text in enumerate(texts, 1):
+            loc("#docTitle").fill("Same title")
+            loc("#docCategory").fill("shared")
+            loc("#docText").fill(text)
+            loc("#insertDocBtn").click()
+            expect(loc("#docCountLabel")).to_have_text(str(count))
+        rows = page.evaluate("documents.slice().sort((a,b)=>a.id-b.id)")
+        first, second = [row["id"] for row in rows]
+        parents = [str(row["documentId"]) for row in rows]
+        loc(".tab").nth(2).click()
+        loc("#ragCategory").select_option("shared")
+        loc("#ragQuestion").fill("Find this passage")
+        loc("#ragDocument").select_option(parents)
+        loc("#docSearchBtn").click()
+        expect(loc(".ctx-chip")).to_have_count(2)
+        expect(loc("#docSearchBtn")).to_be_enabled()
+        loc("#ragDocument").select_option([])
+        loc("#docSearchBtn").click()
+        expect(loc("#chatHistory")).to_contain_text("No matching passages")
+        expect(loc(".ctx-chip")).to_have_count(0)
+        assert page.evaluate("Array.from(hitIds)") == []
+        loc("#ragDocument").select_option(parents[1])
+        loc("#docSearchBtn").click()
+        expect(loc(".ctx-chip")).to_have_text(re.compile(f"#{second} Same title"))
+        loc(".ctx-chip").click()
+        expect(loc(".ctx-expand")).to_be_visible()
+        expect(loc(".ctx-expand")).to_contain_text("Second passage")
+        assert loc(".ctx-expand").text_content() == texts[1]
+        assert page.evaluate("Array.from(hitIds)") == [f"chunk-{second}"]
+        assert page.evaluate("pcaPoints.filter(p=>p.chunkId).length") == 2
+        assert loc(".rag-actions").evaluate("row=>row.scrollWidth<=row.clientWidth")
+        assert loc("#askBtn").evaluate("""button=>{
+            const text=document.createRange();
+            text.selectNodeContents(button);
+            return text.getClientRects().length===1;
+        }""")
+        page.screenshot(path=folder / f"sources-{label}.png")
+        loc("#askBtn").click()
+        expect(loc(".chat-a-text")).to_have_text("General answer")
+        loc(".ctx-chip").click()
+        expect(loc(".ctx-expand")).to_be_visible()
+        expect(loc(".ctx-expand")).to_contain_text("Second passage")
+        assert loc(".ctx-expand").text_content() == texts[1]
+
+        # A stale link must not fall through to the other title.
+        headers = {"X-GraphVDB-Session":page.evaluate("session")} if static else {}
+        deleted = page.request.delete(f"{origin}/doc/delete/{second}", headers=headers, data={})
+        assert deleted.ok and deleted.json()["ok"]
+        loc(".ctx-chip").click()
+        loc(".ctx-chip").click()
+        expect(loc(".ctx-chip")).to_have_count(0)
+        expect(loc("#docCountLabel")).to_have_text("1")
+        assert page.evaluate("pcaPoints.filter(p=>p.chunkId).map(p=>p.chunkId)") == [first]
+        assert page.evaluate("Array.from(hitIds)") == []
+        loc("#ragQuestion").fill("Find this passage")
+        loc("#docSearchBtn").click()
+        expect(loc("#chatHistory")).to_contain_text("No matching passages")
+        expect(loc(".ctx-chip")).to_have_count(0)
+        loc("#ragDocument").select_option("")
+        loc("#docSearchBtn").click()
+        expect(loc(".ctx-chip")).to_have_text(re.compile(f"#{first} Same title"))
+
+        if static:
+            # A different hosted workspace can legitimately assign the same chunk ID.
+            other = {"X-GraphVDB-Session": page.evaluate("crypto.randomUUID().replaceAll('-', '')")}
+            separate = page.request.post(origin+"/doc/insert", headers=other,
+                                         data={"title":"Same title","text":"Foreign text"}).json()
+            assert separate["ids"] == [first]
+            version = page.evaluate("docVersion")
+            foreign = page.request.get(f"{origin}/doc/source/{first}", headers=other, params=version)
+            assert foreign.status == 409 and "Foreign text" not in foreign.text()
+
+        # Finish the read, delete on another connection, then deliver the old bytes.
+        def delete_before_delivery(route):
+            response = route.fetch()
+            assert response.ok and response.json()["text"] == texts[0]
+            deleted = page.request.delete(f"{origin}/doc/delete/{first}", headers=headers, data={})
+            assert deleted.ok and deleted.json()["ok"]
+            route.fulfill(response=response)
+
+        page.route(origin+"/doc/source/**", delete_before_delivery, times=1)
+        loc(".ctx-chip").click()
+        expect(loc(".ctx-chip")).to_have_count(0)
+        expect(loc("#docCountLabel")).to_have_text("0")
+        assert page.evaluate("pcaPoints.every(p=>!p.chunkId)")
+        assert not errors, errors
+        print("PASS", label, "multi-select, empty selection, same-title sources, stale link, delayed source and plot removal")
+    except Exception:
+        page.screenshot(path=folder / f"sources-{label}-failure.png")
         raise
     finally:
         page.context.close()

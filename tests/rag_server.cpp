@@ -14,24 +14,40 @@ void check_numeric_documents() {
         auto v = query;
         v[0] = x;
         v[1] = std::sqrt(1.0f-x*x);
-        return docs.insert("fixture", "", v);
+        auto base = docs.pin();
+        auto view = docs.insertBatch(base, "fixture", "", "text", chunkText("text"), {v}, "fixture", 768);
+        return view->nextId-1;
     };
     insert(1);
     insert(0.3f);   // inclusive cutoff
     insert(0.28f);  // outside the cutoff
     for (int i = 0; i < 6; ++i) insert(-1);
     auto verify = [&](std::vector<int> ids) {
-        auto hits = docs.search(query, 5);
+        auto view = docs.pin();
+        std::string method;
+        auto hits = view->search(query, 5, {}, method);
+        if (method != (view->store.size() < 10 ? "bruteforce" : "hnsw"))
+            throw std::runtime_error("Wrong document method");
         if (hits.size() != ids.size() || hits.front().first != 0 || hits.back().first != 0.7f)
             throw std::runtime_error("Document cutoff changed");
         for (size_t i = 0; i < ids.size(); ++i)
-            if (hits[i].second.id != ids[i]) throw std::runtime_error("Document ranking changed");
+            if (hits[i].second != ids[i]) throw std::runtime_error("Document ranking changed");
     };
     verify({1,2});
     int added = insert(0.8f);
     verify({1,added,2});
-    docs.remove(added);
+    docs.remove(added, docs.pin());
     verify({1,2});
+    auto base = docs.pin();
+    auto tryInsert = [&](const std::string& model, int dims) {
+        return docs.insertBatch(base, "fixture", "", "text", chunkText("text"), {query}, model, dims);
+    };
+    if (tryInsert("other", 768) || tryInsert("fixture", 16) || docs.pin() != base)
+        throw std::runtime_error("Model or dimension mismatch published");
+    docs.reset();
+    if (tryInsert("fixture", 768) || docs.pin()->instanceId == base->instanceId || !docs.pin()->store.empty())
+        throw std::runtime_error("Reset retained a stale view");
+    std::cerr << "PASS model identity, dimension and reset checks\n";
     std::cerr << "PASS numeric DocumentDB 9/10/9 chunks and cosine cutoff without a provider\n";
 }
 

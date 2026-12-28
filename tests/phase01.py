@@ -14,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from phase00 import ROOT, build, vector_server
 from rag_api import fixture_server
-from collection_browser import run_collections, run_overlay
+from collection_browser import run_collections, run_overlay, run_sources
 from trace_browser import run_replay
 from filter_browser import demo_filters, collection_filters
 from snapshot_browser import run_snapshots
@@ -437,8 +437,10 @@ def main():
             with fixture_server(fixture, True) as (port, model):
                 run_page(browser, port, folder, html)
                 assert not model.calls, "Unexpected provider request"
+                run_sources(browser, port, folder, html)
             with fixture_server(fixture, False) as (port, model):
                 run_overlay(browser, port, folder)
+                run_sources(browser, port, folder)
         finally:
             browser.close()
 

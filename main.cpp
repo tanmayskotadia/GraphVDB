@@ -352,25 +352,39 @@ void cors(httplib::Response& res) {
 //  TEXT CHUNKER
 // =====================================================================
 
-std::vector<std::string> chunkText(const std::string& text,
-                                   int chunkWords = 250, int overlapWords = 30)
+struct Passage {
+    size_t startByte, endByte, words;
+    std::string text;
+};
+
+// Use the same stream tokenization as legacy indexing. Byte offsets refer to
+// the original string, including whitespace between words and at its edges.
+std::vector<Passage> chunkText(const std::string& text,
+                               size_t chunkWords = 250, size_t overlapWords = 30)
 {
-    std::istringstream ss(text);
-    std::vector<std::string> words;
-    std::string w;
-    while (ss >> w) words.push_back(w);
+    std::istringstream stream(text);
+    std::vector<size_t> starts;
+    std::string word;
+    while (stream >> std::ws && !stream.eof()) {
+        starts.push_back(size_t(stream.tellg()));
+        stream >> word;
+    }
+    if (starts.empty()) return {};
+    if (starts.size() <= chunkWords) return {{0, text.size(), starts.size(), text}};
 
-    if (words.empty()) return {};
-    if ((int)words.size() <= chunkWords) return {text};
-
-    std::vector<std::string> chunks;
-    int step = chunkWords - overlapWords;
-    for (int i = 0; i < (int)words.size(); i += step) {
-        int end = std::min(i + chunkWords, (int)words.size());
-        std::string chunk;
-        for (int j = i; j < end; j++) { if (j > i) chunk += ' '; chunk += words[j]; }
-        chunks.push_back(chunk);
-        if (end == (int)words.size()) break;
+    std::vector<Passage> chunks;
+    for (size_t first = 0; first < starts.size(); first += chunkWords - overlapWords) {
+        const size_t end = std::min(first + chunkWords, starts.size());
+        const size_t from = first ? starts[first] : 0;
+        const size_t to = end == starts.size() ? text.size() : starts[end];
+        std::istringstream window(text.substr(from, to - from));
+        std::string normalized;
+        while (window >> word) {
+            if (!normalized.empty()) normalized += ' ';
+            normalized += word;
+        }
+        chunks.push_back({from, to, end - first, std::move(normalized)});
+        if (end == starts.size()) break;
     }
     return chunks;
 }
@@ -421,7 +435,9 @@ public:
         auto body = Json{{"model",embedModel},{"prompt",text}}.dump();
         auto res = cli.Post(hosted ? "/api/inference" : "/api/embeddings", body, "application/json");
         if (!res || res->status != 200) return {};
-        return embeddingField(objectBody(res->body), embeddingDimensions, std::numeric_limits<float>::max());
+        auto data = objectBody(res->body);
+        if (data.contains("model") && data.at("model") != embedModel) return {};
+        return embeddingField(data, embeddingDimensions, std::numeric_limits<float>::max());
     }
 
     // An unavailable generator returns an empty answer.
@@ -440,21 +456,42 @@ public:
 //  DOCUMENT DATABASE  — HNSW over real Ollama embeddings
 // =====================================================================
 
+struct DocumentSource {
+    int id;
+    std::string title, category, text;
+    std::uint64_t revision;
+};
+
 struct DocItem {
-    int         id;
+    int id;
+    size_t ordinal;
     std::string title;
-    std::string text;
-    std::vector<float> emb;
+    Passage passage;
+    std::shared_ptr<const DocumentSource> source;
+    Record vector;
+
+    std::string original() const {
+        return source->text.substr(passage.startByte, passage.endByte - passage.startByte);
+    }
+
+    Json metadata() const {
+        return {{"id", id}, {"documentId", source->id}, {"documentTitle", source->title},
+                {"ordinal", ordinal}, {"category", source->category}, {"startByte", passage.startByte},
+                {"endByte", passage.endByte}, {"revision", source->revision}, {"contextMode", "none"}};
+    }
+};
+
+struct DocFilter {
+    std::optional<std::string> category;
+    std::optional<std::unordered_set<int>> documentIds;
+
+    bool matches(const DocItem& item) const {
+        return (!category || *category == item.source->category) &&
+               (!documentIds || documentIds->count(item.source->id));
+    }
 };
 
 class DocumentDB {
-    std::unordered_map<int, DocItem> store;
-    HNSW       hnsw;
-    BruteForce bf;       // brute force fallback for small sets
-    std::mutex mu;
-    int nextId = 1;
-    int dims   = 0;      // determined from first inserted embedding
-
     // Preserve the existing float32 scores at the document retrieval cutoff.
     static Score documentCosine(const std::vector<float>& a, const std::vector<float>& b) {
         float dot = 0, na = 0, nb = 0;
@@ -464,71 +501,117 @@ class DocumentDB {
             nb += b[i]*b[i];
         }
         if (na < 1e-9f || nb < 1e-9f) return 1;
-        return 1.0f - dot / (std::sqrt(na) * std::sqrt(nb));
+        const float norm = std::sqrt(na) * std::sqrt(nb);
+        // Finite float inputs can overflow the legacy accumulator.
+        if (!std::isfinite(dot) || !std::isfinite(norm)) return cosine(a, b);
+        return 1.0f - dot / norm;
     }
 
 public:
-    DocumentDB() : hnsw(documentCosine) {}
+    struct View {
+        std::string instanceId = VectorDB::newInstance();
+        std::uint64_t revision = 0;
+        int nextId = 1, dims = 0;
+        std::string model;
+        std::unordered_map<int, std::shared_ptr<const DocItem>> store;
+        HNSW hnsw{documentCosine};
+        BruteForce bf;
 
-    // Validate the entire document and recheck capacity under the publication lock.
-    std::vector<int> insertBatch(std::vector<DocItem> chunks, size_t limit = 0) {
-        std::lock_guard<std::mutex> lk(mu);
-        if (chunks.empty() || (limit && store.size() + chunks.size() > limit)) return {};
-        const auto dimension = dims ? size_t(dims) : chunks.front().emb.size();
-        for (const auto& chunk : chunks) validateVector(chunk.emb, dimension);
-        std::vector<int> ids;
-        for (auto& item : chunks) {
-            item.id = nextId++;
-            auto vector = std::make_shared<const VectorItem>(VectorItem{item.id,item.title,"doc",item.emb});
-            hnsw.insert(vector);
-            bf.insert(vector);
-            ids.push_back(item.id);
-            store.emplace(item.id, std::move(item));
+        Json version() const {
+            return {{"instanceId", instanceId}, {"revision", revision}};
         }
-        dims = int(dimension);
-        return ids;
-    }
 
-    int insert(const std::string& title, const std::string& text, const std::vector<float>& emb) {
-        return insertBatch({{0,title,text,emb}}).front();
-    }
+        bool compatible(const std::string& name, int dimension) const {
+            return !dims || (dims == dimension && model == name);
+        }
 
-    // Semantic search — returns top-k most similar chunks
-    std::vector<std::pair<float, DocItem>> search(
-        const std::vector<float>& q, int k, float max_dist = 0.7f)
-    {
-        std::lock_guard<std::mutex> lk(mu);
-        if (store.empty()) return {};
-        validateVector(q,dims);
-        auto raw = (store.size() < 10)
-                   ? bf.knn(q, k, documentCosine)
-                   : hnsw.knn(q, k, VectorDB::defaultEfSearch);
-        std::vector<std::pair<float, DocItem>> out;
-        for (auto& [d, id] : raw)
-            if (store.count(id) && d <= max_dist) out.push_back({float(d), store[id]});
-        return out;
-    }
+        std::vector<Neighbor> search(const std::vector<float>& q, int k,
+                                     const DocFilter& filter, std::string& method) const {
+            if (dims) validateVector(q, dims);
+            std::vector<Neighbor> hits;
+            if (filter.category || filter.documentIds) {
+                method = "bruteforce";
+                TopK best(k);
+                for (const auto& [id, item] : store)
+                    if (filter.matches(*item))
+                        best.offer({documentCosine(q, item->vector->emb), id});
+                hits = best.sorted();
+            } else if (store.size() < 10) {
+                method = "bruteforce";
+                hits = bf.knn(q, k, documentCosine);
+            } else {
+                method = "hnsw";
+                hits = hnsw.knn(q, k, VectorDB::defaultEfSearch);
+            }
+            hits.erase(std::remove_if(hits.begin(), hits.end(),
+                [](const Neighbor& hit) { return hit.first > 0.7f; }), hits.end());
+            return hits;
+        }
+    };
+    using Snapshot = std::shared_ptr<const View>;
 
-    bool remove(int id) {
-        std::lock_guard<std::mutex> lk(mu);
-        if (!store.count(id)) return false;
-        store.erase(id); hnsw.remove(id); bf.remove(id);
+private:
+    std::mutex mu;
+    Snapshot current = std::make_shared<View>();
+
+    // Both indexes and the records become visible together, only if the
+    // workspace still has the exact view used to stage this write.
+    bool publish(const Snapshot& expected, Snapshot next) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (current != expected) return false;
+        current = std::move(next);
         return true;
     }
 
-    std::vector<DocItem> all() {
-        std::lock_guard<std::mutex> lk(mu);
-        std::vector<DocItem> r;
-        for (auto& [id, v] : store) r.push_back(v);
-        return r;
+public:
+    Snapshot pin() {
+        std::lock_guard<std::mutex> lock(mu);
+        return current;
     }
 
-    size_t size() {
-        std::lock_guard<std::mutex> lk(mu);
-        return store.size();
+    void reset() {
+        std::lock_guard<std::mutex> lock(mu);
+        current = std::make_shared<View>();
     }
 
-    int getDims() { std::lock_guard<std::mutex> lk(mu); return dims; }
+    Snapshot insertBatch(const Snapshot& base, const std::string& title, const std::string& category,
+                         std::string text, std::vector<Passage> chunks,
+                         std::vector<std::vector<float>> embeddings,
+                         const std::string& model, int dims) {
+        if (chunks.empty() || chunks.size() != embeddings.size() || !base->compatible(model, dims) ||
+            (hosted && (chunks.size() > chunksPerInsert ||
+                        base->store.size() + chunks.size() > chunksPerSession))) return {};
+        for (const auto& emb : embeddings) validateVector(emb, dims);
+
+        auto next = std::make_shared<View>(*base);
+        next->model = model;
+        next->dims = dims;
+        ++next->revision;
+        auto source = std::make_shared<const DocumentSource>(DocumentSource{
+            next->nextId, title, category, std::move(text), next->revision});
+        for (size_t i = 0; i < chunks.size(); ++i) {
+            const int id = next->nextId++;
+            auto label = title;
+            if (chunks.size() > 1)
+                label += " [" + std::to_string(i+1) + "/" + std::to_string(chunks.size()) + "]";
+            auto vector = std::make_shared<const VectorItem>(VectorItem{id, label, category, std::move(embeddings[i])});
+            next->hnsw.insert(vector);
+            next->bf.insert(vector);
+            next->store.emplace(id, std::make_shared<const DocItem>(DocItem{
+                id, i, std::move(label), std::move(chunks[i]), source, vector}));
+        }
+        return publish(base, next) ? next : nullptr;
+    }
+
+    bool remove(int id, const Snapshot& base) {
+        if (!base->store.count(id)) return false;
+        auto next = std::make_shared<View>(*base);
+        next->store.erase(id);
+        next->hnsw.remove(id);
+        next->bf.remove(id);
+        ++next->revision;
+        return publish(base, next);
+    }
 };
 
 // =====================================================================
@@ -714,15 +797,11 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                 demo["documents"]["idleMinutes"] = idleMinutes;
                 demo["documents"]["chunksPerInsert"] = chunksPerInsert;
             }
+            auto graphDefaults=std::move(demo.at("hnswDefaults"));
+            demo.erase("hnswDefaults");
             ss << ",\"demo\":" << demo.dump();
-            const HnswSettings defaults;
             ss << ",\"localCollections\":" << (hosted ? "false" : "true");
-            ss << ",\"hnswDefaults\":{\"M\":" << defaults.M
-               << ",\"efConstruction\":" << defaults.efConstruction
-               << ",\"efSearch\":" << VectorDB::defaultEfSearch
-               << ",\"minM\":" << HnswSettings::minM << ",\"maxM\":" << HnswSettings::maxM
-               << ",\"maxBreadth\":" << HnswSettings::maxBreadth
-               << ",\"autoBuildLimit\":" << VectorDB::demoLimit << "},\"items\":";
+            ss << ",\"hnswDefaults\":" << graphDefaults.dump() << ",\"items\":";
         }
         ss << '[';
         for (size_t i = 0; i < items.size(); i++) {
@@ -777,73 +856,87 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
 
     // ── DOCUMENT + RAG ENDPOINTS ──────────────────────────────────────
 
-    // POST /doc/insert  {"title":"...","text":"..."}
-    // Chunks the text, embeds each chunk via Ollama, stores in DocumentDB
-    svr.Post("/doc/insert", scoped([&](const httplib::Request& req, httplib::Response& res,
-            VectorDB&, DocumentDB& docDB) {
+    auto docError = [](httplib::Response& res, int status, const std::string& message) {
+        res.status = status;
+        res.set_content(Json{{"error", message}}.dump(), "application/json");
+    };
+    auto stale = [docError](httplib::Response& res) {
+        docError(res, 409, "Documents changed. Refresh and retry.");
+    };
+    auto matches = [](const Json& body, const DocumentDB::Snapshot& view) {
+        return (!body.contains("instanceId") || body.at("instanceId") == view->instanceId) &&
+               (!body.contains("revision") || body.at("revision") == view->revision);
+    };
+
+    svr.Post("/doc/insert", scoped([&,docError,stale,matches](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& db) {
         const auto body = objectBody(req.body);
+        const bool details = body.contains("category") || body.contains("contextMode") ||
+                             body.contains("instanceId") || body.contains("revision");
         auto title = stringField(body, "title");
         auto text = stringField(body, "text");
+        auto category = stringField(body, "category");
+        if ((body.contains("category") && !body.at("category").is_string()) ||
+            (body.contains("contextMode") && body.at("contextMode") != "none") ||
+            (hosted && category.size() > 32))
+            return docError(res, 400, "Invalid document options.");
+        auto base = db.pin();
+        if (!matches(body, base)) return stale(res);
         auto chunks = chunkText(text);
-        if (title.empty() || chunks.empty()) {
-            res.set_content(R"({"error":"need title and text"})", "application/json");
-            return;
-        }
-        auto overLimit = [&] {
-            res.set_content(Json{{"error","Use a shorter title or document. Limit " +
+        if (title.empty() || chunks.empty())
+            return docError(res, details ? 400 : 200, "need title and text");
+        if (hosted && (chunks.size() > chunksPerInsert || base->store.size() + chunks.size() > chunksPerSession ||
+                       title.size() > 300 || text.size() > 16000))
+            return docError(res, details ? 400 : 200, "Use a shorter title or document. Limit " +
                 std::to_string(chunksPerInsert) + " chunks per insert and " +
-                std::to_string(chunksPerSession) + " per session."}}.dump(), "application/json");
-        };
-        if (hosted && (chunks.size() > chunksPerInsert || docDB.size() + chunks.size() > chunksPerSession ||
-                       title.size() > 300 || text.size() > 16000)) return overLimit();
+                std::to_string(chunksPerSession) + " per session.");
 
-        std::vector<DocItem> pending;
-        for (size_t i = 0; i < chunks.size(); ++i) {
-            auto emb = models.embed(chunks[i]);
-            if (emb.empty()) {
-                res.set_content(R"({"error":"Embedding unavailable. Please retry in a moment."})", "application/json");
-                return;
-            }
-            std::string chunkTitle = chunks.size() > 1
-                ? title + " [" + std::to_string(i+1) + "/" + std::to_string(chunks.size()) + "]"
-                : title;
-            pending.push_back({0,chunkTitle,chunks[i],std::move(emb)});
+        if (!base->compatible(models.embedModel, models.embeddingDimensions)) return stale(res);
+        std::vector<std::vector<float>> embeddings;
+        for (const auto& chunk : chunks) {
+            auto emb = models.embed(chunk.text);
+            if (emb.empty())
+                return docError(res, details ? 503 : 200, "Embedding unavailable. Please retry in a moment.");
+            embeddings.push_back(std::move(emb));
         }
-        auto ids = docDB.insertBatch(std::move(pending), hosted ? chunksPerSession : 0);
-        if (ids.empty()) return overLimit();
-
-        std::ostringstream ss;
-        ss << "{\"ids\":[";
-        for (size_t i = 0; i < ids.size(); i++) { if (i) ss << ','; ss << ids[i]; }
-        ss << "],\"chunks\":" << chunks.size()
-           << ",\"dims\":"    << docDB.getDims() << '}';
-        res.set_content(ss.str(), "application/json");
+        auto view = db.insertBatch(base, title, category, std::move(text), std::move(chunks),
+                                   std::move(embeddings), models.embedModel, models.embeddingDimensions);
+        if (!view) return stale(res);
+        Json result = {{"ids", Json::array()}, {"chunks", view->nextId - base->nextId}, {"dims", view->dims}};
+        if (details) {
+            result.update(view->version());
+            result["documentId"] = base->nextId;
+            result["passages"] = Json::array();
+        }
+        for (int id = base->nextId; id < view->nextId; ++id) {
+            result["ids"].push_back(id);
+            if (details) result["passages"].push_back(view->store.at(id)->metadata());
+        }
+        res.set_content(result.dump(), "application/json");
     }));
 
-    // DELETE /doc/delete/123
-    svr.Delete(R"(/doc/delete/(\d+))", scoped([&](const httplib::Request& req, httplib::Response& res,
-            VectorDB&, DocumentDB& docDB) {
-        int id;
-        try { id = parseNumber<int>(req.matches[1].str(), "id"); }
-        catch (const std::invalid_argument&) {
-            res.status = 400;
-            res.set_content(R"({"error":"Invalid ID"})", "application/json");
-            return;
+    svr.Delete(R"(/doc/delete/(\d+))", scoped([docError,stale](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& db) {
+        try {
+            int id = parseNumber<int>(req.matches[1].str(), "id");
+            auto view = db.pin();
+            if (req.has_param("instanceId") && req.get_param_value("instanceId") != view->instanceId)
+                return stale(res);
+            bool ok = db.remove(id, view);
+            if (!ok && db.pin() != view) return stale(res);
+            res.set_content(Json{{"ok", ok}}.dump(), "application/json");
+        } catch (const std::invalid_argument&) {
+            docError(res, 400, "Invalid ID");
         }
-        bool ok = docDB.remove(id);
-        res.set_content("{\"ok\":" + std::string(ok ? "true" : "false") + "}",
-                        "application/json");
     }));
 
-    // GET /doc/list
-    svr.Get("/doc/list", scoped([&](const httplib::Request&, httplib::Response& res,
-            VectorDB&, DocumentDB& docDB) {
-        auto docs = docDB.all();
-        std::ostringstream ss; ss << '[';
-        for (size_t i = 0; i < docs.size(); i++) {
-            if (i) ss << ',';
-            // Truncate text preview to 120 chars
-            const auto& content = docs[i].text;
+    svr.Get("/doc/list", scoped([](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& db) {
+        auto view = db.pin();
+        const bool details = req.get_param_value("details") == "1";
+        Json rows = Json::array();
+        for (const auto& [id, item] : view->store) {
+            const auto content = details ? item->original() : item->passage.text;
             size_t end = 0;
             for (int chars = 0; end < content.size() && chars < 120; ++chars) {
                 ++end;
@@ -851,115 +944,145 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             }
             auto preview = content.substr(0,end);
             if (end < content.size()) preview += "…";
-            ss << "{\"id\":" << docs[i].id
-               << ",\"title\":" << jS(docs[i].title)
-               << ",\"preview\":" << jS(preview)
-               << ",\"words\":"  << (int)std::count(docs[i].text.begin(), docs[i].text.end(), ' ') + 1
-               << '}';
+            Json row = {{"id", id}, {"title", item->title}, {"preview", preview},
+                        {"words", std::count(item->passage.text.begin(), item->passage.text.end(), ' ') + 1}};
+            if (details) {
+                row.update(item->metadata());
+                row["words"] = item->passage.words;
+            }
+            rows.push_back(std::move(row));
         }
-        ss << ']';
-        res.set_content(ss.str(), "application/json");
+        if (details) {
+            auto result = view->version();
+            result["documents"] = std::move(rows);
+            res.set_content(result.dump(), "application/json");
+        } else res.set_content(rows.dump(), "application/json");
     }));
 
-    // POST /doc/search {"question":"...","k":3}
-    // Fast retrieval for the UI visualizer
-    svr.Post("/doc/search", scoped([&](const httplib::Request& req, httplib::Response& res,
-            VectorDB&, DocumentDB& docDB) {
-        const auto body = objectBody(req.body);
-        auto question = stringField(body, "question");
-        int k = documentK(body);
-        if (question.empty() || question.size() > 2000) {
-            res.set_content("{\"error\":\"need question\"}", "application/json"); return;
+    svr.Get(R"(/doc/source/(\d+))", scoped([docError,stale](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& db) {
+        auto view = db.pin();
+        if (req.get_param_value("instanceId") != view->instanceId ||
+            req.get_param_value("revision") != std::to_string(view->revision)) return stale(res);
+        try {
+            auto it = view->store.find(parseNumber<int>(req.matches[1].str(), "id"));
+            if (it == view->store.end()) return docError(res, 404, "Passage unavailable.");
+            auto result = it->second->metadata();
+            result["text"] = it->second->original();
+            res.set_content(result.dump(), "application/json");
+        } catch (const std::invalid_argument&) {
+            docError(res, 400, "Invalid ID");
         }
-
-        auto qEmb = models.embed(question);
-        if (qEmb.empty()) {
-            res.set_content("{\"error\":\"Embedding unavailable. Please retry.\"}", "application/json"); return;
-        }
-
-        auto hits = docDB.search(qEmb, k);
-
-        std::ostringstream ss;
-        ss << "{\"contexts\":[";
-        for (size_t i = 0; i < hits.size(); i++) {
-            if (i) ss << ',';
-            ss << "{\"id\":"       << hits[i].second.id
-               << ",\"title\":"    << jS(hits[i].second.title)
-               << ",\"distance\":" << std::fixed << std::setprecision(4) << hits[i].first << '}';
-        }
-        ss << "]}";
-        res.set_content(ss.str(), "application/json");
     }));
 
-    // POST /doc/ask  {"question":"...","k":3}
-    // Full RAG pipeline: embed → retrieve → generate
-    svr.Post("/doc/ask", scoped([&](const httplib::Request& req, httplib::Response& res,
-            VectorDB&, DocumentDB& docDB) {
+    auto retrieve = [&,docError,stale,matches](const httplib::Request& req, httplib::Response& res,
+            VectorDB&, DocumentDB& db) {
+        const bool ask = req.path == "/doc/ask";
         const auto body = objectBody(req.body);
-        auto question = stringField(body, "question");
-        int k = documentK(body);
-        if (question.empty() || question.size() > 2000) {
-            res.set_content("{\"error\":\"need question\"}", "application/json"); return;
+        const bool details = body.contains("filter") || body.contains("retrieval") ||
+                             body.contains("instanceId") || body.contains("revision");
+        const auto question = stringField(body, "question");
+        const int k = documentK(body);
+        if (question.empty() || question.size() > 2000)
+            return docError(res, details ? 400 : 200, "need question");
+        if ((body.contains("retrieval") && body.at("retrieval") != "dense") ||
+            (details && body.contains("k") && body.at("k") != k) ||
+            (details && body.contains("k") && !body.at("k").is_number_integer()))
+            return docError(res, 400, "Invalid retrieval options.");
+
+        DocFilter filter;
+        if (body.contains("filter")) {
+            const auto& fields = body.at("filter");
+            if (!fields.is_object() || fields.size() != fields.count("category") + fields.count("documentIds"))
+                return docError(res, 400, "Invalid document filter.");
+            if (fields.contains("category")) {
+                if (!fields.at("category").is_string()) return docError(res, 400, "Invalid category.");
+                filter.category = stringField(fields, "category");
+            }
+            if (fields.contains("documentIds")) {
+                const auto& ids = fields.at("documentIds");
+                if (!ids.is_array()) return docError(res, 400, "Invalid document IDs.");
+                filter.documentIds.emplace();
+                for (const auto& id : ids) {
+                    if (!id.is_number_integer() || id < 1 || id > std::numeric_limits<int>::max())
+                        return docError(res, 400, "Invalid document ID.");
+                    filter.documentIds->insert(id.get<int>());
+                }
+            }
+        }
+        auto view = db.pin();
+        if (!matches(body, view) || !view->compatible(models.embedModel, models.embeddingDimensions))
+            return stale(res);
+        Json result = {{"contexts", Json::array()}};
+        if (details) result.update(view->version());
+        if ((filter.category || filter.documentIds) &&
+            std::none_of(view->store.begin(), view->store.end(),
+                [&](const auto& row) { return filter.matches(*row.second); })) {
+            if (ask) result.update({{"answer", ""}, {"model", models.genModel},
+                                    {"docCount", view->store.size()}, {"status", "insufficient_evidence"}});
+            res.set_content(result.dump(), "application/json");
+            return;
         }
 
-        // Step 1: embed the question
-        auto qEmb = models.embed(question);
-        if (qEmb.empty()) {
-            res.set_content("{\"error\":\"Embedding unavailable. Please retry.\"}", "application/json"); return;
-        }
-
-        // Step 2: retrieve top-k relevant chunks
-        auto hits = docDB.search(qEmb, k);
-
-        // Step 3: build prompt
+        auto embedding = models.embed(question);
+        if (embedding.empty())
+            return docError(res, details ? 503 : 200, "Embedding unavailable. Please retry.");
+        std::string method;
+        auto hits = view->search(embedding, k, filter, method);
+        if (details) result["denseAlgorithm"] = method;
         std::ostringstream ctx;
-        for (int i = 0; i < (int)hits.size(); i++) {
-            ctx << "[" << (i+1) << "] " << hits[i].second.title << ":\n"
-                << hits[i].second.text << "\n\n";
+        for (const auto& [distance, id] : hits) {
+            const auto& item = *view->store.at(id);
+            std::ostringstream rounded;
+            rounded << std::fixed << std::setprecision(4) << distance;
+            Json row = {{"id", id}, {"title", item.title}, {"distance", std::stod(rounded.str())}};
+            if (details) {
+                row.update(item.metadata());
+                row["denseRank"] = result["contexts"].size() + 1;
+                row["denseScore"] = distance;
+            }
+            if (ask) {
+                row["text"] = details ? item.original() : item.passage.text;
+                ctx << "[" << result["contexts"].size()+1 << "] " << item.title << ":\n"
+                    << item.passage.text << "\n\n";
+            }
+            result["contexts"].push_back(std::move(row));
         }
-        std::string prompt =
-            "You are a helpful assistant. Answer the user's question directly. "
-            "Use the provided context if it contains relevant information. "
-            "If it doesn't, just use your own general knowledge. "
-            "IMPORTANT: Do NOT mention the 'context', 'provided text', or say things like 'the context doesn't mention'. "
-            "Just answer the question naturally.\n\n"
-            "Context:\n" + ctx.str() +
-            "Question: " + question + "\n\n"
-            "Answer:";
+        if (db.pin() != view) return stale(res);
+        if (ask) {
+            std::string prompt =
+                "You are a helpful assistant. Answer the user's question directly. "
+                "Use the provided context if it contains relevant information. "
+                "If it doesn't, just use your own general knowledge. "
+                "IMPORTANT: Do NOT mention the 'context', 'provided text', or say things like 'the context doesn't mention'. "
+                "Just answer the question naturally.\n\n"
+                "Context:\n" + ctx.str() +
+                "Question: " + question + "\n\n"
+                "Answer:";
 
-        // Step 4: generate answer
-        auto answer = models.generate(prompt);
-        if (answer.empty()) {
-            res.set_content(R"({"error":"Generation unavailable. Please retry in a moment."})", "application/json"); return;
+            auto answer = models.generate(prompt);
+            if (db.pin() != view) return stale(res);
+            if (answer.empty())
+                return docError(res, details ? 503 : 200, "Generation unavailable. Please retry in a moment.");
+            result.update({{"answer", answer}, {"model", models.genModel}, {"docCount", view->store.size()}});
         }
-
-        // Step 5: return everything
-        std::ostringstream ss;
-        ss << "{\"answer\":" << jS(answer)
-           << ",\"model\":"  << jS(models.genModel)
-           << ",\"contexts\":[";
-        for (size_t i = 0; i < hits.size(); i++) {
-            if (i) ss << ',';
-            ss << "{\"id\":"       << hits[i].second.id
-               << ",\"title\":"    << jS(hits[i].second.title)
-               << ",\"text\":"     << jS(hits[i].second.text)
-               << ",\"distance\":" << std::fixed << std::setprecision(4) << hits[i].first << '}';
-        }
-        ss << "],\"docCount\":" << docDB.size() << '}';
-        res.set_content(ss.str(), "application/json");
-    }));
+        res.set_content(result.dump(), "application/json");
+    };
+    svr.Post("/doc/search", scoped(retrieve));
+    svr.Post("/doc/ask", scoped(retrieve));
 
     // GET /status
     svr.Get("/status", scoped([&](const httplib::Request&, httplib::Response& res,
             VectorDB& db, DocumentDB& docDB) {
         bool up = models.isAvailable();
+        auto docs = docDB.pin();
         std::ostringstream ss;
         ss << "{\"ollamaAvailable\":"  << (up ? "true" : "false")
            << R"(,"provider":)" << jS(hosted ? "SageMaker" : "Ollama")
            << ",\"embedModel\":"       << jS(models.embedModel)
            << ",\"genModel\":"         << jS(models.genModel)
-           << ",\"docCount\":"         << docDB.size()
-           << ",\"docDims\":"          << docDB.getDims()
+           << ",\"docCount\":"         << docs->store.size()
+           << ",\"docDims\":"          << docs->dims
            << ",\"demoDims\":"         << db.dims
            << ",\"demoCount\":"        << db.size() << '}';
         res.set_content(ss.str(), "application/json");

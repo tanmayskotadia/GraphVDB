@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>VectorDB — HNSW + RAG</title>
+<title>GraphVDB</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@300;400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -175,7 +175,13 @@ button {
 .doc-list { display: flex; flex-direction: column; gap: 7px; }
 .dcard { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 10px 12px; animation: fadeUp .25s ease; }
 .dcard-title { font-size: 12px; font-weight: 500; margin-bottom: 4px; color: var(--green); }
-.dcard-preview { font-size: 10px; color: var(--muted); line-height: 1.5; margin-bottom: 6px; }
+.dcard-preview { white-space: pre-wrap; font-size: 10px; color: var(--muted); line-height: 1.5; margin-bottom: 6px; }
+.dcard, .chat-history { overflow-wrap: anywhere; }
+.rag-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.rag-actions button { width: auto; flex: 1 0 auto; padding-inline: 8px; }
+#ragDocument { padding: 5px; }
+#ragDocument option { padding: 4px; }
+#ragDocument option:checked { background: var(--accent); color: white; }
 .dcard-foot { display: flex; justify-content: space-between; align-items: center; }
 .dcard-words { font-size: 9px; color: var(--muted); }
 
@@ -194,7 +200,7 @@ button {
 .chat-ctx-label { font-size: 9px; letter-spacing: 1px; color: var(--muted); margin-bottom: 6px; }
 .ctx-chip { display: inline-block; font-size: 9px; padding: 2px 7px; border-radius: 10px; margin: 2px; background: rgba(108,99,255,.1); border: 1px solid rgba(108,99,255,.2); color: var(--accent); cursor: pointer; }
 .ctx-chip:hover { background: rgba(108,99,255,.2); }
-.ctx-expand { display: none; font-size: 10px; color: var(--muted); line-height: 1.5; margin-top: 6px; padding: 8px; background: #0a0a18; border-radius: 5px; }
+.ctx-expand { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 10px; color: var(--muted); line-height: 1.5; margin-top: 6px; padding: 8px; background: #0a0a18; border-radius: 5px; }
 .thinking { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
 .spinner { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; flex-shrink: 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -298,7 +304,7 @@ button {
       <div class="hint">Lower distances are closer.</div>
     </div>
     <details id="graphSettings">
-      <summary>HNSW settings</summary>
+      <summary id="graphSettingsLabel">Graph settings</summary>
       <label>M <input type="number" id="M" required></label>
       <label>efConstruction <input type="number" id="efConstruction" required></label>
       <label>efSearch <input type="number" id="efSearch" required></label>
@@ -366,7 +372,7 @@ button {
         <div class="bench" id="benchBars"></div>
       </div>
       <div>
-        <div class="sec">HNSW Graph Layers</div>
+        <div class="sec" id="graphLayersLabel">Graph layers</div>
         <div id="graphStatus" class="hint"></div>
         <div id="diagnostics" class="hint"></div>
         <div class="layers" id="layers">
@@ -383,16 +389,17 @@ button {
       </div>
       <div>
         <div class="sec">Insert Document</div>
-        <div id="retention" style="font-size:11px;color:var(--text);line-height:1.6">Documents are held in memory until the server stops.</div>
+        <div id="retention" style="font-size:11px;color:var(--text);line-height:1.6"></div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <input type="text" id="docTitle" placeholder="Document title / topic…" />
+          <input type="text" id="docCategory" placeholder="Category (optional)" />
           <textarea id="docText" placeholder="Paste your notes, textbook excerpt, lecture content…&#10;&#10;Long text is split into overlapping chunks for embedding."></textarea>
           <button class="btn-g" id="insertDocBtn" onclick="insertDocument()">⚡ EMBED &amp; INSERT</button>
           <div id="insertStatus" style="font-size:11px;color:var(--muted)"></div>
         </div>
       </div>
       <div>
-        <div class="sec">Stored Documents (<span id="docCountLabel">…</span>)</div>
+        <div class="sec">Stored chunks (<span id="docCountLabel">…</span>)</div>
         <div class="doc-list" id="docList">
           <div style="color:var(--muted);font-size:11px">Loading…</div>
         </div>
@@ -404,10 +411,13 @@ button {
       <div>
         <div class="sec">Ask a Question</div>
         <div style="display:flex;flex-direction:column;gap:8px">
+          <select id="ragCategory" aria-label="Document category"></select>
+          <select id="ragDocument" aria-label="Documents" multiple size="3"></select>
           <textarea id="ragQuestion" rows="3" placeholder="Ask about your documents…"></textarea>
-          <div style="display:flex;gap:6px">
+          <div class="rag-actions">
             <select id="ragK" aria-label="Document matches" style="width:auto;flex-shrink:0"></select>
-            <button class="btn-g" id="askBtn" onclick="askAI()" style="flex:1">🤖 ASK AI</button>
+            <button class="btn-s" id="docSearchBtn" onclick="askAI(false)">Semantic search</button>
+            <button class="btn-g" id="askBtn" onclick="askAI()">Ask AI</button>
           </div>
           <div id="ragHint" class="hint">Uses your documents as context.</div>
         </div>
@@ -572,7 +582,7 @@ const colorOf=item=>item.overlay?overlayColor:categoryColors.get(item.category)|
 // ════════════════════════════════════════════════════════════
 //  STATE
 // ════════════════════════════════════════════════════════════
-let documents = [], docLoadId = 0;
+let documents = [], docLoadId = 0, docVersion, docRequest = 0;
 let allItems = [], pcaPoints = [], hitIds = new Set(), queryPt = null;
 let hoverItem = null, pulse = 0, selAlgo, searchResults = [];
 
@@ -611,8 +621,7 @@ function configureDemo(config) {
     const button=document.createElement('button');
     button.className='algo-btn'+(key===selAlgo?' on':'');
     button.dataset.algo=key;
-    if (config[key]?.label) methodNames[key]=config[key].label;
-    button.textContent=methodNames[key] || key;
+    button.textContent=methodName(config,key);
     button.setAttribute('aria-pressed',String(key===selAlgo));
     button.onclick=()=>setAlgo(button);
     el('algorithms').append(button);
@@ -623,6 +632,8 @@ function configureDemo(config) {
     el('algorithmBadges').append(tag);
   }
   el('kSlider').max=config.maxK;
+  el('graphSettingsLabel').textContent=methodName(config,'hnsw')+' settings';
+  el('graphLayersLabel').textContent=methodName(config,'hnsw')+' graph layers';
   if (initial) el('kSlider').value=String(config.defaultK);
   el('kLabel').textContent=el('kSlider').value;
   el('numericMode').textContent=config.dimension+' coordinates';
@@ -651,8 +662,9 @@ function configureDemo(config) {
   optionsFor('ragK',Array.from({length:doc.maxK},(_,i)=>i+1),n=>'Top '+n);
   el('ragK').value=String(k>0 && k<=doc.maxK?k:doc.defaultK);
   el('ragHint').textContent='Uses your documents as context with '+doc.genModel+'.';
-  if (doc.idleMinutes) el('retention').textContent=
-    `Cloud demo · Render and AWS process your text. Use non-sensitive notes. Data clears on restart or after ${doc.idleMinutes} minutes of inactivity. Up to ${doc.chunksPerInsert} chunks per insert.`;
+  el('retention').textContent=doc.idleMinutes
+    ? `Cloud demo · ${doc.provider} processes your text. Use non-sensitive notes. Data clears on restart or after ${doc.idleMinutes} minutes of inactivity. Up to ${doc.chunksPerInsert} chunks per insert.`
+    : 'Documents are held in memory until the server stops.';
 }
 
 function textToEmbedding(text) {
@@ -820,7 +832,10 @@ sc.addEventListener('mousemove', e => {
   hoverItem=null; let best=18;
   for (const pt of pcaPoints) {
     const [cx,cy]=w2c(pt.x,pt.y),d=Math.hypot(mx-cx,my-cy);
-    if (d<best){best=d;hoverItem=pt.item;}
+    if (d<best || (d===best && hitIds.has(pt.item.id))) {
+      best=d;
+      hoverItem=pt.item;
+    }
   }
   const tip=document.getElementById('tip');
   if (hoverItem) {
@@ -835,7 +850,7 @@ sc.addEventListener('mouseleave',()=>{hoverItem=null;document.getElementById('ti
 //  LOAD DEMO ITEMS
 // ════════════════════════════════════════════════════════════
 const el = id => document.getElementById(id);
-const methodNames = {bruteforce:'Brute Force', kdtree:'KD-Tree', hnsw:'HNSW'};
+const methodName = (config,key)=>config[key]?.label ?? key;
 let graphDefaults;
 const graphFields=['M','efConstruction','efSearch'];
 let cachedInput, cachedVector, demoVersion, requestId=0, loadId=0;
@@ -921,7 +936,7 @@ function showReplay(row,collection=null) {
       !events.every((e,i)=>e.ordinal===i+1 && e.method===method && e.buildId===buildId))
     throw new Error('Search recording unavailable. Run Search again.');
   panel.replaceChildren(el('replayTemplate').content.cloneNode(true));
-  const context=[methodNames[method], 'rev '+row.revision];
+  const context=[methodName(collection?catalog:demo,method), 'rev '+row.revision];
   if (row.filter) context.push('Category '+(row.filter.category || '(empty category)'));
   if (row.excludeId) context.push('Excluded ID '+row.excludeId);
   panel.querySelector('.sec span').textContent='· '+context.join(' · ');
@@ -1091,10 +1106,7 @@ async function loadItems() {
     // IDs can be recycled in a different workspace. Never select a replacement silently.
     if (replaced) {
       el('sourceId').value=el('excludeId').value='';
-      ++docLoadId;
-      documents=[];
-      el('docList').replaceChildren();
-      el('docCountLabel').textContent='';
+      resetDocuments();
     }
     lastInstance=data.instanceId;
     demoVersion={instanceId:data.instanceId,revision:data.revision};
@@ -1261,7 +1273,7 @@ function buildRequest() {
 
 const formatDistance = d => Number(d.toPrecision(7)).toString();
 const elapsed = us => us<1000 ? us+' μs' : (us/1000).toFixed(2)+' ms';
-const methodLabel = m => (methodNames[m.algo] || m.algo)+' · '+(m.exact?'Exact':'Approximate')
+const methodLabel = m => methodName(demo,m.algo)+' · '+(m.exact?'Exact':'Approximate')
   +(m.hnsw ? ` \u00b7 efSearch ${m.hnsw.effectiveEfSearch}` : '')
   +(m.fullTraversal ? ' \u00b7 Full traversal' : '');
 
@@ -1270,14 +1282,15 @@ function renderComparison(data) {
   const colors={bruteforce:'var(--red)',kdtree:'#89dceb',hnsw:'var(--math)',ivfflat:'var(--accent)'};
   el('benchSummary').textContent=`${data.metric} · k=${data.k} · rev ${data.revision}`;
   el('benchBars').innerHTML=data.methods.map(method=>{
-    if (method.status==='error') return '<div class="hint">'+escapeHtml(methodNames[method.algo]+' · '+method.message)+'</div>';
+    if (method.status==='error') return '<div class="hint">'+escapeHtml(methodName(demo,method.algo)+' · '+method.message)+'</div>';
     const hits=method.results.map((r,i)=>`#${i+1} ID ${r.id} · ${formatDistance(r.distance)}`);
+    const empty=method.eligibleCount===0 ? 'No eligible vectors' : 'No matches returned';
     return `<div class="brow">
       <div class="blabel"><span style="color:${colors[method.algo]}">${escapeHtml(methodLabel(method))}</span><span>${elapsed(method.latencyUs)}</span></div>
       <div class="btrack"><div class="bfill" style="width:${method.latencyUs/max*100}%;background:${colors[method.algo]}"></div></div>
       <div class="hint">${escapeHtml(quality(method))}</div>
       <div class="hint">${escapeHtml(coverageText(method))}</div>
-      <div class="neighbors">${hits.join('<br>') || 'No eligible vectors'}</div>
+      <div class="neighbors">${hits.join('<br>') || empty}</div>
     </div>`;
   }).join('');
   el('benchSec').style.display='block';
@@ -1313,7 +1326,7 @@ async function runQuery(compare,build=false) {
         const input=el(field);
         if (!input.checkValidity() && allItems.length) {
           el('ivfSettings').hidden=false;
-          throw new Error('IVF-Flat: enter a whole number from '+input.min+' to '+input.max+' for '+field+'.');
+          throw new Error(methodName(demo,'ivfflat')+' requires a whole number from '+input.min+' to '+input.max+' for '+field+'.');
         }
         q.params.set(field,input.value);
       }
@@ -1590,7 +1603,7 @@ async function checkModelStatus() {
     box.style.whiteSpace='pre-line';
     const settings=d.embedModel && d.genModel ? d : demo?.documents;
     if (d.ollamaAvailable) {
-      box.textContent=`Online\nEmbed · ${d.embedModel}\nGenerate · ${d.genModel}\nDimensions · ${d.docDims||'Awaiting insert'}\nDocuments · ${d.docCount}`;
+      box.textContent=`Online\nEmbed · ${d.embedModel}\nGenerate · ${d.genModel}\nDimensions · ${d.docDims||'Awaiting insert'}\nChunks · ${d.docCount}`;
     } else {
       box.textContent=provider+' is offline. Vector search is available independently.';
       if (!API && settings) box.textContent+=`\nCheck that ${settings.embedModel} and ${settings.genModel} are installed.`;
@@ -1606,53 +1619,101 @@ badge.onclick=()=>{ checkModelStatus(); if (!demoVersion) refreshDemo(); };
 
 async function insertDocument() {
   const title=document.getElementById('docTitle').value.trim();
-  const text=document.getElementById('docText').value.trim();
+  const text=el('docText').value, category=el('docCategory').value.trim();
   const btn=document.getElementById('insertDocBtn');
   const status=document.getElementById('insertStatus');
   status.style.color='';
-  if(!title||!text){status.textContent='⚠ Need both a title and text.';return;}
+  if(!title||!text.trim()){status.textContent='⚠ Need both a title and text.';return;}
 
+  const label=btn.textContent;
   btn.disabled=true; btn.textContent='Embedding…';
   status.textContent=demo ? 'Embedding with '+demo.documents.embedModel+'…' : 'Embedding…';
 
   try {
     const d=await demoJSON('/doc/insert',{
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({title,text})
+      body:JSON.stringify({title,text,category,...docVersion})
     });
     if (!Number.isInteger(d?.chunks) || d.chunks<1 || !Number.isInteger(d.dims) || d.dims<1)
       throw new Error('Invalid insert response. Refresh documents before retrying.');
     status.style.color='var(--green)';
     status.textContent=`✓ Inserted ${d.chunks} chunk(s) · ${d.dims}D embeddings`;
-    if (el('docTitle').value.trim()===title && el('docText').value.trim()===text) {
+    if (el('docTitle').value.trim()===title && el('docText').value===text) {
       el('docTitle').value='';
       el('docText').value='';
     }
     await loadDocList(); checkModelStatus();
   } catch(error) {
+    if (error.status===409) await loadDocList();
     status.style.color='var(--red)';
     status.textContent=error.message;
   }
-  btn.disabled=false; btn.textContent='⚡ EMBED & INSERT';
+  btn.disabled=false; btn.textContent=label;
 }
 
 // Project chunks onto the demo axes only after fitting PCA to demo vectors.
 function projectDocuments() {
+  if (hoverItem?.overlay) {
+    hoverItem=null;
+    el('tip').style.display='none';
+  }
   pcaPoints=pcaPoints.filter(pt=>!pt.chunkId);
   if (!demoVersion) return;
   for (const doc of documents) {
     const [x,y]=projectQuery(textToEmbedding(doc.title+' '+doc.preview));
-    pcaPoints.push({x,y,chunkId:doc.id,item:{id:'chunk-'+doc.id,overlay:true,category:'Document',metadata:doc.title}});
+    pcaPoints.push({x,y,chunkId:doc.id,item:{id:'chunk-'+doc.id,overlay:true,category:doc.category || 'Document',metadata:doc.title+' · #'+doc.id}});
   }
+}
+
+function clearDocResults() {
+  ++docRequest;
+  el('chatHistory').replaceChildren();
+  for (const id of hitIds) if (typeof id==='string') hitIds.delete(id);
+}
+
+function resetDocuments() {
+  ++docLoadId;
+  ++modelRequest;
+  docVersion=undefined;
+  documents=[];
+  clearDocResults();
+  projectDocuments();
+  for (const id of ['ragCategory','ragDocument','docList','docCountLabel','insertStatus','ollamaStatus'])
+    el(id).replaceChildren();
+}
+
+function documentChoices() {
+  categoryChoices(el('ragCategory'),documents,true);
+  const select=el('ragDocument');
+  const parents=new Map(documents.map(doc=>[String(doc.documentId),doc.documentTitle]));
+  const previous=select.options.length ? Array.from(select.selectedOptions,option=>option.value) : [''];
+  const choices=[new Option('All documents','')];
+  for (const [id,title] of parents) choices.push(new Option(title+' · #'+id,id));
+  for (const id of previous) {
+    if (id && !parents.has(id)) choices.push(new Option('Unavailable · #'+id,id));
+  }
+  for (const option of choices) option.selected=previous.includes(option.value);
+  select.replaceChildren(...choices);
+  select.size=Math.min(choices.length,4);
+  select.dataset.all=String(previous.includes(''));
 }
 
 async function loadDocList() {
   const token=++docLoadId;
   try {
-    const docs=await demoJSON('/doc/list');
+    const data=await demoJSON('/doc/list?details=1');
+    const docs=data.documents;
     if (token!==docLoadId) return;
-    if (!Array.isArray(docs)) throw new Error('Invalid document list.');
+    if (!Array.isArray(docs) || !data.instanceId || !Number.isSafeInteger(data.revision) ||
+        docs.some(doc=>!Number.isSafeInteger(doc.id) || !Number.isSafeInteger(doc.documentId)))
+      throw new Error('Invalid document list.');
+    if (docVersion && docVersion.instanceId!==data.instanceId) {
+      resetDocuments();
+      checkModelStatus();
+    } else if (docVersion?.revision!==data.revision) clearDocResults();
+    docVersion={instanceId:data.instanceId,revision:data.revision};
     documents=docs;
+    documentChoices();
     projectDocuments();
     document.getElementById('docCountLabel').textContent=docs.length;
     if (!docs.length) {
@@ -1661,15 +1722,16 @@ async function loadDocList() {
     }
     document.getElementById('docList').innerHTML=docs.map(d=>`
       <div class="dcard">
-        <div class="dcard-title">${escapeHtml(d.title)}</div>
+        <div class="dcard-title">${escapeHtml(d.title)} · #${d.id}</div>
         <div class="dcard-preview">${escapeHtml(d.preview)}</div>
         <div class="dcard-foot">
-          <span class="dcard-words">${d.words} words</span>
+          <span class="dcard-words">${d.words} words${d.category?' · '+escapeHtml(d.category):''}</span>
           <button class="del" onclick="deleteDoc(${d.id})">✕</button>
         </div>
       </div>`).join('');
   } catch(error) {
     if (token!==docLoadId) return;
+    resetDocuments();
     el('docCountLabel').textContent='?';
     el('docList').textContent=error.message;
   }
@@ -1677,13 +1739,16 @@ async function loadDocList() {
 
 async function deleteDoc(id) {
   try {
-    const result=await demoJSON('/doc/delete/'+id,{method:'DELETE',body:API ? undefined : '{}'});
+    const result=await demoJSON('/doc/delete/'+id+'?instanceId='+encodeURIComponent(docVersion.instanceId),{method:'DELETE',body:API ? undefined : '{}'});
     documents=documents.filter(doc=>doc.id!==id);
-    hitIds.delete('chunk-'+id);
+    clearDocResults();
     projectDocuments();
     el('insertStatus').textContent=result.ok?'':'This chunk is no longer available.';
     await loadDocList(); checkModelStatus();
-  } catch(error) { el('insertStatus').textContent=error.message; }
+  } catch(error) {
+    el('insertStatus').textContent=error.message;
+    if (error.status===409) await loadDocList();
+  }
 }
 
 // ════════════════════════════════════════════════════════════
@@ -1693,76 +1758,103 @@ document.getElementById('ragQuestion').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&e.ctrlKey)askAI();
 });
 
-async function askAI() {
-  const question=document.getElementById('ragQuestion').value.trim();
+el('ragDocument').addEventListener('change',event=>{
+  const select=event.target;
+  const all=select.options[0];
+  if (all.selected && select.selectedOptions.length>1) {
+    if (select.dataset.all==='true') all.selected=false;
+    else select.value='';
+  }
+  select.dataset.all=String(all.selected);
+  clearDocResults();
+});
+for (const id of ['ragCategory','ragK']) el(id).addEventListener('change',clearDocResults);
+
+async function askAI(ask=true) {
+  const question=el('ragQuestion').value.trim();
   if (!question || el('askBtn').disabled) return;
-  const k=parseInt(document.getElementById('ragK').value);
-  const btn=document.getElementById('askBtn');
-  btn.disabled=true; btn.textContent='Thinking…';
-
-  const history=document.getElementById('chatHistory');
-  // Clear previous conversation
-  history.innerHTML='';
-
-  // Show question bubble
-  const qDiv=document.createElement('div'); qDiv.className='chat-q';
-  qDiv.textContent=question; history.appendChild(qDiv);
-
-  // Show thinking indicator
-  const thinkDiv=document.createElement('div'); thinkDiv.className='thinking';
-  thinkDiv.innerHTML='<div class="spinner"></div>Retrieving context & generating answer…';
-  history.appendChild(thinkDiv);
-  history.scrollTop=history.scrollHeight;
-
-  // Reuse retrieval from the answer to avoid a second paid embedding.
-  const plotRequest=requestId, docRequest=docLoadId;
-  function showMatches(data) {
-    if (!demoVersion || requestId!==plotRequest || docRequest!==docLoadId) return;
-    // Document overlays have a different embedding space. Preserve an active
-    // vector query and never infer a query position from retrieved chunks.
-    if (activeAction) return;
-    hitIds=new Set(data.contexts.map(match=>'chunk-'+match.id));
-    queryPt=null;
+  const history=el('chatHistory');
+  if (!docVersion) {
+    await loadDocList();
+    if (!docVersion) {
+      history.textContent=el('docList').textContent;
+      return;
+    }
+    if (el('askBtn').disabled || question!==el('ragQuestion').value.trim()) return;
   }
-
+  const filter={};
+  const category=selectedCategory(el('ragCategory'));
+  if (category!==undefined) filter.category=category;
+  const selected=Array.from(el('ragDocument').selectedOptions,option=>option.value);
+  if (!selected.includes('')) filter.documentIds=selected.map(Number);
+  const k=Number(el('ragK').value);
+  clearDocResults();
+  const request=docRequest, plotRequest=requestId;
+  el('askBtn').disabled=el('docSearchBtn').disabled=true;
+  history.textContent=ask ? 'Retrieving context & generating answer…' : 'Searching documents…';
   try {
-    const d=await demoJSON('/doc/ask',{
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({question,k})
+    const data=await demoJSON(ask ? '/doc/ask' : '/doc/search',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({question,k:k || undefined,filter,...docVersion})
     });
-    if (typeof d?.answer!=='string' || !Array.isArray(d.contexts))
-      throw new Error('Invalid answer from the server. Please retry.');
-    thinkDiv.remove();
-    const aDiv=document.createElement('div'); aDiv.className='chat-a';
-    showMatches(d);
-    // Build answer block with typewriter
-    aDiv.innerHTML=`<div class="chat-a-label">🤖 ${escapeHtml(d.model||'llm')}</div>`+
-      `<div class="chat-a-text" id="typeTarget"></div>`+
-      `<div class="chat-ctx">`+
-        `<div class="chat-ctx-label">RETRIEVED CONTEXT (${d.contexts.length} chunks)</div>`+
-        d.contexts.map((c,i)=>`<span class="ctx-chip" onclick="toggleCtx(${i})">#${i+1} ${escapeHtml(c.title)} · ${c.distance.toFixed(3)}</span>`+
-          `<div class="ctx-expand" id="ctx-${i}">${escapeHtml(c.text)}</div>`).join('')+
-      `</div>`;
-    history.appendChild(aDiv);
-
-    // Typewriter effect
-    const target=aDiv.querySelector('#typeTarget');
-    target.classList.add('typing');
-    const full=d.answer; let i=0;
-    const timer=setInterval(()=>{
-      if(i>=full.length){clearInterval(timer);target.classList.remove('typing');return;}
-      const chunk=full.slice(i,i+3); target.textContent+=chunk; i+=3;
-      history.scrollTop=history.scrollHeight;
-    },18);
-    if (el('ragQuestion').value.trim()===question) el('ragQuestion').value='';
-  } catch(e) {
-    thinkDiv.remove();
-    const err=document.createElement('div');err.className='chat-a';
-    err.textContent='Error · '+e.message;
-    history.appendChild(err);
+    if (request!==docRequest) return;
+    // Recheck the current workspace after a potentially long generation.
+    await loadDocList();
+    if (request!==docRequest) return;
+    if (data.instanceId!==docVersion.instanceId || data.revision!==docVersion.revision ||
+        !Array.isArray(data.contexts) || (ask && typeof data.answer!=='string') ||
+        data.contexts.some(c=>!documents.some(doc=>doc.id===c.id && doc.documentId===c.documentId)))
+      throw new Error('Passage unavailable. Refresh and retry.');
+    if (demoVersion && requestId===plotRequest && !activeAction) {
+      hitIds=new Set(data.contexts.map(match=>'chunk-'+match.id));
+      queryPt=null;
+    }
+    history.replaceChildren();
+    const q=document.createElement('div');
+    q.className='chat-q';
+    q.textContent=question;
+    history.append(q);
+    const answer=document.createElement('div');
+    answer.className='chat-a';
+    if (ask && data.answer) {
+      const label=document.createElement('div'), text=document.createElement('div');
+      label.className='chat-a-label';
+      label.textContent=data.model;
+      text.className='chat-a-text';
+      text.classList.add('typing');
+      let offset=0;
+      const timer=setInterval(()=>{
+        if (request!==docRequest || offset>=data.answer.length) {
+          clearInterval(timer);
+          text.classList.remove('typing');
+          return;
+        }
+        text.textContent+=data.answer.slice(offset,offset+3);
+        offset+=3;
+      },18);
+      answer.append(label,text);
+    }
+    if (!data.contexts.length) answer.append('No matching passages.');
+    for (const match of data.contexts) {
+      const button=document.createElement('button');
+      button.className='ctx-chip';
+      button.textContent=`#${match.id} ${match.title} · ${match.distance.toFixed(3)}`;
+      const source=document.createElement('div');
+      source.className='ctx-expand';
+      source.hidden=true;
+      button.onclick=()=>toggleCtx(match.id,source);
+      answer.append(button,source);
+    }
+    history.append(answer);
+    if (ask && el('ragQuestion').value.trim()===question) el('ragQuestion').value='';
+  } catch(error) {
+    if (request===docRequest) {
+      if (error.status===409) await loadDocList();
+      history.textContent=error.message;
+    }
+  } finally {
+    el('askBtn').disabled=el('docSearchBtn').disabled=false;
   }
-  btn.disabled=false; btn.textContent='🤖 ASK AI';
-  history.scrollTop=history.scrollHeight;
 }
 
 // Local numeric data stays separate from the demo projection and its requests.
@@ -1814,8 +1906,8 @@ function methodMode() {
   const pq=method==='ivfpq';
   el('cIvfOptions').hidden=method!=='ivfflat' && !pq;
   el('cPqOptions').hidden=!pq;
-  el('cIvfHint').hidden=!ivf || (method!=='ivfflat' && supported.includes('ivfflat'));
-  el('cIvfHint').textContent=(pq?catalog.ivfpq:ivf)?.unsupported || '';
+  el('cIvfHint').hidden=!ivf || supported.includes('ivfflat');
+  el('cIvfHint').textContent=ivf?.unsupported || '';
   el('cBuild').hidden=!catalog.indexTypes.includes(method);
   el('cBreadth').hidden=el('cGraphOptions').hidden=method!=='hnsw';
 }
@@ -1823,6 +1915,14 @@ function resetEditor() {
   el('cEdit').value='';
   el('cVectors').value=el('cMetadata').value=el('cCategory').value='';
   editorMode();
+}
+
+function loadGraphSettings(indexes,metric) {
+  const defaults=catalog.hnswDefaults;
+  const graph=indexes.findLast(b=>b.type==='hnsw' && b.metric===metric && ['Ready','Building'].includes(b.state));
+  el('cM').value=graph?.M ?? defaults.M;
+  el('cConstruction').value=graph?.efConstruction ?? defaults.efConstruction;
+  el('cSeed').value=graph?.seed ?? catalog.defaultSeed;
 }
 
 function loadIvfSettings(view,state,metric) {
@@ -1894,19 +1994,17 @@ async function loadCollection(id,preserve=false) {
     el('cQuery').value='';
     el('cExclude').checked=false;
     el('cMetric').value=view.metric;
-    el('cMethod').selectedIndex=0;
+    el('cMethod').value=catalog.defaultAlgorithm;
     el('cK').value=catalog.defaultK;
     el('cK').max=catalog.maxK;
-    el('cEf').value=graphDefaults.efSearch;
-    el('cEf').max=graphDefaults.maxBreadth;
-    el('cM').min=graphDefaults.minM;
-    el('cM').max=graphDefaults.maxM;
-    const graph=state.indexes.findLast(b=>b.type==='hnsw' && b.metric===view.metric && ['Ready','Building'].includes(b.state));
-    el('cM').value=graph?.M ?? graphDefaults.M;
-    el('cConstruction').value=graph?.efConstruction ?? graphDefaults.efConstruction;
-    el('cConstruction').max=graphDefaults.maxBreadth;
-    el('cSeed').value=graph?.seed ?? catalog.defaultSeed;
+    const defaults=catalog.hnswDefaults;
+    el('cEf').value=defaults.efSearch;
+    el('cEf').max=defaults.maxBreadth;
+    el('cM').min=defaults.minM;
+    el('cM').max=defaults.maxM;
+    el('cConstruction').max=defaults.maxBreadth;
     el('cSeed').max=catalog.maxSeed;
+    loadGraphSettings(state.indexes,view.metric);
   }
   el('cQuery').placeholder='Enter '+view.dimension+' coordinates';
   editorMode(); sourceMode(); methodMode();
@@ -1925,7 +2023,7 @@ function showIndexes(view,state) {
   if (!state.indexes.length) list.textContent='No indexes yet. Brute Force is available.';
   for (const b of [...state.indexes].reverse()) {
     const line=document.createElement('div');
-    line.textContent=`${methodNames[b.type]} · ${b.metric} · ${b.state} · rev ${b.revision} · ${elapsed(b.buildUs)}`
+    line.textContent=`${methodName(catalog,b.type)} · ${b.metric} · ${b.state} · rev ${b.revision} · ${elapsed(b.buildUs)}`
       +(b.type==='hnsw'?` \u00b7 M ${b.M} \u00b7 efConstruction ${b.efConstruction} \u00b7 seed ${b.seed}`:'')
       +(b.type==='ivfflat'?` · ${b.nlist} lists · seed ${b.seed}`:'')
       +(b.message?' \u00b7 '+b.message:'')+' \u00b7 '+b.buildId;
@@ -1989,11 +2087,10 @@ async function openSnapshot() {
 
 async function loadCatalog(selected) {
   catalog=await demoJSON('/collections');
-  for (const key of catalog.algorithms) if (catalog[key]?.label) methodNames[key]=catalog[key].label;
   el('cRecordOption').hidden=!catalog.maxTraceEvents;
   optionsFor('cDefaultMetric',catalog.metrics);
   optionsFor('cMetric',catalog.metrics);
-  optionsFor('cMethod',catalog.algorithms,key=>methodNames[key]);
+  optionsFor('cMethod',catalog.algorithms,key=>methodName(catalog,key));
   el('cSource').value=catalog.defaultSource;
   const picker=el('collectionPicker');
   picker.replaceChildren(...catalog.collections.map(c=>new Option(c.name,c.collectionId)));
@@ -2059,14 +2156,18 @@ async function changeCollection(remove=false) {
   collectionMessage(remove?'Deleted ID '+result.id:id?'Updated ID '+result.id:'Inserted IDs '+result.ids.join(', '));
 }
 
+function graphSettings() {
+  if (!['cM','cConstruction','cSeed'].every(id=>valueOf(id) && el(id).checkValidity()))
+    throw new Error('Check the graph settings.');
+  return {M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),seed:Number(valueOf('cSeed'))};
+}
+
 async function buildIndex() {
   const type=valueOf('cMethod');
-  collectionMessage('Building '+methodNames[type]+'…');
+  collectionMessage('Building '+methodName(catalog,type)+'…');
   const body={...collectionVersion(),type,metric:valueOf('cMetric')};
   if (type==='hnsw') {
-    if (!valueOf('cSeed')) throw new Error('Enter a seed.');
-    Object.assign(body,{M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),
-      seed:Number(valueOf('cSeed'))});
+    Object.assign(body,graphSettings());
   }
   if (type==='ivfflat' || type==='ivfpq') {
     if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
@@ -2081,7 +2182,7 @@ async function buildIndex() {
   }
   const result=await sendCollection(collectionPath()+'/indexes','POST',body);
   await loadCollection(currentCollection.collectionId,true);
-  collectionMessage(methodNames[type]+' · '+result.state+(result.message?' \u00b7 '+result.message:''),result.state!=='Ready');
+  collectionMessage(methodName(catalog,type)+' · '+result.state+(result.message?' \u00b7 '+result.message:''),result.state!=='Ready');
 }
 
 async function queryCollection(compare) {
@@ -2096,7 +2197,11 @@ async function queryCollection(compare) {
   const method=algorithm=>{
     if (algorithm==='hnsw') {
       if (!valueOf('cEf') || !el('cEf').checkValidity()) throw new Error('Enter a valid efSearch.');
-      return {algorithm,efSearch:Number(valueOf('cEf'))};
+      const settings=graphSettings();
+      const graphs=currentCollection.indexes.filter(b=>b.type===algorithm && b.metric===body.metric && b.state==='Ready');
+      const match=graphs.findLast(b=>b.M===settings.M && b.efConstruction===settings.efConstruction && b.seed===settings.seed);
+      if (!match && graphs.length) throw new Error('Build '+methodName(catalog,algorithm)+' with these settings before searching.');
+      return {algorithm,efSearch:Number(valueOf('cEf')),buildId:match?.buildId};
     }
     if (algorithm!=='ivfflat' && algorithm!=='ivfpq') return {algorithm};
     if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
@@ -2105,7 +2210,7 @@ async function queryCollection(compare) {
     const pq=algorithm==='ivfpq';
     const match=ready.findLast(b=>b.nlist===Number(valueOf('cLists')) && b.seed===Number(valueOf('cIvfSeed')) &&
       (!pq || (b.groups===Number(valueOf('cGroups')) && b.compact===el('cCompact').checked)));
-    if (!match && ready.length) throw new Error('Build '+methodNames[algorithm]+' with these settings before searching.');
+    if (!match && ready.length) throw new Error('Build '+methodName(catalog,algorithm)+' with these settings before searching.');
     if (!el('cProbes').checkValidity()) throw new Error('Enter a probe count between 1 and the list count.');
     const request={algorithm,nprobe:Number(valueOf('cProbes')),buildId:match?.buildId};
     if (pq) {
@@ -2150,7 +2255,7 @@ async function queryCollection(compare) {
   for (const row of compare?[...response.methods,...unavailable]:[response]) {
     const line=document.createElement('div');
     const title=document.createElement('strong');
-    title.textContent=methodNames[row.algorithm];
+    title.textContent=methodName(catalog,row.algorithm);
     line.append(title);
     if (row.status==='error') {
       line.className='missing';
@@ -2233,12 +2338,13 @@ el('cEdit').onchange=()=>{
 };
 el('cQuerySource').onchange=el('cFilter').onchange=el('cExclude').onchange=el('cExcludeId').onchange=sourceMode;
 el('cExactScan').onclick=()=>{
-  el('cMethod').value='bruteforce';
+  el('cMethod').value=catalog.defaultAlgorithm;
   methodMode();
   return collectionAction(()=>queryCollection(false));
 };
 el('cMethod').onchange=methodMode;
 el('cMetric').onchange=()=>{
+  loadGraphSettings(currentCollection.indexes,valueOf('cMetric'));
   if (catalog.ivfflat) loadIvfSettings(currentCollection,currentCollection,valueOf('cMetric'));
   methodMode();
 };
@@ -2253,9 +2359,27 @@ el('cK').oninput=()=>{
 el('cSearch').onclick=()=>collectionAction(()=>queryCollection(false));
 el('cCompare').onclick=()=>collectionAction(()=>queryCollection(true));
 
-function toggleCtx(i) {
-  const el=document.getElementById('ctx-'+i);
-  el.style.display=el.style.display==='block'?'none':'block';
+async function toggleCtx(id,source) {
+  source.hidden=!source.hidden;
+  if (source.hidden) return;
+  const request=docRequest;
+  source.textContent='Loading…';
+  try {
+    const data=await demoJSON('/doc/source/'+id+'?'+new URLSearchParams(docVersion));
+    if (request!==docRequest || source.hidden) return;
+    // The source may have been deleted after the server sent its response.
+    await loadDocList();
+    if (request!==docRequest) return;
+    const item=documents.find(doc=>doc.id===id);
+    if (!item || data.id!==id || data.documentId!==item.documentId ||
+        data.revision!==item.revision || typeof data.text!=='string')
+      throw new Error('Passage unavailable.');
+    source.textContent=data.text;
+  } catch(error) {
+    if (request!==docRequest) return;
+    source.textContent=error.message;
+    if (error.status===409 || error.status===404) await loadDocList();
+  }
 }
 
 // ════════════════════════════════════════════════════════════

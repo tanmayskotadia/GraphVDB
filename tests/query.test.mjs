@@ -10,6 +10,7 @@ const version = {instanceId:'test-1', revision:20};
 const demo={
   encoder:JSON.parse(readFileSync('demo.json','utf8')).encoder,dimension:16,
   defaultAlgorithm:'hnsw',defaultMetric:'cosine',algorithms:['kdtree','hnsw','bruteforce'],
+  kdtree:{label:'KD-Tree'}, hnsw:{label:'HNSW'}, bruteforce:{label:'Brute Force'},
   metrics:['euclidean','cosine','manhattan'],defaultK:3,maxK:12,coordinateLimit:1e10,
   documents:{provider:'Test',embedModel:'encoder',genModel:'writer',defaultK:2,maxK:4}
 };
@@ -26,9 +27,16 @@ async function page() {
   const canvas = {clearRect(){},fillRect(){},fillText(){}};
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
-      value:'', textContent:'', innerHTML:'', style:{}, checked:false,
+      value:'', textContent:'', innerHTML:'', style:{}, dataset:{}, checked:false,
       parentElement:{clientWidth:300}, getContext:()=>canvas,
-      addEventListener(name,fn){this[name]=fn}, replaceChildren(){}, append(){},
+      options:[], get selectedOptions(){return this.options.filter(option=>option.selected)},
+      addEventListener(name,fn){this[name]=fn},
+      replaceChildren(...children){
+        this.options=children;
+        this.value=this.selectedOptions[0]?.value ?? '';
+        this.selectedIndex=this.options.findIndex(option=>option.selected);
+      },
+      append(){},
       classList:{add(){},remove(){},toggle(){}}
     });
     return elements.get(id);
@@ -38,7 +46,9 @@ async function page() {
   const math = Object.create(Math);
   math.random = () => { draws++; return Math.random(); };
   const ctx = createContext({
-    Math:math, URLSearchParams, Option:class {}, console, alert:assert.fail,
+    Math:math, URLSearchParams, Option:class {
+      constructor(text,value){this.text=text;this.value=String(value)}
+    }, console, alert:assert.fail,
     window:{addEventListener(){}},
     document:{getElementById:element,querySelectorAll:()=>[],createElement:()=>({
       style:{},dataset:{},append(){},setAttribute(){},
@@ -78,6 +88,19 @@ async function page() {
   return {element,run,ctx,requests,draws:()=>draws};
 }
 
+test('Comparison uses the supplied labels and distinguishes an empty filter from a budget miss', async()=>{
+  const {run,element}=await page();
+  run("demo.hnsw.label='Custom graph'");
+  const show = count => run(`renderComparison({metric:'euclidean',k:2,revision:1,methods:[
+    {algo:'hnsw',exact:false,latencyUs:1,results:[],eligibleCount:${count},budgetShortfall:${count}}
+  ]})`);
+  show(2);
+  assert.match(element('benchBars').innerHTML,/Custom graph.*No matches returned/s);
+  assert.doesNotMatch(element('benchBars').innerHTML,/No eligible vectors/);
+  show(0);
+  assert.match(element('benchBars').innerHTML,/No eligible vectors/);
+});
+
 test('A one-dimensional demo has a finite horizontal plot and case-insensitive keywords', async()=>{
   const {ctx,run}=await page();
   const encoder={groups:[{id:'a',label:'A',keywords:['Snow']}],weights:[0.5],floor:0,baseline:0};
@@ -110,14 +133,25 @@ test('PCA reuses the fitted directions, including empty and rank-deficient datas
   assert.ok(Math.abs(Math.abs(full.project([4,3])[1])-2)<1e-9);
 });
 
+test('Document settings follow the active provider and deployment',async()=>{
+  const {run,element}=await page();
+  run("configureDemo({...demo,documents:{...demo.documents,provider:'TestCloud',idleMinutes:9,chunksPerInsert:7}})");
+  assert.match(element('retention').textContent,/TestCloud.*9 minutes.*7 chunks/);
+  assert.equal(element('ragK').value,'2');
+  assert.equal(element('ragK').options.length,4);
+  assert.match(element('ragHint').textContent,/writer/);
+  run("configureDemo({...demo,documents:{...demo.documents,idleMinutes:0}})");
+  assert.doesNotMatch(element('retention').textContent,/TestCloud/);
+});
+
 test('Document overlays use real chunk IDs and never mutate the demo', async()=>{
   const {ctx,run,element}=await page();
   const normal=ctx.fetch;
   let docs=[{id:1,title:'same',preview:'tree'},{id:2,title:'same',preview:'search'}];
   ctx.fetch=url=>{
     if(url==='/insert' || url.startsWith('/delete/')) assert.fail('unexpected demo write');
-    if(url==='/doc/list') return json(docs);
-    if(url==='/doc/delete/1') {docs=docs.slice(1); return json({ok:true});}
+    if(url==='/doc/list?details=1') return json({...version,documents:docs.map(d=>({...d,documentId:d.id,category:''}))});
+    if(url==='/doc/delete/1?instanceId='+version.instanceId) {docs=docs.slice(1); return json({ok:true});}
     if(url==='/status') return json({ollamaAvailable:false});
     return normal(url);
   };
@@ -133,6 +167,69 @@ test('Document overlays use real chunk IDs and never mutate the demo', async()=>
   run("allItems[0].category='cs'");
   assert.equal(state(),before);
   assert.equal(element('docCountLabel').textContent,1);
+});
+
+test('Workspace changes clear document choices and failed lists cannot send stale filters',async()=>{
+  const {ctx,run,element}=await page();
+  const original=ctx.fetch;
+  const doc={id:5,documentId:5,category:'private',title:'First',preview:'First'};
+  let failed=false;
+  const posts=[];
+  ctx.fetch=async (url,options)=>{
+    if (url==='/status') return json({ollamaAvailable:false});
+    if (url==='/doc/list?details=1')
+      return failed ? json({error:'Offline'},503) : json({...version,documents:[doc]});
+    if (url.startsWith('/items')) {
+      const data=await (await original(url)).json();
+      return json({...data,instanceId:'new-workspace'});
+    }
+    posts.push([url,options]);
+    return json({error:'Unexpected request'},400);
+  };
+  await run('loadDocList()');
+  element('ragDocument').value='5';
+  element('ragCategory').value='private';
+  await run('loadItems()');
+  assert.equal(element('ragDocument').value,'');
+  assert.equal(element('ragCategory').value,'');
+  await run('loadDocList()');
+  element('ragDocument').value='5';
+  failed=true;
+  await run('loadDocList()');
+  element('ragQuestion').value='Find the old document';
+  await run('askAI()');
+  assert.equal(posts.length,0);
+  assert.equal(element('ragDocument').value,'');
+  assert.match(element('chatHistory').textContent,/Offline/);
+});
+
+test('A late document answer cannot restore a deleted hit or cross a workspace reset', async()=>{
+  const {ctx,run,element}=await page();
+  const doc={id:1,documentId:1,category:'ops',title:'Same',preview:'First'};
+  let view={...version,documents:[doc]};
+  let release;
+  ctx.fetch=url=>{
+    if (url==='/doc/list?details=1') return json(view);
+    if (url==='/doc/ask') return new Promise(resolve=>{release=resolve;});
+    assert.fail(url);
+  };
+  await run('loadDocList()');
+  for (const replacement of [
+    {...version,revision:21,documents:[]},
+    {...version,instanceId:'test-2',documents:[{...doc,preview:'Other'}]}
+  ]) {
+    const old=view;
+    element('ragQuestion').value='Which passage?';
+    const pending=run('askAI()');
+    view=replacement;
+    release(json({...old,answer:'Late answer',contexts:[doc]}));
+    await pending;
+    assert.equal(run("hitIds.has('chunk-1')"),false);
+    assert.doesNotMatch(element('chatHistory').textContent,/Late answer/);
+    assert.equal(run('pcaPoints.filter(p=>p.chunkId).length'),view.documents.length);
+    view=old;
+    await run('loadDocList()');
+  }
 });
 
 test('Graph controls follow server defaults, validate edits and require explicit consent to build',async()=>{

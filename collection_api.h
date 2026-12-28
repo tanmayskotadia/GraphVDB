@@ -379,8 +379,15 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
 }
 
 inline Json capabilities() {
+    const HnswSettings graph;
     return {{"maxTraceEvents",SearchTrace::maxEvents},{"metrics",{"cosine","euclidean","manhattan"}},
             {"algorithms",{"bruteforce","kdtree","hnsw","ivfflat"}},
+            {"bruteforce",{{"label","Brute Force"}}},{"kdtree",{{"label","KD-Tree"}}},
+            {"hnsw",{{"label","HNSW"}}},
+            {"hnswDefaults",{{"M",graph.M},{"efConstruction",graph.efConstruction},
+                {"efSearch",VectorDB::defaultEfSearch},{"minM",HnswSettings::minM},
+                {"maxM",HnswSettings::maxM},{"maxBreadth",HnswSettings::maxBreadth},
+                {"autoBuildLimit",VectorDB::demoLimit}}},
             {"ivfflat",{{"label","IVF-Flat"},{"metrics",{"euclidean","cosine"}},
                         {"nlist",IVFFlat::defaultLists},{"nprobe",IVFFlat::defaultProbes},
                         {"unsupported","IVF-Flat supports Euclidean and cosine distances only."}}},
@@ -427,6 +434,7 @@ inline Json dispatch(Registry& registry, snapshots::Store& store, const httplib:
                 {"unsupported","IVF-PQ requires Euclidean distance."}};
             result["collections"] = std::move(list);
             result["defaultSource"] = "numeric";
+            result["defaultAlgorithm"] = "bruteforce";
             return result;
         }
         fields(j, {"name","dimension","source","metric"});
