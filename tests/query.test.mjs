@@ -40,7 +40,10 @@ async function page() {
   const ctx = createContext({
     Math:math, URLSearchParams, Option:class {}, console, alert:assert.fail,
     window:{addEventListener(){}},
-    document:{getElementById:element,querySelectorAll:()=>[],createElement:()=>({style:{},dataset:{},append(){},setAttribute(){}})},
+    document:{getElementById:element,querySelectorAll:()=>[],createElement:()=>({
+      style:{},dataset:{},append(){},setAttribute(){},
+      get innerHTML(){return String(this.textContent).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
+    })},
     fetch:async url => {
       const {pathname,searchParams:params} = new URL(url,'http://localhost');
       if (pathname==='/items') return json(url.includes('?') ? {...version,items,hnswDefaults,demo} : items);

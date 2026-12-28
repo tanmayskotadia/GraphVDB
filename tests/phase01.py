@@ -102,7 +102,10 @@ def run_page(browser, port, folder, static=None):
         assert params["instanceId"] == [data["instanceId"]]
         rows = data.get("methods", [data])
         for i, row in enumerate(rows):
-            assert len(row["results"]) == count
+            if row["algo"] == "ivfflat" and not row["exact"]:
+                assert len(row["results"]) == min(count,row["ivfflat"]["candidatesEvaluated"])
+            else:
+                assert len(row["results"]) == count
             for rank, hit in enumerate(row["results"], 1):
                 if button is compare:
                     expect(bars.nth(i)).to_contain_text(f"#{rank} ID {hit['id']} ·")
@@ -123,8 +126,41 @@ def run_page(browser, port, folder, static=None):
         second = submit(search, 3)
         comparison = submit(compare, 3)
         assert first["results"] == second["results"] == comparison["methods"][2]["results"]
-        common = [{k: v for k, v in q.items() if k != "algo"} for q, _, _ in queries]
+        common = [{k: v for k, v in q.items() if k not in ("algo","nlist","nprobe")} for q, _, _ in queries]
         assert len(common) == 3 and common[0] == common[1] == common[2]
+        assert len(comparison["methods"]) == 4
+        ivf = comparison["methods"][3]
+        assert ivf["algo"] == "ivfflat" and not ivf["exact"]
+        assert ivf["ivfflat"]["nlist"] == 4 and ivf["ivfflat"]["nprobe"] == 1
+        expect(loc("#ivfResult")).to_contain_text("Lists scanned")
+        loc('[data-algo="ivfflat"]').click()
+        expect(loc("#metric option[value=manhattan]")).to_be_disabled()
+        loc("#nprobe").fill("4")
+        exhaustive=submit(search,3)
+        assert exhaustive["buildId"] == ivf["buildId"] and exhaustive["exact"]
+        assert exhaustive["results"] == comparison["methods"][0]["results"]
+        all_four=submit(compare,3)
+        assert all_four["methods"][3]["results"] == exhaustive["results"]
+        expect(loc("#benchBars")).to_contain_text("Missed IDs")
+        loc("#ivfResult summary").click()
+        expect(loc("#ivfResult")).to_contain_text("List 0")
+        page.screenshot(path=folder / f"{label}-ivf.png")
+        loc("#nlist").fill("3")
+        search.click()
+        expect(message).to_contain_text("nprobe")
+        expect(loc("#benchBars .bfill")).to_have_count(0)
+        loc('[data-algo="bruteforce"]').click()
+        expect(loc("#ivfSettings")).to_be_hidden()
+        compare.click()
+        expect(message).to_contain_text("nprobe")
+        expect(loc("#nprobe")).to_be_visible()
+        loc('[data-algo="ivfflat"]').click()
+        loc("#nprobe").fill("3")
+        changed = submit(search,3)
+        assert changed["buildId"] != exhaustive["buildId"]
+        assert changed["results"] == exhaustive["results"]
+        assert submit(compare,3)["methods"][3]["buildId"] == changed["buildId"]
+        print("PASS R1 four methods, lists, probes, errors and centers", label)
         vector = loc("#queryVector").inner_text()
         slider(2)
         expect(loc("#benchSummary")).to_contain_text("k=2")
@@ -133,7 +169,7 @@ def run_page(browser, port, folder, static=None):
         assert queries[-1][0]["v"] == common[0]["v"]
         print("PASS Q1 identical request and IDs, k=3 to k=2")
 
-        expect(loc("#benchBars .blabel")).to_have_count(3)
+        expect(loc("#benchBars .blabel")).to_have_count(4)
         expect(loc("#benchBars")).to_contain_text("KD-Tree · Exact · Full traversal")
         loc('[data-algo="kdtree"]').click()
         tree = submit(search, 2)
@@ -165,7 +201,7 @@ def run_page(browser, port, folder, static=None):
         print("PASS KD-Tree reports full traversal only for cosine")
         assert all(r["id"] != 1 for m in comparison["methods"] for r in m["results"])
         page.screenshot(path=folder / f"{label}-excluded.png")
-        print("PASS Q2 stored source, zero distance, exclusion and all three methods")
+        print("PASS Q2 stored source, zero distance, exclusion and all four methods")
 
         choose("excludeId", "")
         choose("queryMode", "numeric")
@@ -180,6 +216,8 @@ def run_page(browser, port, folder, static=None):
 
         choose("queryMode", "keyword")
         choose("metric", "manhattan")
+        expect(loc('[data-algo="ivfflat"]')).to_be_disabled()
+        expect(loc("#ivfHint")).to_contain_text("Euclidean")
         loc('[data-algo="hnsw"]').click()
         delay = True
         with page.expect_request("**/search?*"):
@@ -211,6 +249,9 @@ def run_page(browser, port, folder, static=None):
         choose("sourceId", "21")
         loc('[data-algo="bruteforce"]').click()
         assert submit(search, 2)["results"][0]["id"] == 21
+        added=submit(compare,2)
+        assert len(added["methods"])==4 and added["methods"][3]["results"]==added["methods"][0]["results"]
+        assert added["revision"]==21
         loc("#results .del").first.click()
         expect(stats).to_contain_text("20 vectors · 16 dims · rev 22")
         expect(loc("#sourceId")).to_have_value("21")
@@ -223,6 +264,13 @@ def run_page(browser, port, folder, static=None):
         choose("queryMode", "stored")
         expect(loc('#sourceId option[value="21"]')).to_have_count(0)
         choose("sourceId", "1")
+        slider(3)
+        after=submit(compare,3)
+        assert len(after["methods"])==4 and after["revision"]==22
+        assert all(h["id"]!=21 for m in after["methods"] for h in m["results"])
+        assert after["methods"][3]["buildId"] != added["methods"][3]["buildId"]
+        slider(5)
+        expect(loc("#benchSummary")).to_contain_text("k=5")
         current = submit(search, 5)
         assert current["revision"] == 22
         print("PASS deleted source, explicit error, refresh and retry", label)
@@ -325,6 +373,11 @@ def alternate_demo(browser, server, folder):
         try:
             page.goto(origin)
             expect(loc("#statsLabel")).to_contain_text("2 vectors · 4 dims")
+            defaults=page.request.get(origin+"/items?versioned=1").json()["demo"]["ivfflat"]
+            implicit=page.request.get(origin+"/search?sourceId=1&algo=ivfflat")
+            assert implicit.ok and implicit.json()["ivfflat"]["nlist"] == defaults["nlist"] == 2
+            assert page.request.get(origin+"/search?sourceId=1&algo=ivfflat&nlist=4").status == 400
+            expect(loc("#nlist")).to_have_value(str(defaults["nlist"]))
             expect(loc("#ollamaBadge")).to_contain_text("FIXTURE")
             expect(loc("#legend")).to_contain_text("Northern")
             expect(loc("#addCat option")).to_have_count(2)
@@ -337,7 +390,7 @@ def alternate_demo(browser, server, folder):
             loc("#queryMode").select_option("numeric")
             loc("#coordinates").fill("0.1, 0.1, 0.6, 0.2")
             page.get_by_role("button",name=re.compile("COMPARE ALL")).click()
-            expect(loc("#benchBars .neighbors")).to_have_count(3)
+            expect(loc("#benchBars .neighbors")).to_have_count(4)
             expect(loc("#results .rrank").first).to_contain_text("ID 2")
             loc("#addMeta").fill("sun")
             loc("#addCat").select_option("south")

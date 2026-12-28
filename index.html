@@ -76,9 +76,9 @@ input[type=text], input[type=number], select, textarea {
   padding: 9px 11px; border-radius: 6px; font-family: inherit; font-size: 12px; outline: none; transition: border-color .2s;
 }
 input[type=text]:focus, input[type=number]:focus, select:focus, textarea:focus { border-color: var(--accent); }
-#graphSettings summary { cursor:pointer; font-size:12px; color:var(--text); }
-#graphSettings label { display:flex; align-items:center; justify-content:space-between; margin:8px 0; font-size:11px; }
-#graphSettings input { width:42%; padding:6px 8px; }
+details summary { cursor:pointer; font-size:12px; color:var(--text); }
+#graphSettings label, #ivfSettings label { display:flex; align-items:center; justify-content:space-between; margin:8px 0; font-size:11px; }
+#graphSettings input, #ivfSettings input { width:42%; padding:6px 8px; }
 #graphStatus { margin-bottom:8px; }
 textarea { resize: vertical; min-height: 100px; line-height: 1.5; }
 select option { background: var(--card); }
@@ -97,7 +97,10 @@ button {
 .btn-g:hover { background: rgba(166,227,161,.22); }
 .btn-g:disabled { opacity: .5; cursor: wait; }
 
-.algo-row { display: flex; gap: 5px; }
+.ivf-report { overflow-wrap:anywhere; line-height:1.6; }
+.ivf-report details { max-height:175px; overflow:auto; }
+.algo-btn:disabled { opacity:.45; cursor:not-allowed; }
+.algo-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap: 5px; }
 .algo-btn { white-space:nowrap; flex:1 auto; width:auto; min-width:0; padding:7px 2px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); font-size: 10px; cursor: pointer; text-align: center; transition: all .2s; letter-spacing: .5px; font-family: inherit; }
 .algo-btn.on { border-color: var(--accent); color: var(--accent); background: rgba(108,99,255,.12); }
 
@@ -261,6 +264,12 @@ button {
     <div>
       <div class="sec">Algorithm</div>
       <div class="algo-row" id="algorithms"></div>
+      <div class="hint" id="ivfHint" hidden></div>
+      <div id="ivfSettings" hidden>
+        <label>Lists (nlist)<input type="number" id="nlist" min="1" required></label>
+        <label>Probes (nprobe)<input type="number" id="nprobe" min="1" required></label>
+        <div class="hint">Changing lists rebuilds the index. Probe all lists for exact results.</div>
+      </div>
     </div>
     <div>
       <div class="sec">Distance Metric</div>
@@ -283,7 +292,7 @@ button {
       <button class="btn-p" onclick="runSearch()">⚡ SEARCH</button>
       <button class="btn-s" onclick="runBenchmark()">▶ COMPARE ALL ALGOS</button>
       <div id="queryMessage" role="status" aria-live="polite"></div>
-      <button class="btn-s" id="buildGraph" hidden>Build graph and retry</button>
+      <button class="btn-s" id="buildGraph" hidden>Build index and retry</button>
       <button class="btn-s" id="refreshDemo" hidden onclick="refreshDemo()">Refresh vectors</button>
     </div>
     <div>
@@ -329,6 +338,7 @@ button {
           <div style="color:var(--muted);font-size:11px">Run a search to see results…</div>
         </div>
       </div>
+      <div id="ivfResult" hidden></div>
       <div id="benchSec" style="display:none">
         <div class="sec">Algorithm Comparison</div>
         <div class="hint" id="benchSummary"></div>
@@ -445,6 +455,15 @@ button {
           <label>Algorithm<select id="cMethod"></select></label>
           <label id="cBreadth">efSearch<input type="number" min="1" id="cEf"></label>
         </div>
+        <div id="cIvfOptions" hidden>
+          <div class="c-row">
+            <label>Lists (nlist)<input type="number" id="cLists" min="1" required></label>
+            <label>Probes (nprobe)<input type="number" id="cProbes" min="1" required></label>
+          </div>
+          <label>Training seed<input type="number" id="cIvfSeed" min="0" required></label>
+          <div class="hint">Build after changing lists or seed. Adjust probes without rebuilding.</div>
+        </div>
+        <div class="hint" id="cIvfHint" hidden></div>
         <details id="cGraphOptions" hidden>
           <summary>Build settings</summary>
           <div class="c-row">
@@ -534,12 +553,14 @@ function configureDemo(config) {
     const button=document.createElement('button');
     button.className='algo-btn'+(key===selAlgo?' on':'');
     button.dataset.algo=key;
+    if (config[key]?.label) methodNames[key]=config[key].label;
     button.textContent=methodNames[key] || key;
     button.setAttribute('aria-pressed',String(key===selAlgo));
     button.onclick=()=>setAlgo(button);
     el('algorithms').append(button);
     const tag=document.createElement('span');
-    tag.className='badge'+(key===config.defaultAlgorithm?' hl':'');
+    tag.className='badge'+(key===selAlgo?' hl':'');
+    tag.dataset.method=key;
     tag.textContent=button.textContent.toUpperCase();
     el('algorithmBadges').append(tag);
   }
@@ -740,6 +761,8 @@ async function demoJSON(path, options) {
 
 function clearResults(note='', keepQuery=false) {
   ++requestId;
+  el('ivfResult').hidden=true;
+  el('ivfResult').replaceChildren();
   el('diagnostics').textContent='';
   el('buildGraph').hidden=true;
   searchResults=[]; hitIds.clear();
@@ -804,6 +827,7 @@ async function loadItems() {
     demoVersion={instanceId:data.instanceId,revision:data.revision};
     allItems=data.items.sort((a,b)=>a.id-b.id);
     configureDemo(data.demo);
+    configureIVF(replaced);
     configureGraph(data.hnswDefaults);
     el("openCollections").hidden=!data.localCollections;
     updateChoices(el('sourceId'),'Choose a stored vector');
@@ -852,7 +876,63 @@ function setAlgo(button) {
     b.setAttribute('aria-pressed',String(b===button));
   });
   selAlgo=button.dataset.algo;
+  for (const tag of document.querySelectorAll('#algorithmBadges .badge'))
+    tag.classList.toggle('hl',tag.dataset.method===selAlgo);
+  updateIVF();
   clearResults();
+}
+
+function availableMethods(config,metric) {
+  return config.algorithms.filter(key=>!config[key]?.metrics || config[key].metrics.includes(metric));
+}
+
+function updateIVF() {
+  const config=demo?.ivfflat;
+  const selected=selAlgo==='ivfflat';
+  el('ivfSettings').hidden=!selected;
+  el('graphSettings').hidden=selAlgo!=='hnsw';
+  if (!config) return;
+  const supported=config.metrics.includes(el('metric').value);
+  for (const button of document.querySelectorAll('[data-algo="ivfflat"]')) button.disabled=!supported;
+  for (const option of el('metric').options) option.disabled=selected && !config.metrics.includes(option.value);
+  el('ivfHint').textContent=selected || !supported ? config.unsupported : '';
+  el('ivfHint').hidden=!el('ivfHint').textContent;
+  el('nprobe').max=el('nlist').value;
+}
+
+function configureIVF(reset) {
+  if (!demo.ivfflat) return;
+  const count=allItems.length;
+  const lists=el('nlist'), probes=el('nprobe');
+  lists.max=count;
+  if (reset || !lists.value || Number(lists.value)>count) lists.value=demo.ivfflat.nlist;
+  if (reset || !probes.value || Number(probes.value)>Number(lists.value)) probes.value=demo.ivfflat.nprobe;
+  updateIVF();
+}
+
+function ivfReport(info) {
+  const box=document.createElement('div');
+  box.className='hint ivf-report';
+  box.append(`Lists scanned: ${info.listsScanned.join(', ')} · ${info.candidatesEvaluated} scored · ${info.indexBytes.toLocaleString()} index bytes`);
+  const details=document.createElement('details'), summary=document.createElement('summary');
+  summary.textContent=`${info.nlist} centers · ${info.iterations} iterations · ${info.stopReason}`;
+  details.append(summary);
+  const meta=document.createElement('div');
+  meta.textContent=`Build ${info.buildId} · seed ${info.seed}`;
+  if (Number.isFinite(info.buildUs)) meta.append(' · '+elapsed(info.buildUs));
+  details.append(meta);
+  info.centers.forEach((center,id)=>{
+    const row=document.createElement('div');
+    row.textContent=`List ${id} · ${info.listSizes[id]} vectors · [${center.map(formatDistance).join(', ')}]`;
+    details.append(row);
+  });
+  box.append(details);
+  return box;
+}
+
+function quality(row) {
+  if (row.recall==null) return '';
+  return 'Recall '+(row.recall*100).toFixed(1)+'% · Missed IDs '+(row.missingIds.join(', ')||'none');
 }
 
 function numericVector(input) {
@@ -891,19 +971,21 @@ function buildRequest() {
 
 const formatDistance = d => Number(d.toPrecision(7)).toString();
 const elapsed = us => us<1000 ? us+' μs' : (us/1000).toFixed(2)+' ms';
-const methodLabel = m => methodNames[m.algo]+' · '+(m.exact?'Exact':'Approximate')
+const methodLabel = m => (methodNames[m.algo] || m.algo)+' · '+(m.exact?'Exact':'Approximate')
   +(m.hnsw ? ` \u00b7 efSearch ${m.hnsw.effectiveEfSearch}` : '')
   +(m.fullTraversal ? ' \u00b7 Full traversal' : '');
 
 function renderComparison(data) {
-  const max=Math.max(1,...data.methods.map(m=>m.latencyUs));
-  const colors={bruteforce:'var(--red)',kdtree:'#89dceb',hnsw:'var(--math)'};
+  const max=Math.max(1,...data.methods.map(m=>m.latencyUs??0));
+  const colors={bruteforce:'var(--red)',kdtree:'#89dceb',hnsw:'var(--math)',ivfflat:'var(--accent)'};
   el('benchSummary').textContent=`${data.metric} · k=${data.k} · rev ${data.revision}`;
   el('benchBars').innerHTML=data.methods.map(method=>{
+    if (method.status==='error') return '<div class="hint">'+escapeHtml(methodNames[method.algo]+' · '+method.message)+'</div>';
     const hits=method.results.map((r,i)=>`#${i+1} ID ${r.id} · ${formatDistance(r.distance)}`);
     return `<div class="brow">
-      <div class="blabel"><span style="color:${colors[method.algo]}">${methodLabel(method)}</span><span>${elapsed(method.latencyUs)}</span></div>
-      <div class="btrack"><div class="bfill" style="width:${Math.max(2,method.latencyUs/max*100)}%;background:${colors[method.algo]}"></div></div>
+      <div class="blabel"><span style="color:${colors[method.algo]}">${escapeHtml(methodLabel(method))}</span><span>${elapsed(method.latencyUs)}</span></div>
+      <div class="btrack"><div class="bfill" style="width:${method.latencyUs/max*100}%;background:${colors[method.algo]}"></div></div>
+      <div class="hint">${escapeHtml(quality(method))}</div>
       <div class="neighbors">${hits.join('<br>') || 'No eligible vectors'}</div>
     </div>`;
   }).join('');
@@ -936,8 +1018,19 @@ async function runQuery(compare,build=false) {
     if (compare || q.algo==='hnsw') {
       for (const [key,value] of graphParams(true)) q.params.set(key,value);
       q.params.set('diagnostics','1');
-      if (build) q.params.set('build','1');
     }
+    const methods=availableMethods(demo,q.metric);
+    if ((compare || q.algo==='ivfflat') && methods.includes('ivfflat')) {
+      for (const field of ['nlist','nprobe']) {
+        const input=el(field);
+        if (!input.checkValidity() && allItems.length) {
+          el('ivfSettings').hidden=false;
+          throw new Error('IVF-Flat: enter a whole number from '+input.min+' to '+input.max+' for '+field+'.');
+        }
+        q.params.set(field,input.value);
+      }
+    }
+    if (build) q.params.set('build','1');
     if (!compare) q.params.set('algo',q.algo);
     const data=await demoJSON((compare?'/benchmark?':'/search?')+q.params);
     if (id!==requestId) return;
@@ -950,20 +1043,36 @@ async function runQuery(compare,build=false) {
         !Array.isArray(data.vector) ||
         data.vector.length!==demo.dimension || !data.vector.every(Number.isFinite) ||
         (q.vector && data.vector.some((n,i)=>Math.fround(n)!==Math.fround(q.vector[i]))) ||
-        !Array.isArray(rows) || rows.length!==(compare?demo.algorithms.length:1) ||
+        !Array.isArray(rows) || rows.length!==(compare?methods.length:1) ||
         new Set(rows.map(m=>m.algo)).size!==rows.length ||
-        !rows.every(m=>demo.algorithms.includes(m.algo) && typeof m.exact==='boolean' &&
+        !rows.every(m=>methods.includes(m.algo) && (m.status==='error'
+          ? compare && typeof m.message==='string' : typeof m.exact==='boolean' &&
           Number.isFinite(m.latencyUs) && Array.isArray(m.results) &&
           m.results.length<=q.k && new Set(m.results.map(r=>r.id)).size===m.results.length &&
           m.results.every(r=>Number.isInteger(r.id) &&
-            r.id!==data.excludeId && Number.isFinite(r.distance))))
+            r.id!==data.excludeId && Number.isFinite(r.distance)))))
       throw new Error('Invalid query response. Please retry.');
     const selected=rows.find(m=>m.algo===q.algo);
     if (!selected) throw new Error('The server returned a different algorithm.');
     if (compare || q.algo==='hnsw')
       renderGraph(rows.find(m=>m.algo==='hnsw')?.hnsw,q.params);
-    showQuery(data,selected);
     if (compare) renderComparison(data);
+    if (rows.some(row=>row.buildRequired)) {
+      el('buildGraph').hidden=false;
+      el('buildGraph').onclick=()=>runQuery(compare,true);
+    }
+    if (selected.status==='error') {
+      message(selected.message);
+      return;
+    }
+    showQuery(data,selected);
+    const ivf=rows.find(m=>m.ivfflat);
+    if (ivf) {
+      const box=el('ivfResult');
+      box.hidden=false;
+      box.replaceChildren(ivfReport(ivf.ivfflat));
+      if (!compare) box.append(quality(ivf));
+    }
     el('tab-search').scrollTop=0;
     message('');
   } catch (error) {
@@ -992,9 +1101,14 @@ el('queryMode').addEventListener('change',()=>{
   showEligibility();
   clearResults();
 });
+for (const id of ['nlist','nprobe']) el(id).addEventListener('input',()=>{
+  clearResults();
+  el('nprobe').max=el('nlist').value;
+});
 for (const id of [...graphFields,'metric']) {
   el(id).addEventListener(id==='metric'?'change':'input',()=>{
     clearResults();
+    if (id==='metric') updateIVF();
     if (id!=='efSearch' && graphDefaults) resetGraph();
   });
 }
@@ -1077,6 +1191,7 @@ function graphParams(search=false) {
     if (!search && key==='efSearch') continue;
     const field=el(key), value=Number(field.value);
     if (!field.value || !Number.isInteger(value) || value<Number(field.min) || value>Number(field.max)) {
+      el('graphSettings').hidden=false;
       el('graphSettings').open=true;
       throw new Error(`Enter a whole number from ${field.min} to ${field.max} for ${key}.`);
     }
@@ -1384,6 +1499,14 @@ function sourceMode() {
 }
 function methodMode() {
   const method=valueOf('cMethod');
+  const ivf=catalog.ivfflat;
+  const supported=availableMethods(catalog,valueOf('cMetric'));
+  for (const option of el('cMethod').options) option.disabled=!supported.includes(option.value);
+  for (const option of el('cMetric').options)
+    option.disabled=!!catalog[method]?.metrics && !catalog[method].metrics.includes(option.value);
+  el('cIvfOptions').hidden=method!=='ivfflat';
+  el('cIvfHint').hidden=!ivf || (method!=='ivfflat' && supported.includes('ivfflat'));
+  el('cIvfHint').textContent=ivf?.unsupported || '';
   el('cBuild').hidden=!catalog.indexTypes.includes(method);
   el('cBreadth').hidden=el('cGraphOptions').hidden=method!=='hnsw';
 }
@@ -1412,6 +1535,19 @@ async function loadCollection(id,preserve=false) {
   }
   const edit=preserve?valueOf('cEdit'):'', source=preserve?valueOf('cQuerySource'):'';
   currentCollection=view;
+  currentCollection.indexes=state.indexes;
+  if (catalog.ivfflat) {
+    const lists=el('cLists'), probes=el('cProbes'), seed=el('cIvfSeed');
+    const ready=state.indexes.findLast(b=>b.type==='ivfflat' && b.metric===view.metric && b.state==='Ready');
+    lists.max=view.count;
+    seed.max=catalog.maxSeed;
+    if (!preserve || !lists.value || Number(lists.value)>view.count) {
+      lists.value=ready?.nlist ?? (view.count ? Math.min(view.count,catalog.ivfflat.nlist) : '');
+      seed.value=ready?.seed ?? catalog.defaultSeed;
+      probes.value=catalog.ivfflat.nprobe;
+    }
+    probes.max=lists.value;
+  }
   el('cWorkspace').hidden=false;
   el('createCollection').hidden=true;
   el('cVersion').textContent=`${view.count} vectors · ${view.dimension}D · rev ${view.revision}`;
@@ -1449,11 +1585,13 @@ async function loadCollection(id,preserve=false) {
   const list=el('cIndexes');
   list.replaceChildren();
   if (!state.indexes.length) list.textContent='No indexes yet. Brute Force is available.';
-  for (const b of state.indexes.reverse()) {
+  for (const b of [...state.indexes].reverse()) {
     const line=document.createElement('div');
     line.textContent=`${methodNames[b.type]} · ${b.metric} · ${b.state} · rev ${b.revision} · ${elapsed(b.buildUs)}`
       +(b.type==='hnsw'?` \u00b7 M ${b.M} \u00b7 efConstruction ${b.efConstruction} \u00b7 seed ${b.seed}`:'')
+      +(b.type==='ivfflat'?` · ${b.nlist} lists · seed ${b.seed}`:'')
       +(b.message?' \u00b7 '+b.message:'')+' \u00b7 '+b.buildId;
+    if (b.listSizes) line.append(' · sizes '+b.listSizes.join(', ')+' · '+b.stopReason);
     list.append(line);
   }
 }
@@ -1535,6 +1673,11 @@ async function buildIndex() {
     Object.assign(body,{M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),
       seed:Number(valueOf('cSeed'))});
   }
+  if (type==='ivfflat') {
+    if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
+      throw new Error('Enter a valid list count and seed.');
+    Object.assign(body,{nlist:Number(valueOf('cLists')),seed:Number(valueOf('cIvfSeed'))});
+  }
   const result=await sendCollection(collectionPath()+'/indexes','POST',body);
   await loadCollection(currentCollection.collectionId,true);
   collectionMessage(methodNames[type]+' · '+result.state+(result.message?' \u00b7 '+result.message:''),result.state!=='Ready');
@@ -1547,14 +1690,34 @@ async function queryCollection(compare) {
     body.sourceId=source;
     if (el('cExclude').checked) body.excludeId=source;
   } else body.vector=vectorLine(valueOf('cQuery'));
-  const method=algorithm=>algorithm==='hnsw'?{algorithm,efSearch:Number(valueOf('cEf'))}:{algorithm};
-  if (compare) body.methods=catalog.algorithms.map(method);
-  else Object.assign(body,method(valueOf('cMethod')));
+  const method=algorithm=>{
+    if (algorithm==='hnsw') {
+      if (!valueOf('cEf') || !el('cEf').checkValidity()) throw new Error('Enter a valid efSearch.');
+      return {algorithm,efSearch:Number(valueOf('cEf'))};
+    }
+    if (algorithm!=='ivfflat') return {algorithm};
+    if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
+      throw new Error('Enter a valid list count and seed.');
+    const ready=currentCollection.indexes.filter(b=>b.type===algorithm && b.metric===body.metric && b.state==='Ready');
+    const match=ready.findLast(b=>b.nlist===Number(valueOf('cLists')) && b.seed===Number(valueOf('cIvfSeed')));
+    if (!match && ready.length) throw new Error('Build IVF-Flat with these lists and seed before searching.');
+    if (!el('cProbes').checkValidity()) throw new Error('Enter a probe count between 1 and the list count.');
+    return {algorithm,nprobe:Number(valueOf('cProbes')),buildId:match?.buildId};
+  };
+  // A missing build or invalid setting must not hide results for valid methods.
+  const unavailable=[];
+  if (compare) {
+    body.methods=[];
+    for (const algorithm of availableMethods(catalog,body.metric)) {
+      try { body.methods.push(method(algorithm)); }
+      catch (error) { unavailable.push({algorithm,status:'error',message:error.message}); }
+    }
+  } else Object.assign(body,method(valueOf('cMethod')));
   const response=await sendCollection(collectionPath()+(compare?'/compare':'/search'),'POST',body);
   if (response.instanceId!==body.instanceId || response.revision!==body.revision)
     throw Object.assign(new Error('Collection version changed.'),{code:'version_conflict'});
   const results=el('cResults');
-  for (const row of compare?response.methods:[response]) {
+  for (const row of compare?[...response.methods,...unavailable]:[response]) {
     const line=document.createElement('div');
     const title=document.createElement('strong');
     title.textContent=methodNames[row.algorithm];
@@ -1571,7 +1734,8 @@ async function queryCollection(compare) {
       const neighbors=document.createElement('div');
       neighbors.textContent=row.results.map(r=>'ID '+r.id+' ('+formatDistance(r.distance)+')').join(' · ') || 'No matches';
       line.append(neighbors);
-      if (row.buildId) {
+      if (row.listsScanned) line.append(ivfReport(row));
+      else if (row.buildId) {
         const build=document.createElement('div');
         build.className='hint';
         build.textContent='Build '+row.buildId;
@@ -1620,6 +1784,8 @@ el('cEdit').onchange=()=>{
 };
 el('cQuerySource').onchange=sourceMode;
 el('cMethod').onchange=methodMode;
+el('cMetric').onchange=methodMode;
+el('cLists').oninput=()=>{el('cProbes').max=valueOf('cLists');};
 el('cWorkspace').addEventListener('input',clearCollectionOutput);
 el('cSave').onclick=()=>collectionAction(()=>changeCollection());
 el('cDelete').onclick=()=>collectionAction(()=>changeCollection(true));

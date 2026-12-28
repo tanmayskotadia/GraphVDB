@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <mutex>
 #include <list>
+#include <set>
 #include <memory>
 #include <limits>
 #include <iostream>
@@ -59,9 +60,20 @@ inline Score euclidean(const std::vector<float>& a, const std::vector<float>& b)
 
 inline Score cosineDistance(const std::vector<float>& a, const std::vector<float>& b, bool legacy) {
     if (a.size() != b.size()) throw std::invalid_argument("Dimension mismatch");
+    // Canonicalize positive multiples for collections so roundoff in the
+    // norm products cannot split a distance tie. Preserve legacy arithmetic.
+    Score sa = 1, sb = 1;
+    if (!legacy) {
+        sa = sb = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            sa = std::max(sa, std::abs(Score(a[i])));
+            sb = std::max(sb, std::abs(Score(b[i])));
+        }
+        if (!sa || !sb) throw std::invalid_argument("Cosine requires nonzero vectors");
+    }
     Score dot = 0, na = 0, nb = 0;
     for (size_t i = 0; i < a.size(); ++i) {
-        const Score x = a[i], y = b[i];
+        const Score x = a[i]/sa, y = b[i]/sb;
         dot += x*y;
         na += x*x;
         nb += y*y;
@@ -183,20 +195,24 @@ class KDTree {
         return n;
     }
 
+    template<bool count>
     void visit(const KDNode* n, const std::vector<float>& q, int depth,
-               DistFn dist, int excluded, TopK& best, const std::optional<std::string>& category) const {
+               DistFn dist, int excluded, TopK& best, const std::optional<std::string>& category,
+               size_t* evaluations) const {
         if (!n) return;
-        if (n->item->id != excluded && (!category || n->item->category == *category))
+        if (n->item->id != excluded && (!category || n->item->category == *category)) {
+            if constexpr (count) ++*evaluations;
             best.offer({dist(q, n->item->emb), n->item->id});
+        }
 
         // Excluded nodes still partition the search space.
         const int axis = depth % dims;
         const Score gap = Score(q[axis]) - n->item->emb[axis];
-        visit(gap < 0 ? n->left : n->right, q, depth+1, dist, excluded, best, category);
+        visit<count>(gap < 0 ? n->left : n->right, q, depth+1, dist, excluded, best, category, evaluations);
 
         // A split gap cannot bound cosine distance. At equality a smaller ID can win.
         if (fullTraversal(dist) || !best.full() || std::abs(gap) <= best.worstDistance())
-            visit(gap < 0 ? n->right : n->left, q, depth+1, dist, excluded, best, category);
+            visit<count>(gap < 0 ? n->right : n->left, q, depth+1, dist, excluded, best, category, evaluations);
     }
 
 public:
@@ -216,10 +232,14 @@ public:
     }
 
     std::vector<Neighbor> knn(const std::vector<float>& q, int k, DistFn dist,
-                              int excluded = 0, const std::optional<std::string>& category = {}) const {
+                              int excluded = 0, const std::optional<std::string>& category = {},
+                              size_t* evaluations = nullptr) const {
         validateVector(q, dims);
         TopK best(k);
-        visit(root, q, 0, dist, excluded, best, category);
+        if (evaluations) {
+            *evaluations = 0;
+            visit<true>(root, q, 0, dist, excluded, best, category, evaluations);
+        } else visit<false>(root, q, 0, dist, excluded, best, category, nullptr);
         return best.sorted();
     }
 
@@ -475,7 +495,229 @@ public:
         return gi;
     }
 
+    // Owned payload only. Records are shared, allocator and hash table overhead
+    // are captured by process measurements, not by this calculation.
+    std::size_t indexBytes() const {
+        size_t bytes = sizeof(*this) + G.size() * sizeof(decltype(G)::value_type);
+        for (const auto& entry : G) {
+            const auto& layers = entry.second.nbrs;
+            bytes += layers.capacity() * sizeof(std::vector<int>);
+            for (const auto& links : layers) bytes += links.capacity() * sizeof(int);
+        }
+        return bytes;
+    }
+
     std::size_t size() const { return G.size(); }
+};
+
+// IVF-Flat. Centers live in routing space. Lists share the immutable originals.
+class IVFFlat {
+public:
+    using Center = std::vector<double>;
+    static constexpr int defaultLists = 4, defaultProbes = 1, maxIterations = 50;
+    static constexpr size_t sampleLimit = 1024;
+    static int demoLists(size_t count) {
+        return int(std::clamp<size_t>(count, 1, defaultLists));
+    }
+    struct Info {
+        std::vector<Center> centers;
+        std::vector<size_t> listSizes;
+        std::vector<int> trainingIds;
+        std::uint32_t seed = 0;
+        int iterations = 0, reseeds = 0;
+        std::string stopReason;
+    };
+
+private:
+    Info info;
+    std::vector<std::vector<Record>> lists;
+    std::string metric;
+    size_t dims;
+
+    Center route(const std::vector<float>& point) const {
+        validateVector(point, dims);
+        Center out(point.begin(), point.end());
+        if (metric == "cosine") {
+            // Scale first so positive multiples also compare equal during deduplication.
+            double scale = 0, sum = 0;
+            for (double x : out) scale = std::max(scale, std::abs(x));
+            if (!scale) throw std::invalid_argument("IVF-Flat cosine requires nonzero vectors");
+            for (double& x : out) { x /= scale; sum += x*x; }
+            const double norm = std::sqrt(sum);
+            for (double& x : out) x /= norm;
+        }
+        return out;
+    }
+
+    static double squared(const Center& a, const Center& b) {
+        double d = 0;
+        for (size_t j = 0; j < a.size(); ++j) {
+            const double gap = a[j] - b[j];
+            d += gap * gap;
+        }
+        return d;
+    }
+
+    std::pair<double,int> closest(const Center& point) const {
+        std::pair<double,int> best{std::numeric_limits<double>::infinity(),-1};
+        for (int c = 0; c < int(info.centers.size()); ++c)
+            best = std::min(best, std::make_pair(squared(point, info.centers[c]), c));
+        return best;
+    }
+
+    void train(const std::vector<Record>& rows, int nlist) {
+        // Sample distinct routing points without replacement. Stable input order
+        // makes the same seed independent of the backing container's iteration.
+        auto shuffled = rows;
+        std::sort(shuffled.begin(), shuffled.end(), [](const Record& a, const Record& b) {
+            return a->id < b->id;
+        });
+        std::mt19937 rng(info.seed);
+        std::shuffle(shuffled.begin(), shuffled.end(), rng);
+        std::set<Center> distinct;
+        std::vector<Center> sample;
+        for (const auto& row : shuffled) {
+            auto point = route(row->emb);
+            if (!distinct.insert(point).second) continue;
+            sample.push_back(std::move(point));
+            info.trainingIds.push_back(row->id);
+            if (sample.size() == std::max(sampleLimit, size_t(nlist))) break;
+        }
+        if (int(sample.size()) < nlist)
+            throw std::invalid_argument("nlist exceeds distinct training points");
+        // K-Means++ spreads the initial centers out without consulting labels.
+        info.centers.push_back(sample.front());
+        std::vector<double> weights(sample.size(),std::numeric_limits<double>::infinity());
+        while (int(info.centers.size()) < nlist) {
+            for (size_t i=0; i<sample.size(); ++i)
+                weights[i] = std::min(weights[i],squared(sample[i],info.centers.back()));
+            std::discrete_distribution<size_t> choose(weights.begin(),weights.end());
+            auto next = choose(rng);
+            if (!weights[next]) next = std::max_element(weights.begin(),weights.end()) - weights.begin();
+            info.centers.push_back(sample[next]);
+        }
+        std::vector<int> previous(sample.size(), -1);
+        info.stopReason = "iteration limit";
+        for (int step = 1; step <= maxIterations; ++step) {
+            info.iterations = step;
+            bool stable = true;
+            std::vector<Center> next(nlist, Center(dims));
+            std::vector<size_t> counts(nlist);
+            std::vector<double> errors;
+            for (size_t i = 0; i < sample.size(); ++i) {
+                const auto [error, c] = closest(sample[i]);
+                errors.push_back(error);
+                if (previous[i] != c) stable = false;
+                previous[i] = c;
+                ++counts[c];
+                for (size_t j = 0; j < dims; ++j) next[c][j] += sample[i][j];
+            }
+            auto available = counts;
+            for (int c = 0; c < nlist; ++c) {
+                if (counts[c]) {
+                    for (double& x : next[c]) x /= counts[c];
+                    continue;
+                }
+                // Do not empty the donor or reuse a point for two empty centers.
+                size_t farthest = sample.size();
+                for (size_t i = 0; i < sample.size(); ++i) {
+                    if (errors[i] <= 0 || available[previous[i]] <= 1) continue;
+                    if (farthest == sample.size() || errors[i] > errors[farthest] ||
+                        (errors[i] == errors[farthest] && info.trainingIds[i] < info.trainingIds[farthest])) farthest = i;
+                }
+                if (farthest == sample.size()) throw std::invalid_argument("Unresolved empty IVF list");
+                --available[previous[farthest]];
+                errors[farthest] = -1;
+                next[c] = sample[farthest];
+                ++info.reseeds;
+                stable = false;
+            }
+            info.centers = std::move(next);
+            if (stable) { info.stopReason = "stable assignments"; break; }
+        }
+    }
+
+    void assign(const std::vector<Record>& rows) {
+        lists.resize(info.centers.size());
+        std::unordered_set<int> seen;
+        for (const auto& row : rows) {
+            if (!seen.insert(row->id).second) throw std::invalid_argument("Duplicate IVF ID");
+            lists[closest(route(row->emb)).second].push_back(row);
+        }
+        size_t total = 0;
+        for (const auto& list : lists) {
+            if (list.empty()) throw std::invalid_argument("Unresolved empty IVF list");
+            info.listSizes.push_back(list.size());
+            total += list.size();
+        }
+        if (total != rows.size()) throw std::logic_error("Incomplete IVF assignment");
+    }
+
+public:
+    static bool supports(const std::string& m) { return m == "euclidean" || m == "cosine"; }
+    IVFFlat(const std::vector<Record>& rows, const std::string& m, int nlist, std::uint32_t seed)
+        : metric(m), dims(rows.empty() ? 0 : rows.front()->emb.size()) {
+        if (!supports(m)) throw std::invalid_argument("IVF-Flat supports Euclidean and cosine only");
+        if (nlist < 1 || size_t(nlist) > rows.size())
+            throw std::invalid_argument("nlist must be between 1 and the live vector count");
+        info.seed = seed;
+        train(rows, nlist);
+        assign(rows);
+    }
+
+    // Fixed routing centers allow the probe policy to be tested without fitting.
+    IVFFlat(const std::vector<Record>& rows, std::vector<Center> fixed)
+        : metric("euclidean"), dims(rows.empty() ? 0 : rows.front()->emb.size()) {
+        if (fixed.empty() || !dims) throw std::invalid_argument("Expected centers and rows");
+        for (const auto& center : fixed)
+            if (center.size() != dims || !std::all_of(center.begin(),center.end(),[](double x){return std::isfinite(x);}))
+                throw std::invalid_argument("Invalid fixed center");
+        info.centers = std::move(fixed);
+        info.stopReason = "fixed centers";
+        assign(rows);
+    }
+
+    struct Probe {
+        std::vector<int> scanned;
+        size_t candidates = 0;
+    };
+
+    template<bool recordProbes = true>
+    std::vector<Neighbor> knn(const std::vector<float>& query, int k, int nprobe, Probe& work,
+                              int excluded = 0, const std::optional<std::string>& category = {},
+                              bool legacy = false) const {
+        if (nprobe < 1 || size_t(nprobe) > lists.size())
+            throw std::invalid_argument("nprobe must be between 1 and nlist");
+        work = {};
+        auto point = route(query);
+        std::vector<std::pair<double,int>> order;
+        for (int c = 0; c < int(lists.size()); ++c)
+            order.emplace_back(squared(point,info.centers[c]),c);
+        std::partial_sort(order.begin(),order.begin()+nprobe,order.end());
+        TopK best(k);
+        const auto score = metric == "euclidean" ? euclidean : legacy ? cosine : collectionCosine;
+        for (int i = 0; i < nprobe; ++i) {
+            const int list = order[i].second;
+            if constexpr (recordProbes) work.scanned.push_back(list);
+            for (const auto& row : lists[list]) {
+                if (row->id == excluded || (category && *category != row->category)) continue;
+                if constexpr (recordProbes) ++work.candidates;
+                best.offer({score(query,row->emb),row->id});
+            }
+        }
+        return best.sorted();
+    }
+
+    const Info& summary() const { return info; }
+    const std::vector<std::vector<Record>>& buckets() const { return lists; }
+    size_t indexBytes() const {
+        size_t bytes = sizeof(*this) + lists.capacity()*sizeof(lists.front())
+            + info.centers.capacity()*sizeof(Center) + info.listSizes.capacity()*sizeof(size_t)
+            + info.trainingIds.capacity()*sizeof(int);
+        for (const auto& list : lists) bytes += list.capacity()*sizeof(Record);
+        for (const auto& c : info.centers) bytes += c.capacity()*sizeof(double);
+        return bytes;
+    }
 };
 
 // =====================================================================
@@ -603,6 +845,7 @@ public:
         store.emplace(id, v);
         bf.insert(v); kdt.insert(v);
         graphs.clear();
+        ivfBuild.reset();
         ++revision;
         return id;
     }
@@ -612,6 +855,7 @@ public:
         if (!store.count(id)) return false;
         store.erase(id); bf.remove(id);
         graphs.clear();
+        ivfBuild.reset();
         std::vector<Record> rem;
         for (auto& [i, v] : store) rem.push_back(v);
         kdt.rebuild(rem);
@@ -623,6 +867,8 @@ public:
     struct Query : GraphRequest {
         int efSearch = defaultEfSearch;
         bool diagnostics = false;
+        std::optional<int> nlist;
+        int nprobe = IVFFlat::defaultProbes;
         std::vector<float> vector;
         int sourceId = 0, excludeId = 0, k = defaultK;
         std::string algo = "hnsw", instanceId;
@@ -633,6 +879,11 @@ public:
         std::uint64_t revision;
         std::size_t count;
     };
+    struct IVFBuild {
+        IVFFlat index;
+        std::string metric, id;
+        long long buildUs;
+    };
     struct SearchOut {
         std::vector<Hit> hits;
         long long us;
@@ -641,6 +892,12 @@ public:
         std::optional<BuildInfo> graph;
         int effectiveEfSearch = 0;
         std::optional<HnswTrace> trace;
+        std::shared_ptr<const IVFBuild> ivf;
+        IVFFlat::Probe probes;
+        std::string error;
+        bool buildRequired = false;
+        std::vector<int> missingIds;
+        std::optional<double> recall;
     };
     struct Result {
         Version version;
@@ -654,13 +911,35 @@ public:
         return {instanceId, revision, store.size()};
     }
 
+private:
+    std::shared_ptr<const IVFBuild> ivfBuild;
+    std::shared_ptr<const IVFBuild> resolveIVF(const Query& q, int nlist) {
+        if (ivfBuild && ivfBuild->metric == q.metric &&
+            ivfBuild->index.summary().seed == q.settings.seed &&
+            int(ivfBuild->index.summary().centers.size()) == nlist) return ivfBuild;
+        if (store.size() > demoLimit && !q.build)
+            throw GraphRequired("Build a matching IVF-Flat index first.");
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        std::vector<Record> rows;
+        for (const auto& [id,row] : store) rows.push_back(row);
+        IVFFlat candidate(rows,q.metric,nlist,q.settings.seed);
+        auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+        ivfBuild = std::make_shared<IVFBuild>(IVFBuild{std::move(candidate),q.metric,
+            instanceId+"-ivf-"+std::to_string(++buildNumber),us});
+        return ivfBuild;
+    }
+
+public:
     // Version check, full-precision source resolution and all index calls share
     // the same lock. No write can be published between comparison methods.
     Result execute(const Query& q, bool compare) {
         if (q.k < 1 || q.k > maxK) throw std::invalid_argument("k must be between 1 and " + std::to_string(maxK));
-        if (q.algo != "bruteforce" && q.algo != "kdtree" && q.algo != "hnsw")
+        if (q.algo != "bruteforce" && q.algo != "kdtree" && q.algo != "hnsw" && q.algo != "ivfflat")
             throw std::invalid_argument("Unknown algorithm");
         const auto dist = getDistFn(q.metric);
+        if (q.algo == "ivfflat" && !IVFFlat::supports(q.metric))
+            throw std::invalid_argument("IVF-Flat does not support Manhattan");
         q.settings.validate();
         if (q.efSearch < 1 || q.efSearch > HnswSettings::maxBreadth)
             throw std::invalid_argument("efSearch is outside the supported range");
@@ -679,6 +958,9 @@ public:
         if (q.excludeId && !store.count(q.excludeId))
             throw std::out_of_range("Excluded ID not found");
 
+        const int nlist = q.nlist.value_or(IVFFlat::demoLists(store.size()));
+        if (nlist < 1 || q.nprobe < 1 || q.nprobe > nlist)
+            throw std::invalid_argument("Expected 1 <= nprobe <= nlist");
         Result result{{instanceId, revision, store.size()},
                       q.sourceId ? store.at(q.sourceId)->emb : q.vector, {}};
         // HNSW may need one extra candidate to replace an excluded hit.
@@ -686,16 +968,22 @@ public:
         const int breadth = std::max(graphCount, q.efSearch);
         const Build* build = (compare || q.algo == "hnsw") ? &resolveGraph(q) : nullptr;
         auto run = [&](const std::string& method) {
+            SearchOut out{};
+            out.algo = method;
+            out.metric = q.metric;
+            out.exact = method == "ivfflat" ? q.nprobe == nlist : method != "hnsw";
+            out.fullTraversal = method == "kdtree" && KDTree::fullTraversal(dist);
+            if (method == "ivfflat") out.ivf = resolveIVF(q, nlist);
             using Clock = std::chrono::steady_clock;
             const auto start = Clock::now();
             const auto& v = result.vector;
             auto raw = method == "bruteforce" ? bf.knn(v, q.k, dist, q.excludeId)
                      : method == "kdtree" ? kdt.knn(v, q.k, dist, q.excludeId)
+                     : out.ivf ? out.ivf->index.knn(v,q.k,q.nprobe,out.probes,q.excludeId,{},true)
                      : build->graph.knn(v, graphCount, breadth);
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                 Clock::now() - start).count();
-            SearchOut out{{}, us, method, q.metric, method != "hnsw",
-                          method == "kdtree" && KDTree::fullTraversal(dist), {}, 0, {}};
+            out.us = us;
             if (method == "hnsw") {
                 out.graph = build->info;
                 out.effectiveEfSearch = breadth;
@@ -714,7 +1002,36 @@ public:
             run("bruteforce");
             run("kdtree");
             run("hnsw");
+            if (IVFFlat::supports(q.metric)) {
+                auto unavailable = [&](const char* message, bool needsBuild) {
+                    SearchOut failed{};
+                    failed.algo = "ivfflat";
+                    failed.error = message;
+                    failed.buildRequired = needsBuild;
+                    result.methods.push_back(std::move(failed));
+                };
+                try { run("ivfflat"); }
+                catch (const std::invalid_argument& e) { unavailable(e.what(),false); }
+                catch (const GraphRequired& e) { unavailable(e.what(),true); }
+            }
         } else run(q.algo);
+        // Report overlap outside the timer, against the same locked revision.
+        if (compare || q.algo == "ivfflat") {
+            std::vector<int> reference;
+            if (compare) {
+                for (const auto& hit : result.methods.front().hits) reference.push_back(hit.id);
+            } else {
+                for (const auto& hit : bf.knn(result.vector,q.k,dist,q.excludeId)) reference.push_back(hit.second);
+            }
+            for (auto& method : result.methods) {
+                if (!method.error.empty()) continue;
+                for (int id : reference)
+                    if (std::none_of(method.hits.begin(),method.hits.end(),[id](const Hit& h){return h.id==id;}))
+                        method.missingIds.push_back(id);
+                if (!reference.empty())
+                    method.recall = double(reference.size()-method.missingIds.size()) / reference.size();
+            }
+        }
         return result;
     }
 

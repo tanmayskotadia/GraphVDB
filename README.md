@@ -35,7 +35,7 @@ Built with [Llama 3.2](https://www.llama.com/llama3_2/license/) and [Nomic Embed
 ## Local version
 
 A fully working **Vector Database** built from scratch in C++ with a web UI.  
-Implements **HNSW**, **KD-Tree**, and **Brute Force** search algorithms side-by-side, plus a **RAG pipeline** powered by a local LLM via Ollama.
+Implements **HNSW**, **KD-Tree**, **Brute Force** and **IVF-Flat** search algorithms side-by-side, plus a **RAG pipeline** powered by a local LLM via Ollama.
 
 > Built as an educational project to show how production vector databases like Pinecone, Weaviate, and Chroma actually work under the hood.
 
@@ -45,7 +45,7 @@ Implements **HNSW**, **KD-Tree**, and **Brute Force** search algorithms side-by-
 
 | Feature | Description |
 |---|---|
-| **3 Search Algorithms** | HNSW (production-grade), KD-Tree, Brute Force — run all three and compare speed |
+| **4 search algorithms** | Compare Brute Force, KD-Tree, HNSW and IVF-Flat on the same query and inspect recall, misses and latency |
 | **3 Distance Metrics** | Cosine distance, Euclidean distance, Manhattan distance |
 | **16D Demo Vectors** | 20 pre-loaded semantic vectors across 4 categories (CS, Math, Food, Sports) |
 | **2D PCA Scatter Plot** | Live visualization of semantic space — watch clusters form |
@@ -223,21 +223,46 @@ Vector search and local numeric collections work without Ollama. Set environment
 
 ---
 
+## Local search benchmarks
+
+Use **Compare** on the website for a single query. For repeatable CPU measurements, run the following from the repository root with Python 3.10+ and C++17 `g++`. This runs the collection engine locally without starting the server or accessing a model.
+
+```sh
+python benchmark/run.py --output build/evidence/my-run
+python tests/phase05.py --verify build/evidence/my-run
+python benchmark/run.py --replay build/evidence/my-run/10000x16
+```
+
+Choose a new output directory or omit `--output` for an automatically named directory. For a shorter run, use `--sizes 1000 --dims 16`. The default workloads are **synthetic** 1,000 and 10,000 row collections at 16 and 768 dimensions, using Euclidean distance and seed 202605. Use `--metric cosine` or `--metric manhattan` to change distance. Set `--seed` for a new workload and `--ef-search` to vary graph search breadth. The 768D vectors test computation cost, not embedding quality.
+
+The Euclidean and cosine runs include IVF-Flat. At 1,000 rows the runner trains four lists and probes one or all four. At 10,000 rows it trains 64 lists and probes 1, 4, 16 and 64. Labels such as `ivfflat@16` identify the number of lists visited. All probe settings reuse the same build. The export includes actual list IDs, candidates evaluated, centers, training IDs, list sizes and the stopping reason. Distance counts include both routing and candidate scoring. Manhattan runs use the original three methods.
+
+Each workload directory contains the following files.
+
+- `workload.json` describes the three fingerprinted float32 files. Training rows include clusters, bridges and duplicates. IDs follow insertion order from 1. Warm-ups and held-out queries use independent streams. A quarter of measured queries lie near cluster boundaries. Replay checks the files and compares the regenerated ordered answers with `truth.jsonl`.
+- `samples.jsonl` lists each measured query, ordered IDs and distances, independent answers, missed IDs, recall, elapsed microseconds and distance evaluations. Each method runs 10 warm-ups then 100 measured queries at each of k=5 and k=10, three times in rotating order. Only search and ordered result construction are timed. A separate diagnostic pass must return identical results.
+- `summary.json` includes the schedule, build IDs, settings, source fingerprints, machine, compiler, per-run and pooled nearest-rank p50 and p95, and ranges across runs. Duplicate hits fail validation. Recall divides the ID overlap by the exact answer count. Empty references are counted separately and excluded from mean recall. Both exact methods must match every reference ID in order.
+- Each method has a fresh process for memory measurements. The combined collection and the original demo are also measured. Resident and peak bytes come from the Windows working set or Linux process status through build completion. Unavailable counters are null. Calculated vector, ID, record and index bytes exclude allocator and container overhead. The scan needs no additional index. These indexes use no disk storage. Input and report files are separate.
+
+Suggestions use the lowest pooled p95 at each k among methods meeting the recall target and isolated memory ceiling. Defaults are `--recall 0.95 --budget-mib 256`. The budget screens both resident and peak build bytes for recommendations. It does not limit process allocation. If no approximate configuration qualifies, the report recommends the exact scan when it fits, or shows it as a reference only. Use `--manual` with a method name or an IVF configuration such as `ivfflat@4` to keep your selection alongside the suggestion. The website's current selection is unaffected.
+
 ## Offline regression checks
 
 From the repository root, run the following with Python 3 and a C++17 `g++` toolchain. No models, cloud credentials or Python packages are required.
 
 ```sh
 python tests/phase00.py
+python tests/phase05.py
 ```
 
-Each run creates a fresh directory under `build/evidence/`. It compiles the engine tests, the normal server and a separate test server, uses disposable loopback ports and stops its own processes. A failed build or check exits nonzero. The existing `db.exe` is never used.
+Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner compiles the engine tests, the normal server and a separate test server, uses disposable loopback ports and stops its own processes. The Phase 05 runner requires Python 3.10+ and checks seeded exports, M1 and M2, all three metrics, same-build replay, memory and manual selection. It recomputes the statistics from raw IDs and latencies. A failed build or check exits nonzero. The existing `db.exe` is never used.
 
 - `tests/vector_tests.cpp` exercises the engine without HTTP. It checks known neighbors, distances, ties, empty indexes, versioning, exclusions, stored-vector precision and deletion.
 - `tests/collection_tests.cpp` checks isolation, competing writes, superseded builds, pinned reads, resets and balanced-tree rankings. `tests/collection_api.py` exercises the collection endpoints against the real server. The browser suite includes `tests/collection_browser.py` for the local controls, conflict retries and document overlays.
+- `tests/ivf_tests.cpp` checks seeded training, duplicate and zero vectors, deterministic empty-list recovery, late builds, the fixed-center I1 fixture, filtering and updates. It compares full probing against an independent sort in 2D, 16D and 768D.
 - `tests/hnsw_tests.cpp` removes successive entry points until the graph is empty, compares survivors with a fresh graph and checks build reuse. It prints every missed ID against Brute Force on the same 48 seeded queries at four search breadths. The document fixture also exercises the nine-to-ten chunk transition directly with fixed vectors.
 - `tests/exact_tests.cpp` compares Brute Force and KD-Tree against an independent full scan on E1–E3 and 128 seeded datasets. It checks IDs in order and allows an absolute distance error of 0.00001. On a mismatch it prints the seed, insertion order, query, exclusions and both rankings.
-- `tests/vector_api.py` checks the starter IDs, 20 × 16 dimensions, all nine method and metric pairs, the HNSW default, graph and benchmark fields, malformed queries, stale requests and temporary writes. It never calls `/status`. To target a separate fresh disposable instance, run `python tests/vector_api.py http://127.0.0.1:18080` with its actual port.
+- `tests/vector_api.py` checks the starter IDs, 20 × 16 dimensions, all supported method and metric pairs, the HNSW default, graph and benchmark fields, malformed queries, stale requests and temporary writes. It never calls `/status`. To target a separate fresh disposable instance, run `python tests/vector_api.py http://127.0.0.1:18080` with its actual port.
 - `tests/rag_api.py` launches `tests/rag_server.cpp` with a loopback model double. It checks the original document responses, prompt, session isolation, quotas and model downtime. It runs the existing AI smoke test against that double. The 768D inputs and Bluebird 47 response are synthetic. This does not measure model quality.
 
 The JavaScript gateway, query and static build tests run separately with `npm test` after `npm ci`. They write `dist/index.html` using a test origin. Rebuild with the intended `BACKEND_URL` before using that output. Run `node --test tests/query.test.mjs` for just the inline UI handlers, including delayed replies and errors. The Python runner retains its Phase 00 filename and runs the expanded native and HTTP regression suites.
@@ -274,13 +299,13 @@ g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto
 
 1. Choose **Keywords**, **16 coordinates** or **Use stored vector**. Try `binary tree`, enter 16 comma- or space-separated numbers, or choose an ID. Keywords ignore capitalization and repeated whitespace.
 2. Optionally exclude a record. A stored query includes its own record unless you exclude that ID.
-3. Choose **HNSW**, **KD-Tree** or **Brute Force**. Set the distance metric and the number of neighbors. Lower distances are closer.
+3. Choose **HNSW**, **KD-Tree**, **Brute Force** or **IVF-Flat**. Set the distance metric and the number of neighbors. Lower distances are closer.
 4. Click **Search** to see the query coordinates, revision, method and ranked IDs. Changing the slider reuses the vector and reruns the active action.
-5. Click **Compare All Algos** to see all three rankings and timings for the same query and data. The selected method supplies the detailed cards. After a write or a version conflict, run a new search or comparison.
+5. Click **Compare All Algos** to see compatible rankings, recall, missed IDs and timings for the same query and data. The selected method supplies the detailed cards. After a write or a version conflict, run a new search or comparison.
 
 Brute Force and KD-Tree return exact results for all three metrics. They rank by distance, then by smaller ID on a tie. Both skip the excluded ID before ranking and return all eligible records when fewer than k remain. HNSW is approximate and remains the default.
 
-Open **HNSW settings** to adjust the graph. A different metric, M, construction breadth or seed needs a matching build. Each workspace keeps up to six recent builds for its current revision. After a write, the next graph request uses the surviving records. Through 100 vectors this is automatic. Above that size, select **Build graph and retry** or run **Brute Force** separately.
+Open **HNSW settings** to adjust the graph. A different metric, M, construction breadth or seed needs a matching build. Each workspace keeps up to six recent builds for its current revision. After a write, the next graph request uses the surviving records. Through 100 vectors this is automatic. Above that size, select **Build index and retry** or run **Brute Force** separately.
 
 Changing **efSearch** reuses the current build. Try 10, 25, 50 and 100 with the same stored ID and compare the ranked IDs with Brute Force. The method label shows the effective breadth. The graph panel reports construction time and an untimed replay with distinct visited nodes, distance evaluations and the base-layer stop reason. The search timer excludes both construction and replay.
 
@@ -291,7 +316,7 @@ Changing **efSearch** reuses the current build. Try 10, 25, 50 and 100 with the 
 Open **Collections** in the local header. Create a named collection with its dimension, vector source and default metric. Each collection has its own records and ID sequence. Numeric collections work without a model. They live in memory until the local server stops. Hosted sessions keep the legacy demo and document tools.
 
 1. Enter one vector per line, with comma-separated coordinates. Metadata and category apply to the whole batch. To replace or delete one record, select its ID under **Action**.
-2. Enter query coordinates or select a stored ID. Brute Force works immediately. Select KD-Tree or HNSW and click **Build index** for the selected metric. Adjust the optional graph settings before building.
+2. Enter query coordinates or select a stored ID. Brute Force works immediately. Select KD-Tree, HNSW or IVF-Flat and click **Build index** for the selected metric. Adjust the optional graph settings before building.
 3. Select **Search** for one method or **Compare all** for ordered results and recall. Missing and stale indexes appear alongside the methods that succeeded. Rebuild after a write. If another writer wins, review the latest revision and retained draft before choosing **Retry with latest revision**.
 
 ### Tab 2: Documents (Real Embeddings)
@@ -339,9 +364,18 @@ Search defaults to HNSW, cosine distance and five results. Lower distances are c
 | `POST` | `/insert` | Insert a demo vector |
 | `DELETE` | `/delete/:id` | Delete by ID |
 | `GET` | `/items` | List all demo vectors |
-| `GET` | `/benchmark?v=...&k=5&metric=cosine` | Compare all 3 algorithms |
+| `GET` | `/benchmark?v=...&k=5&metric=cosine` | Compare compatible algorithms |
 | `GET` | `/hnsw-info` | HNSW graph structure and layer stats |
 | `GET` | `/stats` | Database statistics |
+
+#### IVF-Flat parameters
+
+Select **IVF-Flat** for Euclidean or cosine distance. The starter demo defaults to four lists and one probe. Use `/items?versioned=1` for the actual defaults and supported metrics. For example, `/search?algo=ivfflat&metric=euclidean&sourceId=1&k=3&nlist=4&nprobe=2` scores all eligible vectors in the two nearest lists. Use the same settings on `/benchmark` to compare methods. The original three methods still support Manhattan.
+
+- `nlist` sets the number of lists. Each live ID belongs to one list. A new list count, metric, seed or data revision requires a new build. The demo builds automatically through its configured limit and otherwise requires `build=1`. Local collections always require an explicit build.
+- `nprobe` selects how many lists to visit, from 1 through `nlist`. Changing it reuses the build. Fewer probes can miss neighbors or return fewer than k. Probing every list is exact. Open the center details to see coordinates and the number of vectors in each list. List IDs start at zero.
+- Cosine uses unit vectors for training and routing, rejects zero vectors and scores original coordinates with cosine distance. Euclidean search returns ordinary distances. Ranking breaks ties by record ID. Recall and missed IDs come from a separate exact scan outside the search timer. A failed IVF comparison row has an error message and no timing.
+- Seeded K-Means++ initialization spreads out the starting centers. Training samples up to 1,024 distinct routing points, or more if needed to initialize every center. It stops on stable assignments or after 50 iterations. Empty centers take the farthest eligible point from a cluster with spare members. An unresolved empty list or too few distinct points fails the build. A previous valid build remains available.
 
 #### HNSW parameters
 
@@ -363,7 +397,7 @@ Each build reports its ID, workspace, revision, settings, construction time, ent
 
 Get `/items?versioned=1` for the item list, `instanceId` and `revision` under one lock. Plain `/items` still returns the original array with coordinates rounded to four decimals. `/stats` also reports the version. The instance changes with the workspace lifetime. Each successful demo insert or delete increments its revision, including the starter inserts.
 
-The versioned response includes a `demo` object with the dimension, encoder, algorithms, metrics, defaults, limits and document model settings. Both `/search` and `/benchmark` take exactly one of `v` (one comma-separated number per dimension, 16 by default) or `sourceId` (a positive ID resolved at full precision). Optional fields include `excludeId`, `k` (1–100, default 5), `metric`, `instanceId` and `revision`. Send both version fields to detect a reset even when counts and revisions coincide. Search selects one `algo`, while the benchmark runs all three.
+The versioned response includes a `demo` object with the dimension, encoder, algorithms, metrics, defaults, limits and document model settings. Both `/search` and `/benchmark` take exactly one of `v` (one comma-separated number per dimension, 16 by default) or `sourceId` (a positive ID resolved at full precision). Optional fields include `excludeId`, `k` (1–100, default 5), `metric`, `instanceId` and `revision`. Send both version fields to detect a reset even when counts and revisions coincide. Search selects one `algo`, while the benchmark runs every compatible method.
 
 ```powershell
 $base = 'http://127.0.0.1:8080'
@@ -389,9 +423,9 @@ Include the last returned `instanceId` and `revision` at the top level of every 
 | `POST /vectors` | `records` is a nonempty array of objects containing `vector` and optional `id`, `category` and `metadata`. Returns `ids` in batch order. |
 | `PUT /vectors/{id}` | `record` contains the full replacement vector, category and metadata. The ID and insertion position stay fixed. |
 | `DELETE /vectors/{id}` | Retires the ID. A second delete at the new revision returns 404 without a write. |
-| `POST /indexes` | `type` is `kdtree` or `hnsw`. Supply `metric` and optionally `seed`. HNSW also accepts `M` and `efConstruction`. |
+| `POST /indexes` | `type` is `kdtree`, `hnsw` or `ivfflat`. IVF-Flat requires `nlist`. Supply `metric` and optionally `seed`. HNSW also accepts `M` and `efConstruction`. |
 | `GET /indexes` | Lists build IDs, source versions, settings and states. Building, Ready, Stale and Failed are distinct. |
-| `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. |
+| `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. IVF-Flat accepts `nprobe`. |
 | `POST /compare` | Replace the algorithm fields with an ordered `methods` array, for example `[{"algorithm":"bruteforce"},{"algorithm":"kdtree"}]`. Each method can include its search settings. |
 
 Both query operations accept `metric` (defaults to the collection metric), `excludeId` and an optional exact category `filter` such as `{"category":"cs"}`. Results report the executed algorithm, version, exactness, actual result count as `effectiveK`, shortfall, distances and build ID when applicable. HNSW can return fewer matches within its breadth. Compare computes recall against the eligible Brute Force IDs and returns `missingIds`. An empty reference has null recall.
@@ -438,8 +472,9 @@ VectorDB/
 ├── collections.h   ← Versioned records, immutable builds and pinned queries
 ├── collection_api.h ← Local collection handlers and strict input validation
 ├── json.hpp        ← Pinned nlohmann JSON header
-├── vector_engine.h ← Metrics, BruteForce, KDTree, HNSW and VectorDB
-├── tests/          ← Engine, HTTP, model fixtures, smoke and gateway checks
+├── vector_engine.h ← Metrics, BruteForce, KDTree, HNSW, IVFFlat and VectorDB
+├── benchmark/      ← Local workload generator, independent reference and CPU runner
+├── tests/          ← Engine, benchmark, HTTP, model fixtures, smoke and gateway checks
 ├── httplib.h       ← Single-header HTTP server library (cpp-httplib)
 ├── index.html      ← Frontend (PCA scatter plot, chat UI, benchmark)
 └── README.md       ← This file
@@ -452,7 +487,8 @@ BruteForce          Exact scan with a bounded heap of up to k neighbors
 KDTree              Exact spatial search with full traversal for cosine
 HNSW                O(log N)    Approximate, multilayer small-world graph
 
-VectorDB            Unified interface over all 3 (16D demo vectors)
+IVFFlat             Learned lists and original-vector scoring
+VectorDB            Shared demo interface for all four methods
 DocumentDB          BruteForce and HNSW for 768D document embeddings
 ModelClient         HTTP client for local Ollama or the hosted inference gateway
 ```

@@ -169,7 +169,8 @@ def graph_contract(api, check):
         for breadth in (1, 10, 25, 50, 100):
             suffix = f"metric={metric}&efSearch={breadth}&excludeId=1&diagnostics=1"
             result = api("/benchmark?sourceId=1&" + suffix)
-            scan, tree, approx = result["methods"]
+            scan, tree, approx = result["methods"][:3]
+            check(len(result["methods"]) == (3 if metric=="manhattan" else 4), result)
             g = approx["hnsw"]
             check("hnsw" not in scan and "hnsw" not in tree, "graph leaked to exact method")
             check(all(g[key] == info[key] for key in ("instanceId", "revision", "buildId",
@@ -213,17 +214,41 @@ def query_contract(api, check):
               and result["metric"] == "cosine" and result["k"] == 3, result)
         check(result["vector"] == first["vector"], "query drift")
     check(first["results"] == second["results"], "repeat search changed")
-    check(len(compared["methods"]) == 3, compared)
+    check(len(compared["methods"]) == 4, compared)
     for method in compared["methods"]:
         name = method["algo"]
         single = api(f"/search?{params}&algo={name}")
         check(method["results"] == single["results"] and len(single["results"]) == 3,
               f"{name} comparison differs")
         check(method["latencyUs"] == compared[name + "Us"], "inconsistent timings")
-        check(method["exact"] == single["exact"] == (name != "hnsw"), name)
+        check(method["exact"] == single["exact"] == (name not in ("hnsw", "ivfflat")), name)
         check(method["fullTraversal"] == single["fullTraversal"] == (name == "kdtree"), name)
         print("Q1", name, stamp, "IDs", [h["id"] for h in method["results"]])
-    scan, tree, _ = compared["methods"]
+    scan, tree, _, ivf = compared["methods"]
+    check(ivf["ivfflat"]["nlist"] == 4 and ivf["ivfflat"]["nprobe"] == 1, ivf)
+    for metric in ("euclidean", "cosine"):
+        path = f"/search?algo=ivfflat&sourceId=1&metric={metric}&k=10&excludeId=1"
+        first_ivf = api(path)
+        complete = api(path+"&nprobe=4")
+        reference = api(path.replace("ivfflat", "bruteforce"))
+        check(complete["buildId"] == first_ivf["buildId"] and complete["exact"], complete)
+        check(complete["results"] == reference["results"] and complete["recall"] == 1, complete)
+        check(complete["ivfflat"]["candidatesEvaluated"] == 19, complete)
+        meta = first_ivf["ivfflat"]
+        check(sum(meta["listSizes"]) == 20 and len(meta["centers"]) == 4, meta)
+        check(len(meta["listsScanned"]) == 1 and not first_ivf["exact"], first_ivf)
+        missed = [h["id"] for h in reference["results"] if h not in first_ivf["results"]]
+        check(missed == first_ivf["missingIds"] and first_ivf["recall"] == (10-len(missed))/10, first_ivf)
+        for bad in ("nprobe=0", "nprobe=5", "nprobe=2.2", "nlist=0", "nlist=21", "nlist=2&nprobe=3"):
+            api(path+"&"+bad, status=400)
+        check(api(path)["buildId"] == complete["buildId"], "failed rebuild replaced ready index")
+        check(api(path+"&nlist=2")["buildId"] != complete["buildId"], "nlist did not rebuild")
+    api("/search?sourceId=1&algo=ivfflat&metric=manhattan", status=400)
+    zeros = "0,"*15+"0"
+    api("/search?algo=ivfflat&metric=cosine&v="+zeros, status=400)
+    unavailable = api("/benchmark?metric=cosine&v="+zeros)
+    check(unavailable["methods"][-1]["status"]=="error" and "ivfflatUs" not in unavailable, unavailable)
+    check(all("latencyUs" in row for row in unavailable["methods"][:3]), "lost valid rows")
     check(scan["results"] == tree["results"], "exact demo methods differ after rebuild")
     check(api(f"/search?v={coords}&k=1")["vector"] == first["vector"], "k changed vector")
 
@@ -260,7 +285,7 @@ def query_contract(api, check):
         numeric = api("/search?metric=euclidean&k=2&algo=bruteforce&v=1" + ",0" * 15)
         check([r["id"] for r in numeric["results"]] == [b, a], numeric)
         for excluded in (False, True):
-            query = f"sourceId={a}&metric=euclidean&k=2&instanceId={version}&revision={revision+2}"
+            query = f"sourceId={a}&metric=euclidean&k=2&nprobe=4&instanceId={version}&revision={revision+2}"
             if excluded:
                 query += f"&excludeId={a}"
             comparison = api("/benchmark?" + query)

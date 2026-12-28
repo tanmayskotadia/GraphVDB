@@ -100,8 +100,9 @@ void test_versioned_queries() {
     q.metric = "euclidean";
     q.instanceId = snapshot.instanceId;
     q.revision = snapshot.revision;
+    q.nlist = q.nprobe = 2;
     const auto compared = db.execute(q, true);
-    check(compared.methods.size() == 3, "all methods ran");
+    check(compared.methods.size() == 4, "all methods ran");
     for (const auto& method : compared.methods) {
         check(method.hits.size() == 2 && method.hits[0].id == b && method.hits[1].id == a,
               method.algo + " S1 numeric order");

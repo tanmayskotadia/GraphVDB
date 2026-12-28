@@ -70,6 +70,7 @@ def main():
     run(build(folder, "vector_tests", "tests/vector_tests.cpp"))
     run(build(folder, "exact_tests", "tests/exact_tests.cpp"))
     run(build(folder, "hnsw_tests", "tests/hnsw_tests.cpp"))
+    run(build(folder, "ivf_tests", "tests/ivf_tests.cpp"))
     run(build(folder, "collection_tests", "tests/collection_tests.cpp"))
     with vector_server(build(folder, "graphvdb", "main.cpp", server=True)) as port:
         run(sys.executable, "tests/vector_api.py", f"http://127.0.0.1:{port}")

@@ -1,4 +1,5 @@
 """Phase 04. Exercise actual local handlers, including a second writer."""
+import re
 from playwright.sync_api import expect
 
 
@@ -39,10 +40,13 @@ def run_collections(page, origin, folder):
     click("cSearch")
     expect(results).to_contain_text("ID 1 (1) · ID 2 (3)")
     click("cCompare")
-    expect(loc("#cResults .missing")).to_have_count(2)
+    expect(loc("#cResults .missing")).to_have_count(3)
     expect(results).to_contain_text("Recall 100")
-    for method in ("kdtree", "hnsw"):
+    for method in ("kdtree", "hnsw", "ivfflat"):
         choose("cMethod", method)
+        if method == "ivfflat":
+            expect(loc("#cLists")).to_have_value("2")
+            fill("cProbes","2")
         if method == "hnsw":
             loc("#cGraphOptions summary").click()
             fill("cM","4")
@@ -54,10 +58,40 @@ def run_collections(page, origin, folder):
         click("cSearch")
         expect(results).to_contain_text("ID 1 (1) · ID 2 (3)")
     click("cCompare")
-    expect(loc("#cResults > div")).to_have_count(3)
+    expect(loc("#cResults > div")).to_have_count(4)
+    expect(results).to_contain_text("2 scored")
+    fill("cProbes","1")
+    click("cSearch")
+    expect(results).to_contain_text("Missed IDs 2")
+    expect(results).to_contain_text("Approximate")
+    fill("cProbes","2")
+    click("cCompare")
+    expect(results).to_contain_text("2 scored")
     expect(loc("#cIndexes")).to_contain_text("efConstruction 16")
     expect(loc("#cResults .missing")).to_have_count(0)
+    loc("#cResults summary").click()
+    expect(loc("#cResults details")).to_contain_text("seed")
+    expect(loc("#cResults details")).not_to_contain_text("NaN")
+    expect(loc("#cResults details")).to_contain_text(re.compile(r"\d+(?:\.\d+)? (?:\u03bcs|ms)"))
     page.screenshot(path=folder / "collections-ready.png")
+    fill("cProbes","1")
+    fill("cLists","1")
+    choose("cMethod","bruteforce")
+    click("cCompare")
+    expect(loc("#cResults > div")).to_have_count(4)
+    expect(loc("#cResults .missing")).to_have_count(1)
+    expect(loc("#cResults .missing")).to_contain_text("Build IVF-Flat")
+    expect(results).to_contain_text("ID 1 (1) · ID 2 (3)")
+    choose("cMethod","ivfflat")
+    click("cSearch")
+    expect(status).to_contain_text("Build IVF-Flat")
+    fill("cLists","2")
+    fill("cProbes","3")
+    click("cCompare")
+    expect(loc("#cResults .missing")).to_contain_text("probe count")
+    expect(loc("#cResults > div")).to_have_count(4)
+    fill("cProbes","2")
+    print("PASS real IVF build time and partial comparison for changed lists and invalid probes")
     choose("cQuerySource", "1")
     loc("#cExclude").check()
     click("cSearch")

@@ -38,7 +38,7 @@ static void deletion() {
         std::sort(items.begin(), items.end(), [](const auto& a, const auto& b){return a.id < b.id;});
         for (const auto& item : items) fresh.insert(item);
         const auto result = db.execute(q, true);
-        const auto& graph = result.methods.back();
+        const auto& graph = result.methods.at(2);
         assert(graph.graph->revision == result.version.revision && graph.graph->buildId != previous);
         previous = graph.graph->buildId;
         assert(ids(graph) == ids(result.methods.front()));
@@ -172,7 +172,7 @@ static void sweep() {
                 ++n;
                 q.vector = v;
                 const auto result = db.execute(q, true);
-                const auto& graph = result.methods.back();
+                const auto& graph = result.methods.at(2);
                 assert(graph.graph->buildId == info.buildId && graph.effectiveEfSearch == breadth);
                 auto found = ids(graph);
                 visited += int(graph.trace->visited.size());

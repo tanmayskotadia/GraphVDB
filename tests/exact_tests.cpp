@@ -3,11 +3,11 @@
 
 #include <iomanip>
 #include <iostream>
-#include <numeric>
+#include "../benchmark/reference.h"
 
 namespace {
-using Point = std::vector<float>;
-struct Expected { int id; long double distance; };
+using oracle::Point;
+using oracle::reference;
 const char* metrics[] = {"euclidean", "manhattan", "cosine"};
 constexpr unsigned seed = 202602;
 constexpr long double tolerance = 0.00001L;
@@ -15,43 +15,6 @@ int cases = 0;
 
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
-}
-
-long double score(const Point& a, const Point& b, const std::string& metric) {
-    if (metric == "cosine") {
-        auto dot = [](const Point& x, const Point& y) {
-            return std::inner_product(x.begin(), x.end(), y.begin(), 0.L,
-                                       std::plus<>(), std::multiplies<long double>());
-        };
-        const auto aa = dot(a, a), bb = dot(b, b);
-        if (aa < 1e-9L || bb < 1e-9L) return 1;
-        // Equal directions at different scales must give exactly equal scores.
-        const auto ab = dot(a, b);
-        if (ab == 0) return 1;
-        return 1 - std::copysign(1 / std::sqrt((aa * bb) / (ab * ab)), ab);
-    }
-    long double sum = 0;
-    for (size_t i = 0; i < a.size(); ++i) {
-        const auto delta = std::abs(static_cast<long double>(a[i]) - b[i]);
-        sum += metric == "euclidean" ? delta * delta : delta;
-    }
-    return metric == "euclidean" ? std::sqrt(sum) : sum;
-}
-
-// Index i in the fixture has ID i+1, even after deletion.
-std::vector<Expected> reference(const std::vector<Point>& rows, const Point& q,
-                                const std::string& metric, int k, int excluded, int deleted) {
-    std::vector<Expected> result;
-    for (int id = 1; id <= int(rows.size()); ++id) {
-        if (id != excluded && id != deleted)
-            result.push_back({id, score(q, rows[id-1], metric)});
-    }
-    std::sort(result.begin(), result.end(), [](const Expected& a, const Expected& b) {
-        if (a.distance == b.distance) return a.id < b.id;
-        return a.distance < b.distance;
-    });
-    if (int(result.size()) > k) result.resize(k);
-    return result;
 }
 
 const std::vector<Point> e1{{3,0}, {1,1}, {0,3}};

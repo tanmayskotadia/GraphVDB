@@ -176,6 +176,8 @@ VectorDB::Query readQuery(const httplib::Request& req, bool graphOnly = false) {
         else if (key == "seed") q.settings.seed = parseNumber<std::uint32_t>(value, "seed");
         else if (key == "build" && (value == "0" || value == "1")) q.build = value == "1";
         else if (graphOnly) throw std::invalid_argument("Invalid graph parameter");
+        else if (key == "nlist") q.nlist = parseNumber<int>(value, "nlist");
+        else if (key == "nprobe") q.nprobe = parseNumber<int>(value, "nprobe");
         else if (key == "efSearch") q.efSearch = parseNumber<int>(value, "efSearch");
         else if (key == "diagnostics" && (value == "0" || value == "1")) q.diagnostics = value == "1";
         else if (key == "v") {
@@ -232,6 +234,11 @@ void graphError(httplib::Response& res, const VectorDB::GraphRequired& e) {
 }
 
 void writeMethod(std::ostream& out, const VectorDB::SearchOut& method, int requestedEf) {
+    if (!method.error.empty()) {
+        out << "\"algo\":" << jS(method.algo) << ",\"status\":\"error\",\"message\":" << jS(method.error)
+            << ",\"buildRequired\":" << (method.buildRequired ? "true" : "false");
+        return;
+    }
     out << "\"algo\":" << jS(method.algo) << ",\"latencyUs\":" << method.us
         << ",\"exact\":" << (method.exact ? "true" : "false")
         << ",\"fullTraversal\":" << (method.fullTraversal ? "true" : "false")
@@ -244,6 +251,16 @@ void writeMethod(std::ostream& out, const VectorDB::SearchOut& method, int reque
             << ",\"embedding\":" << jVec(h.emb) << '}';
     }
     out << ']';
+    if (method.ivf) {
+        const auto& build = *method.ivf;
+        auto info = collections::ivfDetails(build.index,method.probes);
+        info["buildId"] = build.id;
+        info["buildUs"] = build.buildUs;
+        out << ",\"ivfflat\":" << info.dump() << ",\"buildId\":" << jS(build.id);
+    }
+    if (method.ivf || method.recall)
+        out << ",\"recall\":" << (method.recall ? collections::Json(*method.recall).dump() : "null")
+            << ",\"missingIds\":" << collections::Json(method.missingIds).dump();
     if (method.graph) {
         out << ",\"hnsw\":{";
         writeGraph(out, *method.graph);
@@ -282,7 +299,7 @@ void handleQuery(const httplib::Request& req, httplib::Response& res, VectorDB& 
         out << "],";
         if (compare) {
             out << "\"itemCount\":" << result.version.count;
-            for (const auto& method : result.methods)
+            for (const auto& method : result.methods) if (method.error.empty())
                 out << ",\"" << method.algo << "Us\":" << method.us;
             out << ",\"methods\":[";
             for (size_t i = 0; i < result.methods.size(); ++i) {
@@ -665,6 +682,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             auto demo = collections::capabilities();
             const VectorDB::Query query;
             demo["dimension"] = db.dims;
+            demo["ivfflat"]["nlist"] = IVFFlat::demoLists(items.size());
             demo["encoder"] = demoConfig().encoder;
             demo["coordinateLimit"] = VectorDB::coordinateLimit;
             demo["defaultAlgorithm"] = query.algo;

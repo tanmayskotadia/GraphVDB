@@ -47,7 +47,10 @@ inline DistFn distanceFor(const std::string& metric) {
 struct BuildSpec {
     std::string type, metric;
     HnswSettings settings;
+    int nlist = IVFFlat::defaultLists;
     bool matches(const BuildSpec& b) const {
+        if (type == "ivfflat") return type == b.type && metric == b.metric &&
+            settings.seed == b.settings.seed && nlist == b.nlist;
         return type == b.type && metric == b.metric && (type != "hnsw" ||
             (settings.M == b.settings.M && settings.efConstruction == b.settings.efConstruction &&
              settings.seed == b.settings.seed));
@@ -57,10 +60,13 @@ struct BuildSpec {
 struct Index {
     std::unique_ptr<KDTree> tree;
     std::unique_ptr<HNSW> graph;
+    std::unique_ptr<IVFFlat> ivf;
     Index(const BuildSpec& spec, const Data& data, int dims) {
         std::vector<Record> rows;
         for (const auto& entry : data.rows) rows.push_back(entry.second);
-        if (spec.type == "kdtree") {
+        if (spec.type == "ivfflat") {
+            ivf = std::make_unique<IVFFlat>(rows, spec.metric, spec.nlist, spec.settings.seed);
+        } else if (spec.type == "kdtree") {
             tree = std::make_unique<KDTree>(dims);
             tree->buildBalanced(std::move(rows));
         } else {
@@ -212,11 +218,16 @@ public:
     }
 
     BuildTask beginBuild(const Version& expected, const BuildSpec& spec) {
-        if (spec.type != "kdtree" && spec.type != "hnsw") invalid("type", "Unsupported index");
+        if (spec.type != "kdtree" && spec.type != "hnsw" && spec.type != "ivfflat") invalid("type", "Unsupported index");
         validateMetric(spec.metric);
         try { spec.settings.validate(); }
         catch (const std::invalid_argument& e) { invalid("settings",e.what()); }
         auto data = snapshot(&expected);
+        if (spec.type == "ivfflat") {
+            if (!IVFFlat::supports(spec.metric)) invalid("metric","IVF-Flat does not support Manhattan");
+            if (spec.nlist < 1 || size_t(spec.nlist) > data->rows.size())
+                invalid("nlist","List count must be between 1 and the live vector count");
+        }
         if (spec.metric == "cosine")
             for (const auto& entry : data->rows) validate(entry.second->emb, spec.metric);
 
@@ -260,6 +271,7 @@ public:
 struct Method {
     std::string algorithm, buildId;
     int efSearch = VectorDB::defaultEfSearch;
+    int nprobe = IVFFlat::defaultProbes;
 };
 
 struct Ranking {
@@ -267,6 +279,10 @@ struct Ranking {
     std::string buildId;
     int breadth = 0;
     long long us = 0;
+    long long ns = 0;
+    IVFFlat::Probe probes;
+    std::shared_ptr<const Index> ivfBuild;
+    long long buildUs = 0;
 };
 
 // One view pins records and ready index objects for the entire comparison.
@@ -306,35 +322,56 @@ public:
 
     const Data& data() const { return *pinned.data; }
 
-    Ranking run(const Method& method) const {
+    template<bool recordProbes = true>
+    Ranking run(const Method& method, size_t* evaluations = nullptr) const {
         const auto& type = method.algorithm;
-        if (type != "bruteforce" && type != "kdtree" && type != "hnsw")
+        if (type != "bruteforce" && type != "kdtree" && type != "hnsw" && type != "ivfflat")
             invalid("algorithm","Unsupported algorithm");
         if (method.efSearch < 1 || method.efSearch > HnswSettings::maxBreadth)
             invalid("efSearch","Invalid search breadth");
+        if (type == "ivfflat" && !IVFFlat::supports(metric))
+            invalid("metric","IVF-Flat does not support Manhattan");
         const Build* build = type == "bruteforce" ? nullptr :
             &pinned.ready(type, metric, method.buildId);
+        if (type == "ivfflat" && (method.nprobe < 1 || method.nprobe > build->spec.nlist))
+            invalid("nprobe","nprobe must be between 1 and nlist");
         Ranking result;
-        if (build) result.buildId = build->id;
+        if (type == "ivfflat") result.ivfBuild = build->index;
+        if (build) {
+            result.buildId = build->id;
+            result.buildUs = build->buildUs;
+        }
         using Clock = std::chrono::steady_clock;
         const auto start = Clock::now();
         if (!build) {
             TopK best(k);
-            for (const auto& [id,row] : data().rows)
-                if (eligible(*row)) best.offer({distance(query,row->emb),id});
+            size_t scored = 0;
+            for (const auto& [id,row] : data().rows) {
+                if (!eligible(*row)) continue;
+                best.offer({distance(query,row->emb),id});
+                if (evaluations) ++scored;
+            }
+            if (evaluations) *evaluations = scored;
             result.hits = best.sorted();
+        } else if (result.ivfBuild) {
+            result.hits = result.ivfBuild->ivf->knn<recordProbes>(query,k,method.nprobe,result.probes,excluded,category);
+            if (evaluations) *evaluations = result.probes.candidates + build->spec.nlist;
         } else if (type == "kdtree") {
-            result.hits = build->index->tree->knn(query,k,distance,excluded,category);
+            result.hits = build->index->tree->knn(query,k,distance,excluded,category,evaluations);
         } else {
             const int count = k + (excluded != 0);
             result.breadth = std::max(count,method.efSearch);
-            auto candidates = build->index->graph->knn(query,category ? result.breadth : count,result.breadth);
+            std::optional<HnswTrace> trace;
+            auto candidates = build->index->graph->knn(query,category ? result.breadth : count,
+                result.breadth, evaluations ? &trace.emplace() : nullptr);
+            if (evaluations) *evaluations = trace->distanceCount;
             for (const auto& hit : candidates) {
                 if (eligible(*data().rows.at(hit.second))) result.hits.push_back(hit);
                 if (int(result.hits.size()) == k) break;
             }
         }
-        result.us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+        result.ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+        result.us = result.ns / 1000;
         return result;
     }
 };

@@ -88,6 +88,21 @@ inline Json describeRecord(const VectorItem& row) {
             {"category",row.category},{"position",row.position}};
 }
 
+inline Json ivfSummary(const IVFFlat& index) {
+    const auto& info = index.summary();
+    return {{"nlist",info.centers.size()}, {"centers",info.centers}, {"listSizes",info.listSizes},
+            {"iterations",info.iterations}, {"stopReason",info.stopReason}, {"seed",info.seed},
+            {"reseeds",info.reseeds}, {"trainingCount",info.trainingIds.size()}, {"indexBytes",index.indexBytes()}};
+}
+
+inline Json ivfDetails(const IVFFlat& index, const IVFFlat::Probe& probes) {
+    auto out = ivfSummary(index);
+    out["nprobe"] = probes.scanned.size();
+    out["listsScanned"] = probes.scanned;
+    out["candidatesEvaluated"] = probes.candidates;
+    return out;
+}
+
 inline Json describeBuild(const Build& b) {
     const char* state = b.state == State::Ready ? "Ready" : b.state == State::Building ?
                         "Building" : b.state == State::Stale ? "Stale" : "Failed";
@@ -97,6 +112,10 @@ inline Json describeBuild(const Build& b) {
     if (b.spec.type == "hnsw") {
         out["M"] = b.spec.settings.M;
         out["efConstruction"] = b.spec.settings.efConstruction;
+    }
+    if (b.spec.type == "ivfflat") {
+        out["nlist"] = b.spec.nlist;
+        if (b.index) out.update(ivfSummary(*b.index->ivf));
     }
     if (!b.error.empty()) out["message"] = b.error;
     return out;
@@ -113,6 +132,10 @@ inline Method readMethod(const Json& j) {
         if (m.algorithm != "hnsw") invalid("efSearch","Only HNSW supports efSearch");
         m.efSearch = int(number(j,"efSearch",1,HnswSettings::maxBreadth));
     }
+    if (j.contains("nprobe")) {
+        if (m.algorithm != "ivfflat") invalid("nprobe","Only IVF-Flat supports nprobe");
+        m.nprobe = int(number(j,"nprobe"));
+    }
     return m;
 }
 
@@ -124,6 +147,12 @@ inline Json ranked(const Read& read, const Method& method, const Ranking& result
                 {"effectiveK",result.hits.size()},{"shortfall",read.k-result.hits.size()},
                 {"results",Json::array()}};
     if (!result.buildId.empty()) row["buildId"] = result.buildId;
+    if (result.ivfBuild) {
+        const auto& index = *result.ivfBuild->ivf;
+        row.update(ivfDetails(index,result.probes));
+        row["buildUs"] = result.buildUs;
+        row["exact"] = result.probes.scanned.size() == index.summary().centers.size();
+    }
     if (result.breadth) {
         row["effectiveEfSearch"] = result.breadth;
         row["efSearch"] = method.efSearch;
@@ -150,7 +179,7 @@ inline Json errorBody(const Error& e);
 inline Json query(Collection& c, const Version& expected, const Json& j, bool compare) {
     if (compare) fields(j, {"instanceId","revision","metric","k","vector","sourceId","excludeId","filter","methods"});
     else fields(j, {"instanceId","revision","metric","k","vector","sourceId","excludeId","filter",
-                    "algorithm","buildId","efSearch"});
+                    "algorithm","buildId","efSearch","nprobe"});
     if (j.contains("sourceId") == j.contains("vector")) invalid("vector","Choose one of vector or sourceId");
     std::optional<std::string> category;
     if (j.contains("filter")) {
@@ -163,7 +192,12 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
               j.contains("excludeId") ? int(number(j,"excludeId")) : 0, category);
     if (!compare) {
         auto m = readMethod(j);
-        return ranked(read,m,read.run(m));
+        auto result = read.run(m);
+        if (m.algorithm == "ivfflat") {
+            const auto reference = read.run({"bruteforce",{}});
+            return ranked(read,m,result,&reference);
+        }
+        return ranked(read,m,result);
     }
 
     const auto& methods = required(j,"methods");
@@ -174,13 +208,13 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
     result["k"] = read.k;
     auto& rows = result["methods"] = Json::array();
     for (const auto& item : methods) {
-        fields(item, {"algorithm","buildId","efSearch"});
+        fields(item, {"algorithm","buildId","efSearch","nprobe"});
         auto method = readMethod(item);
         try {
             if (method.algorithm == "bruteforce") rows.push_back(ranked(read,method,reference,&reference));
             else rows.push_back(ranked(read,method,read.run(method),&reference));
         } catch (const Error& e) {
-            if (e.status != 409) throw;
+            if (e.status != 409 && !(method.algorithm == "ivfflat" && e.field == "metric")) throw;
             auto row = errorBody(e);
             row["algorithm"] = method.algorithm;
             row["status"] = "error";
@@ -193,8 +227,11 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
 
 inline Json capabilities() {
     return {{"metrics",{"cosine","euclidean","manhattan"}},
-            {"algorithms",{"bruteforce","kdtree","hnsw"}},
-            {"indexTypes",{"kdtree","hnsw"}},
+            {"algorithms",{"bruteforce","kdtree","hnsw","ivfflat"}},
+            {"ivfflat",{{"label","IVF-Flat"},{"metrics",{"euclidean","cosine"}},
+                        {"nlist",IVFFlat::defaultLists},{"nprobe",IVFFlat::defaultProbes},
+                        {"unsupported","IVF-Flat supports Euclidean and cosine distances only."}}},
+            {"indexTypes",{"kdtree","hnsw","ivfflat"}},
             {"defaultK",VectorDB::defaultK},{"maxK",VectorDB::maxK},
             {"defaultSeed",HnswSettings{}.seed},{"maxSeed",UINT32_MAX}};
 }
@@ -235,9 +272,11 @@ inline Json dispatch(Registry& registry, const httplib::Request& req) {
     }
     auto expected = expectedVersion(j);
     if (action == "indexes") {
-        fields(j, {"instanceId","revision","metric","type","seed","M","efConstruction"});
+        fields(j, {"instanceId","revision","metric","type","seed","M","efConstruction","nlist"});
         BuildSpec spec{text(j,"type"), text(j,"metric"), {}};
         if (j.contains("seed")) spec.settings.seed = std::uint32_t(number(j,"seed",0,UINT32_MAX));
+        if (spec.type == "ivfflat") spec.nlist = int(number(j,"nlist"));
+        else if (j.contains("nlist")) invalid("nlist","Only IVF-Flat supports nlist");
         if (spec.type != "hnsw" && (j.contains("M") || j.contains("efConstruction")))
             invalid("type","Graph settings require HNSW");
         if (j.contains("M")) spec.settings.M = int(number(j,"M",HnswSettings::minM,HnswSettings::maxM));

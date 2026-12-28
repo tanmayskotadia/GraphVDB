@@ -86,7 +86,44 @@ def run(port):
         return call("POST", base+"/compare", dict(stamp, vector=[0, 0], k=2, metric="euclidean",
                     methods=[dict(algorithm="bruteforce"),dict(algorithm="kdtree")]))["methods"]
 
+    def ivf_compare(stamp, expected, lists):
+        result = call("POST",base+"/compare",dict(stamp,vector=[0,0],k=2,metric="euclidean",
+                      methods=[dict(algorithm="bruteforce"),dict(algorithm="ivfflat",nprobe=lists)]))
+        scan, ivf = result["methods"]
+        assert version(result) == stamp == version(scan)
+        assert [(x["id"],x["distance"]) for x in scan["results"]] == expected
+        if ivf["status"] == "error":
+            assert ivf["code"] == "stale_build" and "latencyUs" not in ivf
+            return None
+        assert ivf["algorithm"] == "ivfflat" and version(ivf) == stamp and ivf["exact"]
+        assert ivf["results"] == scan["results"] and ivf["recall"] == 1 and not ivf["missingIds"]
+        assert ivf["nlist"] == ivf["nprobe"] == lists and ivf["candidatesEvaluated"] == len(expected)
+        return ivf["buildId"]
+
     stamp = version(first)
+    search(stamp,"ivfflat",409)
+    ivf = build(stamp,"ivfflat",nlist=2)
+    assert ivf_compare(stamp,[(1,1),(2,3)],2) == ivf
+    limited = search(stamp,"ivfflat",nprobe=1,buildId=ivf)
+    assert limited["buildUs"] == call("GET",base+"/indexes")["indexes"][-1]["buildUs"] >= 0
+    assert limited["missingIds"] == [2] and limited["recall"] == .5 and not limited["exact"]
+    assert limited["shortfall"] == 1 and limited["candidatesEvaluated"] == 1
+    assert len(limited["centers"]) == 2 and limited["listSizes"] == [1,1]
+    for probes in (0,3,-1,1.5,"2"):
+        search(stamp,"ivfflat",400,nprobe=probes)
+    search(stamp,"ivfflat",400,metric="manhattan")
+    search(stamp,"kdtree",400,nprobe=1)
+    for bad in (dict(nlist=0),dict(nlist=3),dict(nlist=1,metric="manhattan"),dict(nlist=2,M=4),dict(nprobe=1)):
+        request = dict(stamp,metric="euclidean",type="ivfflat")
+        request.update(bad)
+        call("POST",base+"/indexes",request,400)
+    assert search(stamp,"ivfflat",buildId=ivf)["buildId"] == ivf
+    angular = build(stamp,"ivfflat",metric="cosine",nlist=1)
+    failed = call("POST",base+"/indexes",dict(stamp,metric="cosine",type="ivfflat",nlist=2))
+    assert failed["state"] == "Failed" and "distinct" in failed["message"]
+    assert search(stamp,"ivfflat",metric="cosine",vector=[1,0])["buildId"] == angular
+    search(stamp,"ivfflat",400,metric="cosine")
+    print("PASS IVF-Flat build identity, partial recall, normalized duplicates and invalid probes")
     assert search(stamp)["results"][0]["id"] == 1
     assert search(stamp, "kdtree", 409)["code"] == "build_unavailable"
     assert compare(stamp)[1]["status"] == "error"
@@ -125,9 +162,14 @@ def run(port):
     partial = compare(version(second))
     assert [r["id"] for r in partial[0]["results"]] == [2,1]
     assert partial[1]["code"] == "stale_build"
-    assert all(b["state"] == "Stale" for b in call("GET",base+"/indexes")["indexes"])
+    builds = call("GET",base+"/indexes")["indexes"]
+    assert {b["buildId"]: b["state"] for b in builds} == {
+        tree:"Stale", graph:"Stale", ivf:"Stale", angular:"Stale", failed["buildId"]:"Failed"}
     assert build(version(second)) != tree
     assert [r["id"] for r in compare(version(second))[1]["results"]] == [2,1]
+    assert ivf_compare(version(second),[(2,3),(1,4)],2) is None
+    rebuilt = build(version(second),"ivfflat",nlist=2)
+    assert rebuilt != ivf and ivf_compare(version(second),[(2,3),(1,4)],2) == rebuilt
     third = call("DELETE", vectors+"/2", version(second))
     assert third["revision"] == 3 and third["highestId"] == 2
     call("DELETE", vectors+"/2", version(third), 404)
@@ -135,6 +177,9 @@ def run(port):
     assert search(version(third),"kdtree",409)["code"] == "stale_build"
     assert build(version(third)) != tree
     assert [h["id"] for h in search(version(third),"kdtree")["results"]] == [1]
+    assert ivf_compare(version(third),[(1,4)],2) is None
+    assert build(version(third),"ivfflat",nlist=1) == ivf_compare(version(third),[(1,4)],1)
+    print("PASS page 40 IVF-Flat [1,2], [2,1], stale deletion, [1]")
     zero = call("POST",vectors,dict(version(third),records=[dict(vector=[0,0])]))
     for kind in ("kdtree","hnsw"):
         call("POST",base+"/indexes",dict(version(zero),type=kind,metric="cosine"),400)
