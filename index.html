@@ -1945,15 +1945,15 @@ el('ragDocument').addEventListener('change',event=>{
   select.dataset.all=String(all.selected);
   clearDocResults();
 });
+function selectedAnswerMode() {
+  return demo?.documents.answerModes?.find(mode=>mode.value===el('ragAnswer').value);
+}
 function showDocumentControls() {
-  const grounded=el('ragAnswer').value==='grounded';
+  const answer=selectedAnswerMode();
   const retrieval=el('ragRetrieval');
-  for (const option of retrieval.options) option.disabled=grounded && !option.value;
-  if (grounded && !retrieval.value)
-    retrieval.value=demo.documents.retrievalModes.find(m=>m.usesDense).value;
-  if (demo) el('ragHint').textContent=grounded
-    ? 'Quotes a passage from your selection. Open its number to see the source.'
-    : 'Ask AI uses '+demo.documents.genModel+' and may use general knowledge.';
+  for (const option of retrieval.options) option.disabled=!!answer?.defaultRetrieval && !option.value;
+  if (answer?.defaultRetrieval && !retrieval.value) retrieval.value=answer.defaultRetrieval;
+  if (demo) el('ragHint').textContent=[demo.documents.genModel,answer?.hint].filter(Boolean).join(' · ');
   const mode=demo?.documents.retrievalModes?.find(m=>m.value===el('ragRetrieval').value);
   const dense=el('ragDense');
   dense.hidden=!mode?.usesDense;
@@ -2046,13 +2046,13 @@ function citedText(match,citation) {
   return [decoder.decode(bytes.slice(0,from)),decoder.decode(bytes.slice(to))];
 }
 
-function groundedAnswer(data,answer) {
+function groundedAnswer(data,answer,mode) {
   const label=document.createElement('div'), text=document.createElement('div');
   label.className='chat-a-label';
-  label.textContent='From your documents · '+data.model;
+  label.textContent=mode.label+' · '+data.model;
   text.className='chat-a-text';
   answer.append(label,text);
-  if (data.answerMode!=='grounded' || !Array.isArray(data.citations))
+  if (data.answerMode!==mode.value || !Array.isArray(data.citations))
     throw new Error('Document answer unavailable. Please retry.');
   if (data.status==='ok') {
     const [cite]=data.citations;
@@ -2103,8 +2103,10 @@ async function askAI(ask=true) {
   const retrieval=el('ragRetrieval').value || undefined;
   const denseAlgorithm=el('ragDense').hidden ? undefined : el('ragDense').value || undefined;
   const options={retrieval,denseAlgorithm};
-  const grounded=ask && el('ragAnswer').value==='grounded';
-  if (grounded) options.answerMode=el('ragAnswer').value;
+  const mode=selectedAnswerMode();
+  // Older servers advertised the mode before adding capability flags.
+  const grounded=ask && (mode?.requiresCitation ?? mode?.value==='grounded');
+  if (grounded) options.answerMode=mode.value;
   if (!el('ragRerank').hidden) options.rerank=el('ragRerank').value;
   if (denseAlgorithm==='ivfflat') {
     if (!docIndex?.ready || Number(el('ragLists').value)!==docIndex.nlist) {
@@ -2145,11 +2147,11 @@ async function askAI(ask=true) {
     history.append(q);
     const answer=document.createElement('div');
     answer.className='chat-a';
-    if (grounded) groundedAnswer(data,answer);
+    if (grounded) groundedAnswer(data,answer,mode);
     else if (ask && data.answer) {
       const label=document.createElement('div'), text=document.createElement('div');
       label.className='chat-a-label';
-      label.textContent='General answer · '+data.model;
+      label.textContent=[mode?.label,data.model].filter(Boolean).join(' · ');
       text.className='chat-a-text';
       text.classList.add('typing');
       let offset=0;

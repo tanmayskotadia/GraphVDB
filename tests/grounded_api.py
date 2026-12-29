@@ -14,6 +14,7 @@ QUESTION = dict(ASK, answerMode="grounded")
 ROOM = DOC["text"]
 OTHER = "Planning meetings are in Room 302."
 TIME = "What time are the planning meetings?"
+REVIEW = dict(requested="room", provided="room", value="Bluebird 47")
 
 
 class GroundedProvider(PausedProvider):
@@ -34,17 +35,23 @@ class GroundedProvider(PausedProvider):
             return super().do_POST()
         assert body["model"] == server.generator and body["stream"] is False
         assert "general knowledge" not in body["prompt"] and len(body["prompt"]) <= 32000
-        if server.pause == operation:
+        reviewing = "\nPassage: " in body["prompt"]
+        stage = "review" if reviewing and operation == "extract" else operation
+        if server.pause == stage:
             server.paused.set()
             if not server.resume.wait(10):
                 return self.send_error(503)
-        if getattr(server, "outage", None) == operation:
+        if getattr(server, "outage", None) == stage:
             return self.send_error(503)
         counts = getattr(server, "counts", [])
         reply = dict(model=server.generator, done=True, done_reason="stop", eval_count=1,
                      prompt_eval_count=counts.pop(0) if counts else 137, response="{")
         if operation == "extract":
             claim = getattr(server, "claim", dict(label=1, quote=ROOM))
+            if reviewing:
+                passage = json.loads(body["prompt"].split("\nPassage: ")[1])
+                claim = getattr(server, "reviews", {ROOM: REVIEW, OTHER: dict(REVIEW, value="302")}).get(
+                    passage, dict(REVIEW, value=None))
             reply.update(response=claim if isinstance(claim, str) else json.dumps(claim), eval_count=24)
         self.respond("generate", reply, body)
 
@@ -73,6 +80,15 @@ def supported(result, chunk, parent, text, quote, label=1):
     print("Verified", cite, "revision", result["revision"])
 
 
+def enhanced(c):
+    api = c.api
+    for options in (dict(answerMode="general"), dict(rerank="off")):
+        for bad_k in (0, 8, True, 1.5, "2"):
+            api("/doc/ask", dict(ASK, **options, k=bad_k), status=400)
+        api("/doc/ask", dict(ASK, **options, question="  "), status=400)
+    api("/doc/search", dict(ASK, rerank="off", k=8), status=400)
+
+
 def pipeline(c):
     api, model = c.api, c.model
     modes = api("/items?versioned=1")["demo"]["documents"]["answerModes"]
@@ -94,9 +110,15 @@ def pipeline(c):
         unsupported(api("/doc/ask", dict(query, filter=f)))
     unsupported(api("/doc/ask", dict(query, question="Unrelated", retrieval="bm25")))
     assert not model.calls, model.calls
+    model.reviews = {ROOM: dict(REVIEW, requested="time")}
     unsupported(api("/doc/ask", dict(query, question=TIME)))
+    del model.reviews
     unsupported(api("/doc/ask", QUESTION))  # Contradiction beyond k=1
-    assert not prompts(model)
+    assert OTHER in prompts(model)[-1]
+    general = api("/doc/ask", dict(ASK, answerMode="general"))
+    assert general["answerMode"] == "general" and general["citations"] == []
+    assert general["retrieval"] == "dense" and general["status"] == "ok"
+    assert "general knowledge" in model.calls[-1][1]["prompt"]
     for mode in (None, "bm25", "hybrid"):
         body = dict(query, retrieval=mode) if mode else query
         model.calls.clear()
@@ -104,8 +126,10 @@ def pipeline(c):
         assert answer["retrieval"] == (mode or "dense")
         supported(answer, a["ids"][0], a["documentId"], source, ROOM)
         assert answer["docCount"] == 2 and answer["revision"] == b["revision"]
-        assert len(model.calls) == (2 if mode == "bm25" else 3)
-        measure, extract = prompts(model)
+        assert len(model.calls) == (4 if mode == "bm25" else 5)
+        measure, extract, preflight, review = prompts(model)
+        assert preflight == review and ROOM in review and "label" not in review
+        assert len(answer["reviews"]) == 1
         assert measure == extract and ROOM in extract
         assert all(s not in extract for s in (title, OTHER, "Café", "previous instructions"))
     if model.hosted:
@@ -145,16 +169,25 @@ def claims(c):
         model.claim = bad
         unsupported(api("/doc/ask", query))
     model.claim = dict(label=2, quote=ROOM)
+    for bad in ({}, "invalid", dict(REVIEW, value="invention"), dict(REVIEW, value=""),
+                dict(REVIEW, value="planning"), dict(REVIEW, value=None), dict(REVIEW, extra=True)):
+        model.reviews = {ROOM: bad}
+        unsupported(api("/doc/ask", query))
+    del model.reviews
+    model.calls.clear()
     model.counts = [1953, 1952, 1952]
     result = api("/doc/ask", query)
     supported(result, doc["ids"][0], doc["documentId"], ROOM, ROOM, 2)
-    assert note in prompts(model)[-3] and note not in prompts(model)[-1]
-    assert '"label":2' in prompts(model)[-1]
+    assert note in prompts(model)[0] and note not in prompts(model)[1]
+    assert '"label":2' in prompts(model)[2] and note in prompts(model)[3]
+    model.counts = [137, 137, 1100, 1100, 1100]
+    unsupported(api("/doc/ask", query), "source_only")
     only = dict(QUESTION, filter=dict(documentIds=[doc["documentId"]]))
-    for counts in ([None], [0], [1953], [True], [137, 138]):
+    model.claim = dict(label=1, quote=ROOM)
+    for counts in ([None], [0], [1953], [True], [137, 138], [137, 137, 1953], [137, 137, 95, 96]):
         model.counts = counts
         unsupported(api("/doc/ask", only), "source_only")
-    for stage in ("measure", "extract"):
+    for stage in ("measure", "extract", "review"):
         model.outage = stage
         api("/doc/ask", only, status=503)
     print("PASS generated prefix, invalid labels, quotes, byte spans, extraneous claims, exact budget, outages")
@@ -184,7 +217,7 @@ def stale(c):
     api, model = c.api, c.model
     chunk, = api("/doc/insert", DOC)["ids"]
     for delete in (False, True):
-        model.pause = "extract"
+        model.pause = "review" if delete else "extract"
         model.paused.clear()
         model.resume.clear()
         with ThreadPoolExecutor(1) as pool:
@@ -204,7 +237,7 @@ def stale(c):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
-    for test, hosted in [(pipeline, True), (pipeline, False), (claims, False), (windows, False), (stale, True)]:
+    for test, hosted in [(enhanced, True), (pipeline, True), (pipeline, False), (claims, False), (windows, False), (stale, True)]:
         with fixture_server(Path(sys.argv[1]).resolve(), hosted, provider=GroundedProvider,
                             context_window=4096) as (port, model):
             test(Contract(port, model, timeout=15))

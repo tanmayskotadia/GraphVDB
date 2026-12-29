@@ -2,7 +2,7 @@
 
 Use this file to resume work. Links to the [PRD](GraphVDB-PRD-v2.md) and [implementation plan](GraphVDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
 
-**15a–15e passed on Windows.** See [grounded answers and the R3 checks](#phase-15-verification). General Ask AI remains the default. Next is **16a** for the worker contract. IVF-PQ remains experimental. The Linux container check remains open.
+**15a–15e passed on Windows.** See the [follow-up verification of grounded answers and R3](#grounded-answer-review). General Ask AI remains the default. Next is **16a** for the worker contract. IVF-PQ remains experimental. The Linux container check remains open.
 
 Earlier retrieval checks cover [14c](#phase-14c-verification), [14b](#phase-14b-verification), [14a](#phase-14a-verification), [Phase 13](#phase-13-verification), [Phase 12](#phase-12-verification), the [Phase 11 review](#phase-11-review) and the [R2 review](#phases-07-to-10-review).
 
@@ -22,7 +22,7 @@ Earlier verification covers the [Phases 00–04 audit](#phases-00-to-04-audit), 
 | --- | --- | --- | --- |
 | R1 | 06c | [Four-method release](GraphVDB-Implementation-Plan-v2.md#r1-accept-the-four-method-release) | [Pass on Windows](#phases-05-and-06-audit) · Linux unverified |
 | R2 | 07b, 08c, 09c, 10f | [Local database](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | [Pass on Windows in both modes](#phases-07-to-10-review) · Linux unverified |
-| R3 | 11e, 12e, 13e, 14e, 15e | [End-to-end RAG](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end) | [Pass on Windows with local CPU models and controlled failures](#r3-document-retrieval) · Linux and live cloud unverified |
+| R3 | 11e, 12e, 13e, 14e, 15e | [End-to-end RAG](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end) | [Pass on Windows with local CPU models and controlled failures](#grounded-answer-review) · Linux and live cloud unverified |
 | R4 | 16f, 17e, 18e, 18j, 19e, 20e | [Real CPU backends](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Not run |
 | R5 | 21a through 21h, R1 through R4 | [Reviewed evaluation](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) and [release checks](GraphVDB-Implementation-Plan-v2.md#release-verification-and-recovery) | Not run |
 
@@ -191,10 +191,10 @@ PRD [15](GraphVDB-PRD-v2.md#section18) and plan [page 27](GraphVDB-Implementatio
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [15a](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Freeze the evidence set | 12e | Pass | [Source identity](#phase-15-verification) |
-| [15b](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Check answerability and budget | 15a | Pass | [Token limits](#phase-15-verification) |
-| [15c](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Validate quotes and labels | 15b | Pass | [Claim checks](#phase-15-verification) |
-| [15d](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Reject unsupported claims | 15c | Pass | [CPU checks](#phase-15-verification) |
-| [15e](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Show grounded answers and links | 15d | Pass | [Browser checks](#phase-15-verification) |
+| [15b](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Check answerability and budget | 15a | Pass | [Token limits](#grounded-answer-review) |
+| [15c](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Validate quotes and labels | 15b | Pass | [Claim checks](#grounded-answer-review) |
+| [15d](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Reject unsupported claims | 15c | Pass | [CPU checks](#grounded-answer-review) |
+| [15e](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Show grounded answers and links | 15d | Pass | [Browser checks](#grounded-answer-review) |
 
 ## 16 Worker contract
 
@@ -1205,3 +1205,42 @@ MinGW g++ 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159. All commands below
 The isolated Windows build from the Dockerfile input list passed in `package.log`. Docker and WSL were unavailable for Linux/OpenSSL verification. Root `db.exe` matches S (SHA-256 prefix `D062625A7583D130`). The previous build is saved in `previous-db.exe`. See `fingerprints.log` for hashes.
 
 **Next is 16a.** The prerequisites 04d, 05b, 08b and 09b have passed. Start with worker capability negotiation and verify that an absent worker leaves native search and document Q&A available.
+
+## Grounded answer review
+
+**29 December 2026 · Windows.** The first pass on `fdf8d0c` missed two kinds of false positives. A competing booking could disappear when the sentence also contained a time or day. A rejection or cancellation could leave the original sentence looking valid. This review supersedes the earlier support check for 15d and R3. The code and test tree before the tracker update is `0f49975bf5d84ee42859c2dcc9d592a6aaf41f73`. Local logs and the staged patch are in `build/evidence/grounding-review/`.
+
+The [evidence check](../../document_grounding.h) no longer selects answers by a fixed list of topics. It screens original text for instructions and qualifications. Only complete sentences from the top k results can supply a quote. The [server](../../main.cpp) asks the CPU generator to extract the specific value in a separate request for each candidate, without showing its earlier choice. A competing value in the filtered shortlist can veto an answer even outside k. Every prompt uses the model's own preflight. The server returns sources only if it cannot complete the review within budget.
+
+### Controlled checks
+
+| Check | Observed behavior |
+| --- | --- |
+| [API](../../tests/grounded_api.py) | Explicit general and reranking options enforce integer k from 1 to 5. Enhanced general answers have empty citations. Legacy calls keep the original prompt. Empty intersections skip generation. |
+| [Evidence](../../tests/document_tests.cpp) | Overlapping chunks cannot create duplicate citations. Invalid labels, a prefix, a partial number, a question echo, a mismatched detail or an invented value cannot establish support. |
+| Faults | Unknown counts, overflow and a changed token count return sources only. Review outages return 503. An edit during selection or deletion during review returns 409. The original BM25 whitespace search still returns an empty list. |
+| [Chrome](../../tests/grounded_browser.py) | Local and static pages handle duplicate titles, Enter and Space, hostile markup, modified spans, late deletion and service failures. The page reads labels, hints and default retrieval from server capabilities. |
+
+### Real CPU checks
+
+- [The API run](../../tests/grounded_cpu.py) used Ollama with `llama3.2` and `nomic-embed-text` reporting zero VRAM, and MiniLM on ONNX Runtime's CPU provider. The original booking and each timed or dated alternative worked separately. Both pairs abstained at k = 1 and 2. The 27 additional checks returned nine expected exact quotes and 18 expected abstentions, including rejected proposals, a rumor, a cancellation and a retraction. Other checks covered generated context, embedded instructions, real prompt overflow and a stopped scorer.
+- The Chrome run imported the page 27 text with metadata and used the returned document ID, category, hybrid retrieval, brute force and preferred reranking. Reranking ran on the CPU. Enter opened the exact sentence at bytes [0, 84). Asking for the missing time removed the link and displayed insufficient evidence.
+- These are focused synthetic checks. The same model performs selection and review. The English text filters can reject valid complex sentences, and conflicts outside the shortlist may go unseen. General Ask AI stays the default. Linux container execution and live hosted inference remain unverified.
+
+### Review evidence
+
+Run from the repository root. In the commands below, `P` is the Python interpreter from the reranker environment and `S` is the freshly built server. The local package build used only the C++ inputs listed by the Dockerfile.
+
+| Command | Local log |
+| --- | --- |
+| `python -X utf8 -u tests/phase00.py` | `regression-final.log` and `offline-resume.log` for native, HTTP, B1/B2, legacy, controlled model and hosted adapter checks |
+| `python -X utf8 -u tests/phase01.py --channel chrome` | `browser-final.log` for the local and static pages with controlled replies |
+| `P -X utf8 -u tests/grounded_cpu.py S` | `grounded_cpu-packaged.log` for the isolated Windows build |
+| `python tests/grounded_browser.py S --channel chrome --scorer-python P` | `packaged-browser.log` for the page 27 example using installed models |
+| `npm test` and `python tests/phase05.py` | `npm-final.log` with 21 passes and `benchmark.log` for metrics, filtering and replay |
+
+Additional runs in `hybrid_cpu.log`, `context_cpu.log`, `reranker_cpu.log` and `reranker_eval.log` covered retrieval modes, original spans, cross-encoder scoring and 12 paired retrieval cases. The first full regression run caught a change to blank BM25 search. Restricting blank-question validation to enhanced answers restored that behavior. The direct check is in `package-contract.log`.
+
+The final offline run used `phase00-fsgeyxqw/`. A paused scorer returned the required HTTP 503 but missed the expected timeout wording once while other CPU checks were running. Repeating the scorer suite on the same binary after the CPU checks passed the timeout and recovery assertions. The remaining API checks resumed in the same build directory. No timeout or assertion was relaxed.
+
+Local `db.exe` matches the tested package executable (SHA-256 prefix `D7455F5565C2B928`). The previous Windows executable is saved as `previous-db.exe` in the review evidence directory. See `fingerprints.log` for hashes.

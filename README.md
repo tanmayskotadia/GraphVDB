@@ -431,7 +431,7 @@ The default local setup uses Ollama to generate 768-dimensional embeddings.
 
 **General answer** is the default and may use general knowledge. Choose **Answer from my documents** for a direct quote. Click the number after the answer or focus it and press Enter or Space to highlight the sentence in its original chunk. You can change the filters and retry the same question.
 
-This first version supports simple English questions about a single detail, such as a room, time or definition. It can miss valid answers, especially paraphrases. Conflicting or incomplete evidence leads to an abstention. Check the passage before relying on an answer.
+Ask for one specific detail in English. The model selects a sentence and checks the requested detail in a separate pass. It can miss paraphrases and complex sentences, or overlook a contradiction. Check the highlighted text before relying on an answer.
 
 **Semantic (classic)** keeps the original behavior. With the default local models, retrieval works as follows.
 ```
@@ -637,11 +637,13 @@ Send `answerMode` only to `POST /doc/ask`. Omitting it keeps the general prompt.
 
 On `status: "ok"`, `answer` is one original sentence. Its entry in `citations` carries the numeric `label`, `documentId`, `chunkId`, exact `quote` and half-open UTF-8 byte range in the parent document. Match the label to a returned context and use the response's instance and revision to open that chunk. Subtract the chunk's `startByte` before slicing its bytes locally.
 
+Only the top k results can supply the answer. The server also checks competing sentences in the filtered retrieval shortlist, including those outside the displayed results. It screens for qualifications and embedded instructions, then asks the same CPU model to extract the requested value from each candidate without seeing its initial choice. The selected sentence must contain the value. Disagreement or an invalid review blocks the answer. This adds model calls and does not verify facts outside the retrieved text.
+
 - `insufficient_evidence` returns an empty answer and no citations. The model cannot fill gaps from general knowledge.
-- `source_only` returns passages when the input or complete output cannot be verified. The generator measures the templated prompt with a discarded one-token request, then reserves 96 of 2,048 tokens for extraction. Longer prompts can lose whole secondary excerpts. The hosted gateway separately limits prompts to 32,000 characters.
+- `source_only` returns passages when the model budget or output cannot be verified. Every selection and review measures the templated prompt with a discarded one-token request and reserves 96 of 2,048 tokens for output. The selection prompt can drop whole lower-overlap sentences while keeping the original labels. Review inputs together have a 2,048-token budget. The response reports token counts for selection and each entry in `reviews`. The hosted gateway separately limits prompts to 32,000 characters.
 - HTTP 409 means the sources changed. HTTP 503 means a required service failed.
 
-The hosted path needs the updated gateway and CPU model image to report token counts. For local verification with installed Ollama models and the [reranker environment](#optional-local-cpu-reranking), run `& $python tests/grounded_cpu.py .\db.exe`. The regular API and browser suites use loopback doubles.
+The hosted path needs the updated gateway and CPU model image to report token counts. For local verification with installed Ollama models and the [reranker environment](#optional-local-cpu-reranking), run `& $python tests/grounded_cpu.py .\db.exe`. With Playwright and Chrome installed, run `python tests/grounded_browser.py .\db.exe --channel chrome --scorer-python $python` to exercise the real UI and models. The regular API and browser suites use loopback doubles.
 
 ### Example: Search via curl
 
