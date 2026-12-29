@@ -127,6 +127,9 @@ static void disconnected() {
         }
     }
     assert(rejected);
+    auto partial = db.execute(q, true);
+    assert(partial.methods.size() == 4 && !partial.methods[2].error.empty());
+    assert(!partial.methods[2].buildRequired && partial.methods[0].hits.size() == 5);
     q.settings = {};
     auto old = db.execute(q, false).methods.front();
     assert(old.graph->buildId == valid.buildId && old.hits.size() == 5);
@@ -147,6 +150,11 @@ static void sweep() {
     q.metric = "euclidean";
     auto requiresBuild = [&] {
         try { db.execute(q, false); assert(false); } catch (const VectorDB::GraphRequired&) {}
+        auto comparison = db.execute(q, true);
+        assert(comparison.methods.size()==4 && comparison.methods[2].buildRequired &&
+               comparison.methods[3].buildRequired);
+        assert(comparison.methods[0].hits.size()==5 &&
+               ids(comparison.methods[0])==ids(comparison.methods[1]));
         q.algo = "bruteforce";
         assert(db.execute(q, false).methods.front().hits.size() == 5);
         q.algo = "hnsw";

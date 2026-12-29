@@ -132,6 +132,9 @@ class Shuffled(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.last = request
+        if self.server.disconnect:
+            self.close_connection = True
+            return
         if self.server.pause:
             self.server.started.set()
             self.server.wait_expired = not self.server.release.wait(5)
@@ -153,6 +156,7 @@ class Shuffled(BaseHTTPRequestHandler):
 def shuffled(binary):
     with serving(Shuffled) as server:
         server.pause, server.wait_expired, server.invalid, server.metadata = False, False, {}, {}
+        server.disconnect = False
         server.started, server.release = Event(), Event()
         settings = dict(port=server.server_port, timeoutMs=500)
         with application(binary, settings) as c:
@@ -205,6 +209,11 @@ def shuffled(binary):
                 c.expect(fallback["rerank"]["status"], "fallback", "no false success")
                 c.expect("model" in fallback["rerank"], False, "no model on failure")
             server.metadata = {}
+            server.disconnect = True
+            result = c.api("/doc/search", preferred)
+            c.expect(result["contexts"], prior["contexts"], "disconnect retains all five results")
+            c.expect("unavailable" in result["rerank"]["reason"], True, "early disconnect is not a timeout")
+            server.disconnect = False
             for mode in ("prefer", "require"):
                 server.pause = True
                 server.started.clear()

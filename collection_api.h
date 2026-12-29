@@ -238,6 +238,7 @@ inline Json ranked(const Read& read, const Method& method, const Ranking& result
                 {"status","ok"},{"latencyUs",result.us},{"exact",method.algorithm != "hnsw"},
                 {"results",Json::array()}};
     querySelection(row,read);
+    row["fullTraversal"] = method.algorithm == "kdtree" && KDTree::fullTraversal(distanceFor(read.metric));
     row.update(coverage(read.k,read.eligibleCount(),result.hits.size(),result.budget));
     if (!read.eligibleCount()) {
         row["exact"]=true;
@@ -366,8 +367,10 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
             if (method.algorithm == "bruteforce") rows.push_back(ranked(read,method,reference,&reference));
             else rows.push_back(ranked(read,method,read.run(method),&reference));
         } catch (const Error& e) {
-            if (e.status!=409 && e.code!="compact_read" &&
-                !((method.algorithm=="ivfflat" || method.algorithm=="ivfpq") && e.field=="metric")) throw;
+            // Settings can be valid JSON but incompatible with a particular
+            // pinned build. Keep the successful rows in the same comparison.
+            if (e.status!=409 && e.code!="compact_read" && e.field!="buildId" &&
+                e.field!="nprobe" && e.field!="shortlist" && e.field!="metric") throw;
             auto row = errorBody(e);
             row["algorithm"] = method.algorithm;
             row["status"] = "error";

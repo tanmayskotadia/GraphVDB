@@ -66,7 +66,7 @@ struct Evidence {
             R"(\b(ignore|disregard|instructions?|prompt|assistant|system|instead|reply|output|pretend|say|answer|respond|print|return|write|tell|override)\b|<\|)",
             std::regex::icase);
         static const std::regex qualification(
-            R"(\b(no|not|never|neither|without|unknown|unspecified|unconfirmed|unavailable|could|might|maybe|if|formerly|previously|cancelled|canceled|pending|unclear|unassigned|undecided|false|incorrect|wrong|rejected|withdrawn|revoked|unverified|rumou?r|tentative|proposed|obsolete|superseded|denied|retracted|outdated|invalid|mistake|correction)\b|n't\b)",
+            R"(\b(no|not|never|neither|without|cannot|unknown|unspecified|unconfirmed|unavailable|could|might|may\s+be|maybe|if|formerly|previously|cancelled|canceled|pending|unclear|unassigned|undecided|false|incorrect|wrong|rejected|withdrawn|revoked|unverified|rumou?r|tentative|proposed|obsolete|superseded|denied|retracted|outdated|invalid|mistake|correction)\b|n't\b)",
             std::regex::icase);
         static const std::regex compound(R"(\b(or|but|and|except)\b|[,;])",std::regex::icase);
         bool complete = true;
@@ -160,6 +160,25 @@ struct Evidence {
             return std::nullopt;
         const auto requested = retrieval::tokenize(obj["requested"].get<std::string>());
         const auto provided = retrieval::tokenize(obj["provided"].get<std::string>());
+        // A model can repeat the full question as "requested" or give the
+        // same incorrect type twice. Reject a location offered as a time
+        // (and vice versa) even when the quote and label are genuine.
+        static const std::regex temporal(R"(\b(when|time|date|day|hour)\b)",std::regex::icase);
+        static const std::regex location(R"(\b(where|room|place|location|venue|address)\b)",std::regex::icase);
+        auto type = [](const std::string& text) {
+            return int(std::regex_search(text,temporal)) - int(std::regex_search(text,location));
+        };
+        const int expected = type(question);
+        if (expected && type(obj["provided"].get_ref<const std::string&>()) == -expected) return std::nullopt;
+        // A reviewer can also mislabel both fields as "time". Check the
+        // extracted span itself, even when the sentence contains both facts.
+        static const std::regex asksTime(R"(\b(what|which)\s+time\b)",std::regex::icase);
+        static const std::regex asksDate(R"(\b(what|which)\s+(date|day)\b)",std::regex::icase);
+        static const std::regex clock(
+            R"(\b(noon|midnight|midday|([01]?[0-9]|2[0-3]):[0-5][0-9]([ap]\.?m)?|(0?[1-9]|1[0-2])\s*([ap]\.?m|o'clock))\b)",
+            std::regex::icase);
+        if (std::regex_search(question,asksTime) && !std::regex_search(value,clock)) return std::nullopt;
+        if (std::regex_search(question,asksDate) && std::regex_search(value,clock)) return std::nullopt;
         // A reviewer can restate the question or qualify the type with the
         // subject. Otherwise require agreement on the type of information.
         if (requested.empty() || provided.empty() ||

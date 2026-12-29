@@ -112,7 +112,12 @@ def pipeline(c):
     assert not model.calls, model.calls
     model.reviews = {ROOM: dict(REVIEW, requested="time")}
     unsupported(api("/doc/ask", dict(query, question=TIME)))
+    model.reviews = {ROOM: dict(REVIEW, requested=TIME)}
+    unsupported(api("/doc/ask", dict(query, question=TIME)))
+    model.reviews = {ROOM: dict(REVIEW, requested="time", provided="time", value="47")}
+    unsupported(api("/doc/ask", dict(query, question=TIME)))
     del model.reviews
+    unsupported(api("/doc/ask", dict(query, question=TIME)))  # Both reported types incorrectly say room.
     unsupported(api("/doc/ask", QUESTION))  # Contradiction beyond k=1
     assert OTHER in prompts(model)[-1]
     general = api("/doc/ask", dict(ASK, answerMode="general"))

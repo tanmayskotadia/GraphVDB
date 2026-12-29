@@ -361,6 +361,8 @@ test('A workspace replacement after a failed refresh cannot silently reuse a sto
   ctx.fetch=()=>Promise.reject(new Error('Offline'));
   await run('loadItems()');
   assert.equal(element('sourceId').value,'1');
+  assert.equal(run('pcaPoints.length'),0);
+  assert.equal(run('allItems.length'),0);
   ctx.fetch=()=>json({...version,instanceId:'another-workspace',items,hnswDefaults,demo});
   await run('loadItems()');
   assert.equal(element('sourceId').value,'');

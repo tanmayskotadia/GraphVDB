@@ -1221,7 +1221,6 @@ public:
         // HNSW may need one extra candidate to replace an excluded hit.
         const int graphCount = q.k + (!q.category && q.excludeId != 0);
         const int breadth = std::max(graphCount, q.efSearch);
-        const Build* build = !empty && (compare || q.algo == "hnsw") ? &resolveGraph(q) : nullptr;
         auto run = [&](const std::string& method) {
             SearchOut out{};
             out.algo = method;
@@ -1237,6 +1236,7 @@ public:
                 return;
             }
             out.exact = method == "ivfflat" ? q.nprobe == nlist : method != "hnsw";
+            const Build* build = method == "hnsw" ? &resolveGraph(q) : nullptr;
             if (method == "ivfflat") out.ivf = resolveIVF(q, nlist);
             using Clock = std::chrono::steady_clock;
             const auto& v = result.vector;
@@ -1276,19 +1276,23 @@ public:
         if (compare) {
             run("bruteforce");
             run("kdtree");
-            run("hnsw");
-            if (IVFFlat::supports(q.metric)) {
+            // Build errors belong only to the affected comparison row. Keep
+            // the reference and other indexes available on the same revision.
+            auto compareIndex = [&](const std::string& algorithm) {
                 auto unavailable = [&](const char* message, bool needsBuild) {
                     SearchOut failed{};
-                    failed.algo = "ivfflat";
+                    failed.algo = algorithm;
                     failed.error = message;
                     failed.buildRequired = needsBuild;
                     result.methods.push_back(std::move(failed));
                 };
-                try { run("ivfflat"); }
+                try { run(algorithm); }
                 catch (const std::invalid_argument& e) { unavailable(e.what(),false); }
+                catch (const InvalidGraph& e) { unavailable(e.what(),false); }
                 catch (const GraphRequired& e) { unavailable(e.what(),true); }
-            }
+            };
+            compareIndex("hnsw");
+            if (IVFFlat::supports(q.metric)) compareIndex("ivfflat");
         } else run(q.algo);
         // Report overlap outside the timer, against the same locked revision.
         if (compare || q.algo == "ivfflat" || q.category || empty) {

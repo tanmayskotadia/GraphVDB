@@ -343,6 +343,10 @@ def run_page(browser, port, folder, static=None):
             expect(stats).to_contain_text(f"{limit + 1} vectors")
             compare.click()
             expect(loc("#buildGraph")).to_be_visible()
+            expect(bars).to_have_count(2)
+            expect(loc("#benchBars .bfill")).to_have_count(2)
+            expect(loc("#benchBars")).to_contain_text("HNSW")
+            assert "hnswUs" not in queries[-1][1] and "ivfflatUs" not in queries[-1][1]
             loc('[data-algo="bruteforce"]').click()
             assert submit(search, 5)["exact"]
             expect(loc("#buildGraph")).to_be_hidden()
@@ -353,6 +357,45 @@ def run_page(browser, port, folder, static=None):
         raise
     finally:
         (folder / f"{label}-queries.json").write_text(json.dumps(queries, indent=2), "utf-8")
+        page.context.close()
+
+
+def responsive_demo(browser, port, folder):
+    page = browser.new_page(viewport={"width": 1024, "height": 720})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    origin = f"http://127.0.0.1:{port}"
+    loc = page.locator
+    try:
+        page.route("**/status", lambda r: r.fulfill(json={"ollamaAvailable": False}))
+        page.route("**/items?versioned=1", lambda r: r.abort(), times=1)
+        page.goto(origin)
+        expect(loc("#refreshDemo")).to_be_visible()
+        loc("#refreshDemo").click()
+        expect(loc("#statsLabel")).to_contain_text("20 vectors")
+        expect(loc("body")).to_have_css("background-color", "rgb(0, 0, 0)")
+        expect(loc('#queryActions .btn-s').first).to_be_in_viewport(ratio=1)
+        page.set_viewport_size({"width": 360, "height": 740})
+        loc("#examples button").first.click()
+        expect(loc("#latency")).to_be_in_viewport()
+        expect(loc("#results .rcard")).to_have_count(5)
+        expect(loc("#queryKey")).to_be_visible()
+        loc("#returnToSearch").click()
+        expect(loc("#qInput")).to_be_in_viewport()
+        loc("#searchTab").press("ArrowRight")
+        expect(loc("#docTitle")).to_be_in_viewport()
+        expect(loc("#scatter")).to_be_hidden()
+        loc("#docsTab").press("End")
+        expect(loc("#ragTab")).to_be_focused()
+        expect(loc("#ragQuestion")).to_be_in_viewport()
+        loc("#ragTab").press("Home")
+        expect(loc("#scatter")).to_be_visible()
+        expect(loc("#qInput")).to_be_in_viewport()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors, errors
+        page.screenshot(path=folder / "mobile-search.png", full_page=True)
+        print("PASS initial offline retry, laptop actions, mobile tabs, search and keyboard navigation")
+    finally:
         page.context.close()
 
 
@@ -433,6 +476,7 @@ def main():
         print("Chromium", browser.version)
         try:
             with vector_server(server) as port:
+                responsive_demo(browser, port, folder)
                 run_page(browser, port, folder)
             alternate_demo(browser,server,folder)
             run_snapshots(browser,server,folder)

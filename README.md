@@ -1,8 +1,8 @@
-# VectorDB — Build a Vector Database from Scratch in C++
+# GraphVDB — Vector search and document Q&A in C++
 
 **[Open GraphVDB](https://graphvdb.vercel.app)** · [Backend health](https://graphvdb-api.onrender.com/healthz)
 
-A demo search works as soon as Render is awake. To try document Q&A, add a title and some text under **Documents**, click **Embed & Insert**, then switch to **Ask AI**. The first request after an idle period can take longer while the services start.
+A demo search works as soon as Render is awake. To try document Q&A, add a title and some text under **Documents**, click **Embed and insert**, then switch to **Ask AI**. The first request after an idle period can take longer while the services start.
 
 Use non-sensitive sample text in the hosted demo. The browser sends your text to Render, which calls a server-side Vercel function to reach AWS SageMaker. Each browser tab uses a random session key. Documents and custom vectors are held in memory and can disappear when Render sleeps, restarts, or deploys. The server expires inactive sessions after 30 minutes. Keep a separate copy of your documents.
 
@@ -47,10 +47,11 @@ Implements **HNSW**, **KD-Tree**, **Brute Force** and **IVF-Flat** search algori
 |---|---|
 | **4 search algorithms** | Compare Brute Force, KD-Tree, HNSW and IVF-Flat on the same query and inspect recall, misses and latency |
 | **3 Distance Metrics** | Cosine distance, Euclidean distance, Manhattan distance |
-| **16D Demo Vectors** | 20 pre-loaded semantic vectors across 4 categories (CS, Math, Food, Sports) |
-| **2D PCA Scatter Plot** | Live visualization of semantic space — watch clusters form |
+| **16D Demo Vectors** | 20 starter vectors across four categories, with deterministic keyword queries |
+| **2D PCA Scatter Plot** | Project the query and records onto the same axes and replay search decisions |
+| **Local collections** | Import numeric vectors, filter by category, save snapshots and experiment with IVF-PQ |
 | **Real Document Embedding** | Paste any text → Ollama embeds it with `nomic-embed-text` (768D) |
-| **RAG Pipeline** | Search documents by meaning, keywords or both, then ask the model about the matching passages |
+| **RAG Pipeline** | Search by meaning, keywords or both, optionally rerank on CPU and open cited passages |
 | **Full REST API** | CRUD endpoints: insert, delete, search, benchmark, hnsw-info |
 
 ---
@@ -76,7 +77,7 @@ Ollama (llama3.2)                  ← reads retrieved chunks, generates an answ
 Answer
 ```
 
-**HNSW (Hierarchical Navigable Small World)** is the same algorithm used by Pinecone, Weaviate, Chroma, and Milvus. It builds a multilayer graph where each layer is progressively sparser — searches start at the top layer and zoom in, achieving O(log N) complexity instead of O(N) for brute force.
+**HNSW (Hierarchical Navigable Small World)** builds a multilayer graph. Search starts in the sparse upper layers and explores nearby candidates at the base. The graph settings and data distribution affect how much work it saves and which neighbors it misses. Use Compare to check the results against Brute Force.
 
 ---
 
@@ -365,13 +366,15 @@ g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto
 
 ## Using the Application
 
-### Tab 1: Search (Demo Vectors)
+### Vector search and results
+
+On smaller screens, use the **Search**, **Documents** and **Ask AI** tabs at the top. Search moves to the results automatically. Tap **Search** again to return to the controls. On a keyboard, use the arrow keys, Home or End while a tab has focus.
 
 1. Choose **Keywords**, **16 coordinates** or **Use stored vector**. Try `binary tree`, enter 16 comma- or space-separated numbers, or choose an ID. Keywords ignore capitalization and repeated whitespace.
 2. Optionally select a category and an ID to exclude. Categories come from the current records. A stored vector can supply the query even if its ID falls outside the filter.
 3. Choose **HNSW**, **KD-Tree**, **Brute Force** or **IVF-Flat**. Set the distance metric and the number of neighbors. Lower distances are closer.
 4. Click **Search** to see the query coordinates, revision, method and ranked IDs. Changing the slider reuses the vector and reruns the active action.
-5. Click **Compare All Algos** to see compatible rankings, recall, missed IDs and timings for the same query and data. The selected method supplies the detailed cards. After a write or a version conflict, run a new search or comparison.
+5. Click **Compare all algorithms** to see compatible rankings, recall, missed IDs and timings for the same query and data. The selected method supplies the detailed cards. If an index needs a build, the other methods still show their results. After a write or a version conflict, run a new search or comparison.
 
 Brute Force and KD-Tree return exact results for all three metrics. They rank by distance, then by smaller ID on a tie. Both skip the excluded ID before ranking and return all eligible records when fewer than k remain. HNSW is approximate and remains the default.
 
@@ -419,7 +422,7 @@ The default local setup uses Ollama to generate 768-dimensional embeddings.
 
 1. Type a title (e.g., `Operating Systems Notes`)
 2. Paste any text — lecture notes, textbook paragraphs, Wikipedia articles
-3. Click **⚡ EMBED & INSERT**
+3. Click **Embed and insert**
 4. Long documents are automatically split into overlapping 250-word chunks
 5. The server validates every chunk's embedding before storing the batch in the document collection. A failed embedding leaves the collection unchanged.
 
@@ -427,11 +430,11 @@ The default local setup uses Ollama to generate 768-dimensional embeddings.
 
 1. Make sure you have inserted some documents in Tab 2 first
 2. Type a question about your documents
-3. Click **🤖 ASK AI**
+3. Click **Ask AI**
 
 **General answer** is the default and may use general knowledge. Choose **Answer from my documents** for a direct quote. Click the number after the answer or focus it and press Enter or Space to highlight the sentence in its original chunk. You can change the filters and retry the same question.
 
-Ask for one specific detail in English. The model selects a sentence and checks the requested detail in a separate pass. It can miss paraphrases and complex sentences, or overlook a contradiction. Check the highlighted text before relying on an answer.
+Ask for one specific detail in English. The model selects a sentence and checks the requested detail in a separate pass. For a “what time” question, the extracted value must include a recognizable time such as `08:45`, `9 AM` or `noon`. This can reject a valid answer written in words. The model can also miss paraphrases or overlook a contradiction. Check the highlighted text before relying on an answer.
 
 **Semantic (classic)** keeps the original behavior. With the default local models, retrieval works as follows.
 ```
@@ -535,7 +538,7 @@ The demo rejects malformed requests with HTTP 400, missing IDs with 404 and stal
 
 ### Local collection API
 
-Use JSON bodies. `GET /collections` returns the catalog, supported algorithms, metrics and defaults. Create with `POST /collections` and a body such as `{"name":"demo2","dimension":2,"source":"fixture","metric":"euclidean"}`. Use the returned `collectionId` for the base path `/collections/{collectionId}`. Names must be unique in a workspace.
+Use JSON bodies. `GET /collections` returns the catalog, supported algorithms, labels, metrics, `defaultAlgorithm` and `hnswDefaults`. Create with `POST /collections` and a body such as `{"name":"demo2","dimension":2,"source":"fixture","metric":"euclidean"}`. Use the returned `collectionId` for the base path `/collections/{collectionId}`. Names must be unique in a workspace.
 
 Include the last returned `instanceId` and `revision` at the top level of every request body below, including DELETE. The GET routes need no body. Retrieve fresh state on a conflict. A new instance invalidates older handles even at an equal revision.
 
@@ -576,7 +579,7 @@ The snapshot includes ready and building recipes for the saved revision. Trainin
 
 Each successful batch, replacement or delete advances the revision once. Explicit positive IDs must exceed the previous high-water mark. Automatic IDs follow any explicit IDs reserved in that batch. Inputs must fit finite float32 coordinates at the declared dimension. Cosine rejects zero vectors, including during builds on data originally stored with another metric.
 
-Build requests wait for completion while other clients can read status and publish changes. Only a validated build matching the current instance and revision can become Ready. A failed build reports a message. An earlier compatible build stays usable. Queries without a build ID select the latest ready match for the algorithm and metric.
+Build requests wait for completion while other clients can read status and publish changes. Only a validated build matching the current instance and revision can become Ready. A failed build reports a message. An earlier compatible build stays usable. Queries without a build ID select the latest ready match for the algorithm and metric. In Collections, Search and Compare send the HNSW build ID matching the displayed metric, M, construction breadth and seed. If the settings need a new build, select **Build index**. Changing only `efSearch` reuses the graph.
 
 Invalid input returns 400, missing resources 404 and stale versions, duplicate names or unavailable builds 409. Errors include `code`, `field` and `message`. Compare keeps successful rows and reports missing builds per method. See [the executable API examples](tests/collection_api.py).
 

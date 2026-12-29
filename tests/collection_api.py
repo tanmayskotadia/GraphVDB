@@ -128,6 +128,10 @@ def run(port):
     assert search(stamp, "kdtree", 409)["code"] == "build_unavailable"
     assert compare(stamp)[1]["status"] == "error"
     tree = build(stamp)
+    angular_tree = build(stamp, metric="cosine")
+    angular_result = search(stamp,"kdtree",metric="cosine",vector=[1,0])
+    assert angular_result["fullTraversal"] and angular_result["buildId"] == angular_tree
+    assert not search(stamp,"kdtree")["fullTraversal"]
     graph = build(stamp, "hnsw", M=4, efConstruction=10)
     for result, algorithm in zip(compare(stamp), ["bruteforce","kdtree"]):
         assert version(result) == stamp and result["algorithm"] == algorithm
@@ -138,6 +142,12 @@ def run(port):
     assert search(stamp, "hnsw", efSearch=1)["effectiveEfSearch"] == 2
     assert search(stamp, "hnsw", buildId=graph)["buildId"] == graph
     search(stamp, "hnsw", 400, buildId=tree)
+    partial = call("POST", base+"/compare", dict(stamp, vector=[0,0], k=2, metric="euclidean",
+                   methods=[dict(algorithm="bruteforce"), dict(algorithm="hnsw",buildId=tree),
+                            dict(algorithm="ivfflat",nprobe=3), dict(algorithm="kdtree")]))["methods"]
+    assert partial[0]["results"] == partial[3]["results"] and len(partial[0]["results"]) == 2
+    assert [r["field"] for r in partial[1:3]] == ["buildId","nprobe"]
+    assert all(r["status"] == "error" and "latencyUs" not in r for r in partial[1:3])
     search(stamp, "kdtree", 400, metric="manhattan", buildId=tree)
     search(stamp, "unknown", 400)
     search(stamp, "bruteforce", 400, sourceId=1)
@@ -164,7 +174,7 @@ def run(port):
     assert partial[1]["code"] == "stale_build"
     builds = call("GET",base+"/indexes")["indexes"]
     assert {b["buildId"]: b["state"] for b in builds} == {
-        tree:"Stale", graph:"Stale", ivf:"Stale", angular:"Stale", failed["buildId"]:"Failed"}
+        tree:"Stale", angular_tree:"Stale", graph:"Stale", ivf:"Stale", angular:"Stale", failed["buildId"]:"Failed"}
     assert build(version(second)) != tree
     assert [r["id"] for r in compare(version(second))[1]["results"]] == [2,1]
     assert ivf_compare(version(second),[(2,3),(1,4)],2) is None

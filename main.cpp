@@ -434,7 +434,10 @@ static retrieval::PairScorer localPairScorer() {
         if (payload.size() > maxBytes) throw ScoringError("The passage scoring request is too large.");
 
         httplib::Client client("127.0.0.1", port);
-        auto budget = duration_cast<milliseconds>(end - steady_clock::now());
+        // httplib reports a timeout before the response line as Error::Read.
+        // Round the socket wait up so it cannot expire just before our deadline
+        // and look like an early disconnect. The deadline still gates results.
+        const auto budget = std::chrono::ceil<milliseconds>(end - steady_clock::now());
         if (budget.count() <= 0) throw ScoringError("Passage scoring timed out.");
         client.set_connection_timeout(budget);
         client.set_read_timeout(budget);
