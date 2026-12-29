@@ -40,7 +40,7 @@ inline bool validHandle(const std::string& id) {
 }
 
 // CRC-32/ISO-HDLC over the payload. All integers and IEEE float bits are little-endian.
-inline std::uint32_t checksum(const Bytes& bytes) {
+inline std::uint32_t updateCrc(std::uint32_t crc, const unsigned char* data, size_t size) {
     static const auto table=[]{
         std::array<std::uint32_t,256> t{};
         for (unsigned i=0;i<t.size();++i) {
@@ -50,9 +50,12 @@ inline std::uint32_t checksum(const Bytes& bytes) {
         }
         return t;
     }();
-    std::uint32_t crc=UINT32_MAX;
-    for (size_t i=prefix;i<bytes.size();++i) crc=(crc>>8)^table[(crc^bytes[i])&255];
-    return ~crc;
+    for (size_t i=0;i<size;++i) crc=(crc>>8)^table[(crc^data[i])&255];
+    return crc;
+}
+
+inline std::uint32_t checksum(const Bytes& bytes) {
+    return ~updateCrc(UINT32_MAX,bytes.data()+prefix,bytes.size()-prefix);
 }
 
 struct Writer {

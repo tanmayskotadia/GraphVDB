@@ -174,6 +174,14 @@ public:
         return current;
     }
 
+    // Only the final handle swap runs under this lock. File and worker I/O stay outside.
+    template<class Publish>
+    void publishIfCurrent(const Version& expected, Publish publishHandle) const {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(expected);
+        publishHandle();
+    }
+
     void validate(const std::vector<float>& v, const std::string& distance) const {
         try { validateVector(v, dimension); }
         catch (const std::invalid_argument& e) { invalid("vector", e.what()); }

@@ -18,6 +18,7 @@ from collection_browser import run_collections, run_overlay, run_sources
 from trace_browser import run_replay
 from filter_browser import demo_filters, collection_filters
 from snapshot_browser import run_snapshots
+from worker_browser import run_worker
 from ivfpq_browser import run_pq
 from context_browser import run_context
 from grounded_browser import run_grounded
@@ -480,6 +481,7 @@ def main():
                 run_page(browser, port, folder)
             alternate_demo(browser,server,folder)
             run_snapshots(browser,server,folder)
+            run_worker(browser,server,folder)
             with fixture_server(fixture, True) as (port, model):
                 run_page(browser, port, folder, html)
                 assert not model.calls, "Unexpected provider request"

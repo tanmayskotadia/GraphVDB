@@ -12,3 +12,4 @@ reranker/
 tests/
 INTERVIEW_GUIDE.md
 .github/
+workers/

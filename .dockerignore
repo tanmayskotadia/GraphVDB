@@ -13,3 +13,6 @@
 !collection_api.h
 !json.hpp
 !demo.json
+!collection_json.h
+!adapters/
+!adapters/*.h

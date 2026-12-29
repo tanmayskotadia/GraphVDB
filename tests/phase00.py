@@ -33,7 +33,7 @@ def build(folder, name, source, *, server=False):
 
 @contextmanager
 def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None, context_window=0,
-                  reranker=None):
+                  reranker=None, worker=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -49,6 +49,11 @@ def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None,
         env["OLLAMA_URL"] = f"http://127.0.0.1:{model_port}"
     env.pop("GRAPHVDB_RERANK_PORT", None)
     env.pop("GRAPHVDB_RERANK_TIMEOUT_MS", None)
+    for key in list(env):
+        if key.startswith("GRAPHVDB_WORKER_"):
+            del env[key]
+    if worker:
+        env.update({f"GRAPHVDB_WORKER_{key}": str(value) for key, value in worker.items()})
     if reranker:
         env["GRAPHVDB_RERANK_PORT"] = str(reranker["port"])
         env["GRAPHVDB_RERANK_TIMEOUT_MS"] = str(reranker["timeoutMs"])
@@ -93,6 +98,7 @@ def main():
         run(sys.executable, "tests/collection_api.py", str(port))
         run(sys.executable, "tests/trace_api.py", str(port))
         run(sys.executable, "tests/filter_api.py", str(port))
+    run(sys.executable, "-u", "tests/worker_api.py", server)
     run(sys.executable, "tests/snapshot_api.py", server)
     run(sys.executable, "tests/ivfpq_api.py", server)
     run(sys.executable, "-u", "tests/reranker_api.py", server)

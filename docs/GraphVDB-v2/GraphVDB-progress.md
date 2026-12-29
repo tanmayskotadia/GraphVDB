@@ -2,7 +2,9 @@
 
 Use this file to resume work. Links to the [PRD](GraphVDB-PRD-v2.md) and [implementation plan](GraphVDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
 
-**15a–15e passed on Windows.** See the [follow-up verification of grounded answers and R3](#grounded-answer-review). General Ask AI remains the default. Next is **16a** for the worker contract. IVF-PQ remains experimental. The Linux container check remains open.
+**16a–16f passed on Windows.** See [worker verification](#local-cpu-worker-verification). Next is **17a** to verify Faiss CPU support. The local fixture verifies the protocol. R4 still needs real engines. Linux container verification remains open.
+
+[Grounded answers and R3](#grounded-answer-review) passed on Windows. General Ask AI remains the default. IVF-PQ remains experimental.
 
 Earlier retrieval checks cover [14c](#phase-14c-verification), [14b](#phase-14b-verification), [14a](#phase-14a-verification), [Phase 13](#phase-13-verification), [Phase 12](#phase-12-verification), the [Phase 11 review](#phase-11-review) and the [R2 review](#phases-07-to-10-review).
 
@@ -198,16 +200,16 @@ PRD [15](GraphVDB-PRD-v2.md#section18) and plan [page 27](GraphVDB-Implementatio
 
 ## 16 Worker contract
 
-PRD [16](GraphVDB-PRD-v2.md#section19) and plan [page 30](GraphVDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
+PRD [16](GraphVDB-PRD-v2.md#section19) and plan [pages 29–30](GraphVDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [16a](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Negotiate engine capabilities | 04d, 05b, 08b, 09b | Not run | — |
-| [16b](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Export immutable rows and IDs | 16a | Not run | — |
-| [16c](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Supervise the worker | 16b | Not run | — |
-| [16d](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Verify live results | 16c | Not run | — |
-| [16e](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Display actual backend status | 16d | Not run | — |
-| [16f](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Isolate CPU dependencies | 16e | Not run | — |
+| [16a](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Negotiate engine capabilities | 04d, 05b, 08b, 09b | Pass | [16a](#local-cpu-worker-verification) |
+| [16b](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Export immutable rows and IDs | 16a | Pass | [16b](#local-cpu-worker-verification) |
+| [16c](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Supervise the worker | 16b | Pass | [16c](#local-cpu-worker-verification) |
+| [16d](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Verify live results | 16c | Pass | [16d](#local-cpu-worker-verification) |
+| [16e](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Display actual backend status | 16d | Pass | [16e](#local-cpu-worker-verification) |
+| [16f](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Isolate CPU dependencies | 16e | Pass | [16f](#local-cpu-worker-verification) |
 
 ## 17 IVF-RaBitQ
 
@@ -1244,3 +1246,35 @@ Additional runs in `hybrid_cpu.log`, `context_cpu.log`, `reranker_cpu.log` and `
 The final offline run used `phase00-fsgeyxqw/`. A paused scorer returned the required HTTP 503 but missed the expected timeout wording once while other CPU checks were running. Repeating the scorer suite on the same binary after the CPU checks passed the timeout and recovery assertions. The remaining API checks resumed in the same build directory. No timeout or assertion was relaxed.
 
 Local `db.exe` matches the tested package executable (SHA-256 prefix `D7455F5565C2B928`). The previous Windows executable is saved as `previous-db.exe` in the review evidence directory. See `fingerprints.log` for hashes.
+
+
+## Local CPU worker verification
+
+PRD Step 16 and plan pages 29–30. Prerequisites 04d, 05b, 08b and 09b passed. Base commit `16c800878a390617471206fd5c4d5907135dd134`, tested Git tree before this tracker `1c6569b06e50929ff08c38c55edee2d62f4872dd`. Local evidence is under `build/evidence/phase16/`, including `baseline.log`, `source.patch` and `fingerprints.csv`. Existing untracked plans and interview guides are excluded.
+
+| Task | Windows result |
+| --- | --- |
+| 16a | The C++ server started with no worker configured. A missing process reported Unavailable. The optional [CPU scan fixture](../../workers/fixture/README.md) answered capabilities, status, build, open, search and close on loopback. Hosted routes and the default HNSW demo stayed independent. |
+| 16b | The v1 export preserved insertion order [42, 7, 101] in 12 ID bytes and 24 coordinate bytes. Rows [2, 0] returned IDs [101, 42]. Corrupt lengths, duplicate IDs, changed coordinates and a different manifest version failed before open reached the worker. |
+| 16c | A barrier held the worker during a write. The pending build returned 409 and its directory disappeared. Explicit cancellation also discarded the build. Overlapping operations returned busy. A late response and a process crash left Brute Force and KD-Tree results intact. The final focused run recorded 114 distinct request IDs. |
+| 16d | Raw squared scores [1, 9] became distances [1, 3] after rescoring originals. Reversing candidate order retained the raw order for diagnostics. The host refused unsupported settings, filters, exclusions, wrong dimensions, duplicate or unknown rows, invalid scores, a substituted result set and stale identities. The 768D tie case returned [2, 8, 13] with k = 5. Switching collections closed the prior handle. |
+| 16e | Chrome used the server label, metric, settings, limits and readiness in Collections. Tested typed and stored queries, candidate limits, timing, recall, disabled combinations, disconnect during Compare, manual restart and explicit reopen. A new revision required rebuilding. Screenshots are in `build/evidence/phase01-browser-h24dl4no/` under `worker.png` and `worker-offline.png`. |
+| 16f | The isolated Windows build used only the Dockerfile source list. It passed native smoke checks with the model endpoint offline and the worker absent. The standalone worker ran with CPython 3.12.5, isolated from site packages, and zero third-party dependencies. The scalar IEEE 754 probe passed. Unsupported device and insufficient free space checks rejected the build. |
+
+### Reproduction
+
+All final commands below exited 0. The checks ran on Windows 11 AMD64 with an Intel Core i5-1240P, 16 logical CPUs, MinGW g++ 16.1.0, Node 24.14.1 and Chrome 159.0.8154.113. The standalone check reported 116,463,833,088 free bytes. Its worker used one thread with a 64 MiB memory budget, 16 MiB scratch budget and five-second deadline. These are configured budgets. No memory usage or ANN speedup is claimed.
+
+| Command from the project root | Evidence |
+| --- | --- |
+| `python -X utf8 -u tests/phase00.py` | `offline-final.log` and `build/evidence/phase00-73feyph0/` for fresh C++ builds, HTTP, worker, snapshot, offline document and hosted-style tests |
+| `python -X utf8 -u tests/worker_api.py db.exe` | `worker-final.log` includes the additional 768D and collection isolation assertions against the identical packaged binary |
+| `python -X utf8 -u tests/phase01.py --channel chrome` | `chrome-final.log` and `chrome-recheck.log` for local and rebuilt static pages. The repeat used the same fresh executables with the final page. |
+| `npm test` and `python -X utf8 -u tests/phase05.py` | `npm-final.log` with 21 passes and `benchmark.log` for all three metrics, filtering and replay |
+| Standalone launch from the fixture README, core-only startup and offline smoke | `package.log` and `isolation.log` for an isolated compile, process restart, explicit reopen and stable search results |
+
+The initial unoptimized Windows baseline failed at link time. The normal C++17 `-O2` build succeeded. A first API regression exposed a coarse Windows timer in the fixture. Switching to the high-resolution performance counter kept backend measurements inside the measured round trip. Three consecutive repeats passed (`timing.log`). Chrome's disabled option assertion now checks the DOM property directly.
+
+The root `db.exe` matches the tested isolated executable (SHA-256 prefix `09F1287C88C5C998`). The previous executable is in `previous-db.exe`. To disable workers, clear `GRAPHVDB_WORKER_PORT` and restart the host. No snapshot format changes, package installations or cloud operations were required. Docker and WSL were unavailable. Linux execution remains unverified.
+
+**Next is 17a.** Verify a pinned Faiss CPU build with the required IVF-RaBitQ implementation. The scan fixture does not satisfy any real-backend release check.

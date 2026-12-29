@@ -3,61 +3,10 @@
 #include "collections.h"
 #include "httplib.h"
 #include "snapshots.h"
-#include "json.hpp"
+#include "adapters/worker.h"
 #include <charconv>
 
 namespace collections {
-using Json = nlohmann::json;
-
-inline Json parse(const std::string& body) {
-    // Reject duplicate object members, even when a key uses a Unicode escape.
-    std::vector<std::set<std::string>> keys;
-    auto check = [&](int depth, Json::parse_event_t event, Json& value) {
-        if (depth > 32) invalid("body", "JSON nesting too deep");
-        if (event == Json::parse_event_t::object_start) keys.emplace_back();
-        if (event == Json::parse_event_t::key && !keys.back().insert(value.get<std::string>()).second)
-            invalid("body", "Duplicate JSON field");
-        if (event == Json::parse_event_t::object_end) keys.pop_back();
-        return true;
-    };
-    if (body.find('\0') != std::string::npos) invalid("body", "Unexpected null byte");
-    try { return Json::parse(body, check); }
-    catch (const Json::exception&) { invalid("body", "Malformed JSON or number outside range"); }
-}
-
-inline void fields(const Json& j, std::initializer_list<std::string> allowed) {
-    if (!j.is_object()) invalid("body", "Expected a JSON object");
-    for (auto it = j.begin(); it != j.end(); ++it)
-        if (std::find(allowed.begin(), allowed.end(), it.key()) == allowed.end())
-            invalid(it.key(), "Unknown field");
-}
-
-inline const Json& required(const Json& j, const char* key) {
-    if (!j.contains(key)) invalid(key, std::string("Missing ") + key);
-    return j.at(key);
-}
-
-inline std::string text(const Json& j, const char* key, bool allowEmpty = false) {
-    const auto& value = required(j, key);
-    if (!value.is_string()) invalid(key, "Expected text");
-    auto s = value.get<std::string>();
-    if (!allowEmpty && s.find_first_not_of(" \t\r\n") == std::string::npos)
-        invalid(key, "Expected nonempty text");
-    return s;
-}
-
-inline std::uint64_t number(const Json& j, const char* key, std::uint64_t low = 1,
-                            std::uint64_t high = std::numeric_limits<int>::max()) {
-    const auto& n = required(j, key);
-    if (!n.is_number_unsigned() || n.get<std::uint64_t>() < low || n.get<std::uint64_t>() > high)
-        invalid(key, std::string("Invalid integer for ") + key);
-    return n.get<std::uint64_t>();
-}
-
-inline Version expectedVersion(const Json& j) {
-    return {text(j, "instanceId"), number(j, "revision", 0, std::numeric_limits<std::uint64_t>::max())};
-}
-
 inline std::vector<float> coordinates(const Json& j) {
     const auto& values = required(j, "vector");
     if (!values.is_array()) invalid("vector", "Expected a numeric array");
@@ -296,10 +245,23 @@ inline Json ranked(const Read& read, const Method& method, const Ranking& result
 
 inline Json errorBody(const Error& e);
 
-inline Json query(Collection& c, const Version& expected, const Json& j, bool compare) {
+inline Json workerRow(workers::LocalEngine& engine, const Collection& c, const Read& read,
+                      const Method& method, const Json& options, const Ranking* reference=nullptr) {
+    if (options.value("trace",false)) invalid("trace","Worker replay is unavailable");
+    int count=options.contains("candidateCount") ? int(number(options,"candidateCount")) : 0;
+    std::optional<Ranking> scan;
+    if (!reference) reference=&scan.emplace(read.run({"bruteforce",{}}));
+    auto answer=engine.search(c,read,method,count,*reference);
+    auto row=ranked(read,method,answer.ranking,reference);
+    row.update(answer.details);
+    c.snapshot(&read.data());
+    return row;
+}
+
+inline Json query(Collection& c, const Version& expected, const Json& j, bool compare, workers::LocalEngine& engine) {
     if (compare) fields(j, {"instanceId","revision","metric","k","vector","sourceId","excludeId","filter","methods"});
     else fields(j, {"instanceId","revision","metric","k","vector","sourceId","excludeId","filter",
-                    "algorithm","buildId","efSearch","nprobe","shortlist","trace","traceLimit"});
+                    "algorithm","buildId","efSearch","nprobe","shortlist","candidateCount","trace","traceLimit"});
     if (j.contains("sourceId") == j.contains("vector")) invalid("vector","Choose one of vector or sourceId");
     std::optional<std::string> category;
     if (j.contains("filter")) {
@@ -317,6 +279,8 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
         if (!record && j.contains("traceLimit")) invalid("traceLimit","Enable trace to set a limit");
         int limit = j.contains("traceLimit") ? int(number(j,"traceLimit",1,SearchTrace::maxEvents)) :
                     SearchTrace::maxEvents;
+        if (engine.handles(m.algorithm)) return workerRow(engine,c,read,m,j);
+        if (j.contains("candidateCount")) invalid("candidateCount","Only workers accept candidateCount");
         auto result = read.run(m);
         std::optional<Ranking> reference;
         if (result.ivfBuild || result.pqBuild || (category && m.algorithm=="hnsw")) reference = read.run({"bruteforce",{}});
@@ -337,9 +301,17 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
     if (!methods.is_array() || methods.empty()) invalid("methods","Choose methods to compare");
     std::vector<Method> requested;
     size_t flat=0, compressed=0, flatCount=0, pqCount=0;
+    bool hasWorker=false;
     for (const auto& item:methods) {
-        fields(item, {"algorithm","buildId","efSearch","nprobe","shortlist"});
-        auto method=readMethod(item);
+        fields(item, {"algorithm","buildId","efSearch","nprobe","shortlist","candidateCount"});
+        if (item.contains("candidateCount") && !engine.handles(text(item,"algorithm")))
+            invalid("candidateCount","Only workers accept candidateCount");
+        Method method;
+        if (engine.handles(text(item,"algorithm"))) {
+            if (hasWorker) invalid("methods","Choose one worker request per comparison");
+            hasWorker=true;
+            method.algorithm=engine.name;
+        } else method=readMethod(item);
         if (method.algorithm=="ivfflat") { flat=requested.size(); ++flatCount; }
         if (method.algorithm=="ivfpq") { compressed=requested.size(); ++pqCount; }
         requested.push_back(std::move(method));
@@ -362,14 +334,19 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
     result["metric"] = read.metric;
     result["k"] = read.k;
     auto& rows = result["methods"] = Json::array();
-    for (const auto& method : requested) {
+    for (size_t i=0; i<requested.size(); ++i) {
+        auto& method=requested[i];
         try {
-            if (method.algorithm == "bruteforce") rows.push_back(ranked(read,method,reference,&reference));
+            if (engine.handles(method.algorithm)) {
+                method=readMethod(methods[i]);
+                rows.push_back(workerRow(engine,c,read,method,methods[i],&reference));
+            }
+            else if (method.algorithm == "bruteforce") rows.push_back(ranked(read,method,reference,&reference));
             else rows.push_back(ranked(read,method,read.run(method),&reference));
         } catch (const Error& e) {
             // Settings can be valid JSON but incompatible with a particular
             // pinned build. Keep the successful rows in the same comparison.
-            if (e.status!=409 && e.code!="compact_read" && e.field!="buildId" &&
+            if (!engine.handles(method.algorithm) && e.status!=409 && e.code!="compact_read" && e.field!="buildId" &&
                 e.field!="nprobe" && e.field!="shortlist" && e.field!="metric") throw;
             auto row = errorBody(e);
             row["algorithm"] = method.algorithm;
@@ -399,7 +376,7 @@ inline Json capabilities() {
             {"defaultSeed",HnswSettings{}.seed},{"maxSeed",UINT32_MAX}};
 }
 
-inline Json dispatch(Registry& registry, snapshots::Store& store, const httplib::Request& req) {
+inline Json dispatch(Registry& registry, snapshots::Store& store, workers::LocalEngine& engine, const httplib::Request& req) {
     const bool read = req.method == "GET";
     const Json j = read ? Json::object() : parse(req.body);
     if (req.path=="/snapshots") {
@@ -435,6 +412,12 @@ inline Json dispatch(Registry& registry, snapshots::Store& store, const httplib:
             result["ivfpq"]={{"label","IVF-PQ"},{"metrics",{"euclidean"}},{"experimental",true},
                 {"shortlistFactor",pq::shortlistFactor},{"representatives",pq::Settings{1,0}.representatives},
                 {"unsupported","IVF-PQ requires Euclidean distance."}};
+            result["worker"]=engine.status();
+            if (engine.configured) {
+                result["algorithms"].push_back(engine.name);
+                result["indexTypes"].push_back(engine.name);
+                result[engine.name]=result["worker"];
+            }
             result["collections"] = std::move(list);
             result["defaultSource"] = "numeric";
             result["defaultAlgorithm"] = "bruteforce";
@@ -460,10 +443,12 @@ inline Json dispatch(Registry& registry, snapshots::Store& store, const httplib:
         auto result = describe(*c, *view.data);
         auto& list = result["indexes"] = Json::array();
         for (const auto& b : view.builds) list.push_back(describeBuild(b));
+        result["worker"]=engine.status(c.get(),view.data.get(),&list);
         return result;
     }
     auto expected = expectedVersion(j);
     if (action == "indexes") {
+        if (engine.handles(text(j,"type"))) return engine.index(*c,expected,j);
         fields(j, {"instanceId","revision","metric","type","seed","M","efConstruction","nlist","groups","compact"});
         BuildSpec spec{text(j,"type"), text(j,"metric"), {}};
         if (j.contains("seed")) spec.settings.seed = std::uint32_t(number(j,"seed",0,UINT32_MAX));
@@ -483,7 +468,7 @@ inline Json dispatch(Registry& registry, snapshots::Store& store, const httplib:
         return describeBuild(c->finishBuild(task));
     }
     if (action == "search" || action == "compare")
-        return query(*c,expected,j,action == "compare");
+        return query(*c,expected,j,action == "compare",engine);
 
     if (req.method == "POST" && action == "vectors") {
         fields(j, {"instanceId","revision","records"});
@@ -524,9 +509,9 @@ inline Json errorBody(const Error& e) {
     return {{"error",e.what()},{"code",e.code},{"field",e.field},{"message",e.what()}};
 }
 
-inline void handle(Registry& registry, snapshots::Store& store, const httplib::Request& req, httplib::Response& res) {
+inline void handle(Registry& registry, snapshots::Store& store, workers::LocalEngine& engine, const httplib::Request& req, httplib::Response& res) {
     try {
-        res.set_content(dispatch(registry, store, req).dump(), "application/json");
+        res.set_content(dispatch(registry, store, engine, req).dump(), "application/json");
     } catch (const std::filesystem::filesystem_error&) {
         res.status=500;
         res.set_content(errorBody(Error(500,"snapshot_io","snapshot","Cannot access the local snapshot directory")).dump(),"application/json");

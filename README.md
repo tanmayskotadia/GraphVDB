@@ -398,6 +398,12 @@ Open **Collections** in the local header. Create a named collection with its dim
 2. Enter query coordinates or select a stored ID. Optionally choose a category and an **Exclude ID**. With a stored query, **Exclude this ID** temporarily overrides that choice and excludes the query itself. Brute Force works immediately. Select KD-Tree, HNSW or IVF-Flat and click **Build index** for the selected metric. Adjust the optional graph settings before building.
 3. Select **Search** for one method or **Compare all** for ordered results and recall. Missing and stale indexes appear alongside the methods that succeeded. Rebuild after a write. If another writer wins, review the latest revision and retained draft before choosing **Retry with latest revision**.
 
+#### Optional CPU worker
+
+The local C++ server runs on its own. To test a separate process, follow the [CPU scan fixture instructions](workers/fixture/README.md). No worker starts or installs automatically. Hosted sessions and the default HNSW demo keep their existing methods.
+
+When a worker port is configured, **Collections** shows the method's availability, supported metric, limits and last error. **Build index** exports the current vectors and IDs to a local directory. **Search** and **Compare all** use the selected build and display measured worker time, overhead and client time. A disconnected worker leaves native results available. Restart it on the same port and use **Refresh** and **Reopen**. Rebuild after a write.
+
 #### Try IVF-PQ
 
 Choose Euclidean distance and **IVF-PQ** in a local collection with enough distinct training vectors. Choose a group count that divides the dimension and click **Build index**. The server reuses a compatible IVF-Flat partition or builds one. Change probes or the shortlist without retraining. Changing the groups, list count, seed or storage mode requires a matching build.

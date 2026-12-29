@@ -1347,10 +1347,13 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     if (!hosted) {
         auto store=std::make_shared<collections::snapshots::Store>(
             env("GRAPHVDB_SNAPSHOT_DIR",".graphvdb/snapshots"));
-        auto local = [&,store](const httplib::Request& req, httplib::Response& res) {
+        auto engine=std::make_shared<collections::workers::LocalEngine>(
+            env("GRAPHVDB_WORKER_ENGINE","fixture"),env("GRAPHVDB_WORKER_PORT"),
+            env("GRAPHVDB_WORKER_TIMEOUT_MS","5000"),env("GRAPHVDB_WORKER_DIR",".graphvdb/workers"));
+        auto local = [&,store,engine](const httplib::Request& req, httplib::Response& res) {
             cors(res);
             if (auto space = workspaces.acquire(req, res))
-                collections::handle(space->collections, *store, req, res);
+                collections::handle(space->collections, *store, *engine, req, res);
         };
         svr.Get("/snapshots",local);
         svr.Post("/snapshots/open",local);
