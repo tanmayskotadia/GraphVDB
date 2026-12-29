@@ -144,6 +144,27 @@ test('Document settings follow the active provider and deployment',async()=>{
   assert.doesNotMatch(element('retention').textContent,/TestCloud/);
 });
 
+test('Document controls and comparison labels use server capabilities and returned ranks',async()=>{
+  const {run,element}=await page();
+  run(`configureDemo({...demo,hnsw:{label:'Test graph'},documents:{...demo.documents,
+    retrievalModes:[{value:'hybrid',label:'Combined',usesDense:true},{value:'bm25',label:'Terms'}],
+    denseAlgorithms:['hnsw']}})`);
+  assert.deepEqual(element('ragRetrieval').options.map(o=>o.text),['Combined','Terms']);
+  assert.equal(element('ragDense').options.at(-1).text,'Test graph');
+  element('ragRetrieval').value='hybrid';
+  run('showDocumentControls()');
+  assert.equal(element('ragDense').hidden,false);
+  assert.match(run(`documentReport({retrieval:'hybrid',denseAlgorithm:'hnsw',
+    comparison:{bm25:[41,8]}}).textContent`),/Combined · Test graph\nTerms · #41, #8/);
+  element('ragRetrieval').value='bm25';
+  run('showDocumentControls()');
+  assert.equal(element('ragDense').hidden,true);
+  const label=run(`passageLabel({id:41,title:'New',distance:null,denseRank:null,
+    bm25Rank:6,bm25Score:1.56789,matchedTerms:['v7'],rrfScore:null})`);
+  assert.match(label,/#41 New\nBM25 rank 6 · Score 1.5679 · v7/);
+  assert.doesNotMatch(label,/Distance|RRF|NaN|null/);
+});
+
 test('Document overlays use real chunk IDs and never mutate the demo', async()=>{
   const {ctx,run,element}=await page();
   const normal=ctx.fetch;

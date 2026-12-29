@@ -32,7 +32,7 @@ def build(folder, name, source, *, server=False):
 
 
 @contextmanager
-def vector_server(binary, *, demo_file=None, snapshot_dir=None):
+def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -43,6 +43,8 @@ def vector_server(binary, *, demo_file=None, snapshot_dir=None):
         env.pop(key, None)
     if demo_file:
         env["GRAPHVDB_DEMO_FILE"] = str(demo_file)
+    if model_port is not None:
+        env["OLLAMA_URL"] = f"http://127.0.0.1:{model_port}"
     with subprocess.Popen([binary], cwd=ROOT, env=env) as app:
         try:
             deadline = time.monotonic() + 10
@@ -68,6 +70,7 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="phase00-", dir=evidence))
     print("Fresh build in", folder, flush=True)
     run(build(folder, "vector_tests", "tests/vector_tests.cpp"))
+    run(build(folder, "document_tests", "tests/document_tests.cpp"))
     run(build(folder, "exact_tests", "tests/exact_tests.cpp"))
     run(build(folder, "hnsw_tests", "tests/hnsw_tests.cpp"))
     run(build(folder, "ivf_tests", "tests/ivf_tests.cpp"))
@@ -87,6 +90,7 @@ def main():
     run(sys.executable, "tests/ivfpq_api.py", server)
     fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
     run(sys.executable, "-u", "tests/rag_api.py", fixture)
+    run(sys.executable, "-u", "tests/hybrid_api.py", fixture)
     print("PASS Phase 00 offline checks")
 
 

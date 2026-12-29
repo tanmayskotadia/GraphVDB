@@ -2,6 +2,7 @@
 import re
 from playwright.sync_api import expect
 from trace_browser import playback
+from hybrid_browser import run_hybrid
 
 
 def run_collections(page, origin, folder):
@@ -258,7 +259,7 @@ def run_overlay(browser, port, folder):
         page.context.close()
 
 
-def run_sources(browser, port, folder, static=None):
+def run_sources(browser, port, folder, static=None, *, model=None):
     origin = f"http://127.0.0.1:{port}"
     page = browser.new_page(viewport={"width": 1440, "height": 960})
     page.set_default_timeout(6000)
@@ -370,6 +371,9 @@ def run_sources(browser, port, folder, static=None):
         assert page.evaluate("pcaPoints.every(p=>!p.chunkId)")
         assert not errors, errors
         print("PASS", label, "multi-select, empty selection, same-title sources, stale link, delayed source and plot removal")
+        if model:
+            run_hybrid(page, origin, folder, label, model)
+            assert not errors, errors
     except Exception:
         page.screenshot(path=folder / f"sources-{label}-failure.png")
         raise

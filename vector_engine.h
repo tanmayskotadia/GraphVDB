@@ -51,6 +51,8 @@ struct Eligibility {
     int excluded;
     size_t count;
 
+    explicit Eligibility(const std::set<int>& ids) : members(&ids), excluded(0), count(ids.size()) {}
+
     Eligibility(const CategoryIndex& index, size_t total, const std::optional<std::string>& category,
                 int exclude) : excluded(exclude), count(total) {
         if (category) {
@@ -902,6 +904,15 @@ public:
     std::vector<Neighbor> knn(const std::vector<float>& query, int k, int nprobe, Probe& work,
                               int excluded = 0, const std::optional<std::string>& category = {},
                               bool legacy = false, SearchTrace* log = nullptr) const {
+        const auto score = metric == "euclidean" ? euclidean : legacy ? cosine : collectionCosine;
+        return knnWhere<recordProbes>(query, k, nprobe, work, score, [&](const Record& row) {
+            return row->id != excluded && (!category || *category == row->category);
+        }, log);
+    }
+
+    template<bool recordProbes = true, class Predicate>
+    std::vector<Neighbor> knnWhere(const std::vector<float>& query, int k, int nprobe, Probe& work,
+                                   DistFn score, Predicate eligible, SearchTrace* log = nullptr) const {
         work = {};
         auto order = probeOrder(route(query),info.centers,nprobe);
         if (log) {
@@ -917,7 +928,6 @@ public:
             }
         }
         TopK best(k);
-        const auto score = metric == "euclidean" ? euclidean : legacy ? cosine : collectionCosine;
         for (int i = 0; i < nprobe; ++i) {
             const int list = order[i].second;
             if constexpr (recordProbes) work.scanned.push_back(list);
@@ -925,7 +935,7 @@ public:
                 if (auto e = log->add("probe","Scan selected list")) e->list = list;
             }
             for (const auto& row : lists[list]) {
-                if (row->id == excluded || (category && *category != row->category)) continue;
+                if (!eligible(row)) continue;
                 if constexpr (recordProbes) ++work.candidates;
                 best.offer({score(query,row->emb),row->id},log,list);
             }

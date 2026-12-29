@@ -179,6 +179,12 @@ button {
 .dcard, .chat-history { overflow-wrap: anywhere; }
 .rag-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .rag-actions button { width: auto; flex: 1 0 auto; padding-inline: 8px; }
+.rag-methods { display:flex; gap:6px; }
+.rag-methods > * { min-width:0; flex:1; }
+#ragIndex:not([hidden]) { display:flex; gap:8px; align-items:end; font-size:11px; }
+#ragIndex > * { flex:1; min-width:0; }
+#ragIndex input { margin-top:4px; padding:7px; }
+#ragIndex button { padding-inline:5px; }
 #ragDocument { padding: 5px; }
 #ragDocument option { padding: 4px; }
 #ragDocument option:checked { background: var(--accent); color: white; }
@@ -198,7 +204,9 @@ button {
 .chat-a-text { font-size: 12px; line-height: 1.7; white-space: pre-wrap; }
 .chat-ctx { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
 .chat-ctx-label { font-size: 9px; letter-spacing: 1px; color: var(--muted); margin-bottom: 6px; }
-.ctx-chip { display: inline-block; font-size: 9px; padding: 2px 7px; border-radius: 10px; margin: 2px; background: rgba(108,99,255,.1); border: 1px solid rgba(108,99,255,.2); color: var(--accent); cursor: pointer; }
+.ctx-chip { text-align:left; font-size:11px; line-height:1.6; white-space:pre-line; overflow-wrap:anywhere; padding:7px 9px; margin-top:7px; background:rgba(108,99,255,.1); border:1px solid rgba(108,99,255,.2); color:var(--text); }
+.ctx-chip::first-line { color:var(--green); }
+.rag-report { line-height:1.6; margin:6px 0; white-space:pre-line; font-size:11px; }
 .ctx-chip:hover { background: rgba(108,99,255,.2); }
 .ctx-expand { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 10px; color: var(--muted); line-height: 1.5; margin-top: 6px; padding: 8px; background: #0a0a18; border-radius: 5px; }
 .thinking { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
@@ -411,6 +419,16 @@ button {
       <div>
         <div class="sec">Ask a Question</div>
         <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="rag-methods">
+            <select id="ragRetrieval" aria-label="Retrieval mode" hidden></select>
+            <select id="ragDense" aria-label="Vector index" hidden></select>
+          </div>
+          <div id="ragIndex" hidden>
+            <label>Lists<input id="ragLists" type="number" min="1"></label>
+            <label>Probes<input id="ragProbes" type="number" min="1"></label>
+            <button id="ragBuild" class="btn-s">Build</button>
+          </div>
+          <div class="hint" id="ragIndexStatus" role="status" hidden></div>
           <select id="ragCategory" aria-label="Document category"></select>
           <select id="ragDocument" aria-label="Documents" multiple size="3"></select>
           <textarea id="ragQuestion" rows="3" placeholder="Ask about your documents…"></textarea>
@@ -582,7 +600,7 @@ const colorOf=item=>item.overlay?overlayColor:categoryColors.get(item.category)|
 // ════════════════════════════════════════════════════════════
 //  STATE
 // ════════════════════════════════════════════════════════════
-let documents = [], docLoadId = 0, docVersion, docRequest = 0;
+let documents = [], docLoadId = 0, docVersion, docRequest = 0, docIndex;
 let allItems = [], pcaPoints = [], hitIds = new Set(), queryPt = null;
 let hoverItem = null, pulse = 0, selAlgo, searchResults = [];
 
@@ -658,10 +676,19 @@ function configureDemo(config) {
   });
   addLegend('Documents (RAG)',overlayColor);
   const doc=config.documents;
+  const mode=el('ragRetrieval'), dense=el('ragDense');
+  const previousMode=mode.value, previousIndex=dense.value;
+  mode.hidden=!doc.retrievalModes?.length;
+  mode.replaceChildren(...(doc.retrievalModes || []).map(m=>new Option(m.label,m.value)));
+  if (doc.retrievalModes?.some(m=>m.value===previousMode)) mode.value=previousMode;
+  dense.replaceChildren(new Option('Auto index',''),
+    ...(doc.denseAlgorithms || []).map(name=>new Option(methodName(config,name),name)));
+  if (doc.denseAlgorithms?.includes(previousIndex)) dense.value=previousIndex;
+  showDocumentControls();
   const k=Number(el('ragK').value);
   optionsFor('ragK',Array.from({length:doc.maxK},(_,i)=>i+1),n=>'Top '+n);
   el('ragK').value=String(k>0 && k<=doc.maxK?k:doc.defaultK);
-  el('ragHint').textContent='Uses your documents as context with '+doc.genModel+'.';
+  el('ragHint').textContent='Ask AI uses '+doc.genModel+' and may use general knowledge.';
   el('retention').textContent=doc.idleMinutes
     ? `Cloud demo · ${doc.provider} processes your text. Use non-sensitive notes. Data clears on restart or after ${doc.idleMinutes} minutes of inactivity. Up to ${doc.chunksPerInsert} chunks per insert.`
     : 'Documents are held in memory until the server stops.';
@@ -1675,6 +1702,8 @@ function resetDocuments() {
   ++docLoadId;
   ++modelRequest;
   docVersion=undefined;
+  docIndex=undefined;
+  showDocumentControls();
   documents=[];
   clearDocResults();
   projectDocuments();
@@ -1710,9 +1739,15 @@ async function loadDocList() {
     if (docVersion && docVersion.instanceId!==data.instanceId) {
       resetDocuments();
       checkModelStatus();
-    } else if (docVersion?.revision!==data.revision) clearDocResults();
+    } else if (docVersion?.revision!==data.revision || docIndex?.buildId!==data.ivfflat?.buildId) clearDocResults();
+    if (data.ivfflat && (docVersion?.revision!==data.revision || docIndex?.buildId!==data.ivfflat.buildId)) {
+      el('ragLists').value=data.ivfflat.nlist;
+      el('ragProbes').value=data.ivfflat.nprobe;
+    }
+    docIndex=data.ivfflat;
     docVersion={instanceId:data.instanceId,revision:data.revision};
     documents=docs;
+    showDocumentControls();
     documentChoices();
     projectDocuments();
     document.getElementById('docCountLabel').textContent=docs.length;
@@ -1768,7 +1803,73 @@ el('ragDocument').addEventListener('change',event=>{
   select.dataset.all=String(all.selected);
   clearDocResults();
 });
-for (const id of ['ragCategory','ragK']) el(id).addEventListener('change',clearDocResults);
+function showDocumentControls() {
+  const mode=demo?.documents.retrievalModes?.find(m=>m.value===el('ragRetrieval').value);
+  const dense=el('ragDense');
+  dense.hidden=!mode?.usesDense;
+  el('docSearchBtn').textContent=mode?.value ? 'Search' : 'Semantic search';
+  const showIndex=!dense.hidden && dense.value==='ivfflat';
+  el('ragIndex').hidden=el('ragIndexStatus').hidden=!showIndex;
+  if (!showIndex) return;
+  el('ragLists').max=documents.length;
+  el('ragProbes').max=el('ragLists').value;
+  const ready=docIndex?.ready && Number(el('ragLists').value)===docIndex.nlist;
+  el('ragIndexStatus').textContent=ready ? 'Index ready' : 'Build the index for these documents and list count.';
+  el('ragBuild').textContent=docIndex?.ready?'Rebuild':'Build';
+}
+
+el('ragBuild').onclick=async()=>{
+  const status=el('ragIndexStatus'), btn=el('ragBuild');
+  if (!docVersion || !el('ragLists').reportValidity()) return;
+  clearDocResults();
+  btn.disabled=true;
+  status.textContent='Building…';
+  try {
+    await demoJSON('/doc/indexes',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...docVersion,type:el('ragDense').value,nlist:Number(el('ragLists').value)})});
+    await loadDocList();
+  } catch (error) {
+    if (error.status===409) await loadDocList();
+    status.textContent=error.message;
+  } finally {
+    btn.disabled=false;
+  }
+};
+
+for (const id of ['ragCategory','ragK','ragRetrieval','ragDense','ragLists','ragProbes','ragQuestion']) {
+  const control=el(id);
+  control.addEventListener(control.tagName==='SELECT' ? 'change' : 'input',()=>{
+    clearDocResults();
+    if (id!=='ragQuestion') showDocumentControls();
+  });
+}
+
+function documentReport(data) {
+  const report=document.createElement('div');
+  report.className='rag-report';
+  const label=demo?.documents.retrievalModes?.find(m=>m.value===data.retrieval)?.label;
+  const method=data.denseAlgorithm && methodName(demo,data.denseAlgorithm);
+  const lines=[[label,method].filter(Boolean).join(' · ')];
+  if (data.comparison) {
+    for (const [mode,ids] of Object.entries(data.comparison)) {
+      const name=demo.documents.retrievalModes.find(m=>m.value===mode)?.label || mode;
+      lines.push(name+' · '+(ids.map(id=>'#'+id).join(', ') || 'No matches'));
+    }
+  }
+  report.textContent=[...lines,...(data.warnings || [])].filter(Boolean).join('\n');
+  return report;
+}
+
+function passageLabel(match) {
+  const lines=[(match.rank ? match.rank+'. ' : '')+'#'+match.id+' '+match.title];
+  if (Number.isFinite(match.distance))
+    lines.push('Dense rank '+match.denseRank+' · Distance '+match.distance.toFixed(3));
+  if (Number.isFinite(match.bm25Score))
+    lines.push('BM25 rank '+match.bm25Rank+' · Score '+match.bm25Score.toFixed(4)+' · '+match.matchedTerms.join(', '));
+  if (Number.isFinite(match.rrfScore)) lines.push('RRF '+match.rrfScore.toFixed(6));
+  if (match.reason) lines.push(match.reason);
+  return lines.join('\n');
+}
 
 async function askAI(ask=true) {
   const question=el('ragQuestion').value.trim();
@@ -1788,6 +1889,18 @@ async function askAI(ask=true) {
   const selected=Array.from(el('ragDocument').selectedOptions,option=>option.value);
   if (!selected.includes('')) filter.documentIds=selected.map(Number);
   const k=Number(el('ragK').value);
+  const retrieval=el('ragRetrieval').value || undefined;
+  const denseAlgorithm=el('ragDense').hidden ? undefined : el('ragDense').value || undefined;
+  const options={retrieval,denseAlgorithm};
+  if (denseAlgorithm==='ivfflat') {
+    if (!docIndex?.ready || Number(el('ragLists').value)!==docIndex.nlist) {
+      history.textContent=el('ragIndexStatus').textContent;
+      return;
+    }
+    if (!el('ragProbes').reportValidity()) return;
+    options.nprobe=Number(el('ragProbes').value);
+    options.buildId=docIndex.buildId;
+  }
   clearDocResults();
   const request=docRequest, plotRequest=requestId;
   el('askBtn').disabled=el('docSearchBtn').disabled=true;
@@ -1795,13 +1908,15 @@ async function askAI(ask=true) {
   try {
     const data=await demoJSON(ask ? '/doc/ask' : '/doc/search',{
       method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({question,k:k || undefined,filter,...docVersion})
+      body:JSON.stringify({question,k:k || undefined,filter,...options,...docVersion})
     });
     if (request!==docRequest) return;
     // Recheck the current workspace after a potentially long generation.
     await loadDocList();
     if (request!==docRequest) return;
     if (data.instanceId!==docVersion.instanceId || data.revision!==docVersion.revision ||
+        (retrieval && data.retrieval!==retrieval) ||
+        (options.buildId && data.eligibleCount && data.buildId!==options.buildId) ||
         !Array.isArray(data.contexts) || (ask && typeof data.answer!=='string') ||
         data.contexts.some(c=>!documents.some(doc=>doc.id===c.id && doc.documentId===c.documentId)))
       throw new Error('Passage unavailable. Refresh and retry.');
@@ -1819,7 +1934,7 @@ async function askAI(ask=true) {
     if (ask && data.answer) {
       const label=document.createElement('div'), text=document.createElement('div');
       label.className='chat-a-label';
-      label.textContent=data.model;
+      label.textContent='General answer · '+data.model;
       text.className='chat-a-text';
       text.classList.add('typing');
       let offset=0;
@@ -1834,11 +1949,12 @@ async function askAI(ask=true) {
       },18);
       answer.append(label,text);
     }
+    answer.append(documentReport(data));
     if (!data.contexts.length) answer.append('No matching passages.');
     for (const match of data.contexts) {
       const button=document.createElement('button');
       button.className='ctx-chip';
-      button.textContent=`#${match.id} ${match.title} · ${match.distance.toFixed(3)}`;
+      button.textContent=passageLabel(match);
       const source=document.createElement('div');
       source.className='ctx-expand';
       source.hidden=true;

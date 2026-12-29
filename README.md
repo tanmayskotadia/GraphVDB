@@ -50,7 +50,7 @@ Implements **HNSW**, **KD-Tree**, **Brute Force** and **IVF-Flat** search algori
 | **16D Demo Vectors** | 20 pre-loaded semantic vectors across 4 categories (CS, Math, Food, Sports) |
 | **2D PCA Scatter Plot** | Live visualization of semantic space — watch clusters form |
 | **Real Document Embedding** | Paste any text → Ollama embeds it with `nomic-embed-text` (768D) |
-| **RAG Pipeline** | Ask questions about your documents → HNSW retrieves context → local LLM answers |
+| **RAG Pipeline** | Search documents by meaning, keywords or both, then ask the model about the matching passages |
 | **Full REST API** | CRUD endpoints: insert, delete, search, benchmark, hnsw-info |
 
 ---
@@ -290,6 +290,9 @@ Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner 
 - `tests/exact_tests.cpp` compares Brute Force and KD-Tree against an independent full scan on E1–E3 and 128 seeded datasets. It checks IDs in order and allows an absolute distance error of 0.00001. On a mismatch it prints the seed, insertion order, query, exclusions and both rankings.
 - `tests/vector_api.py` checks the starter IDs, 20 × 16 dimensions, all supported method and metric pairs, the HNSW default, graph and benchmark fields, malformed queries, stale requests and temporary writes. It never calls `/status`. To target a separate fresh disposable instance, run `python tests/vector_api.py http://127.0.0.1:18080` with its actual port.
 - `tests/rag_api.py` launches `tests/rag_server.cpp` with a loopback model double. It checks the original document responses, prompt, session isolation, quotas and model downtime. It runs the existing AI smoke test against that double. The 768D inputs and Bluebird 47 response are synthetic. This does not measure model quality.
+- `tests/document_tests.cpp` compares BM25 postings with a reference scan and checks the B1 and B2 fusion examples. `tests/hybrid_api.py` checks both routes, model call counts, index versions and failures. `tests/hybrid_browser.py` exercises all document retrieval options on the local and static pages.
+
+For an optional real CPU check, run `python tests/hybrid_cpu.py <path-to-fresh-server>` with Ollama, `nomic-embed-text` and `llama3.2` already installed. It starts temporary loopback servers, checks CPU use and retrieves the sample meeting room in every mode. No model download is needed during the test.
 
 The JavaScript gateway, query and static build tests run separately with `npm test` after `npm ci`. They write `dist/index.html` using a test origin. Rebuild with the intended `BACKEND_URL` before using that output. Run `node --test tests/query.test.mjs` for just the inline UI handlers, including delayed replies and errors. The Python runner retains its Phase 00 filename and runs the expanded native and HTTP regression suites.
 
@@ -385,7 +388,7 @@ The default local setup uses Ollama to generate 768-dimensional embeddings.
 2. Type a question about your documents
 3. Click **🤖 ASK AI**
 
-With the default local models, retrieval works as follows.
+**Semantic (classic)** keeps the original behavior. With the default local models, retrieval works as follows.
 ```
 1. Your question → embedded with nomic-embed-text (768D vector)
 2. Cosine search → scans below 10 chunks and uses HNSW from 10 onward
@@ -394,7 +397,19 @@ With the default local models, retrieval works as follows.
 4. llama3.2 → answers with relevant context or general knowledge
 ```
 
-The page displays the returned answer with a typewriter effect. Click the **context chips** to inspect the chunks sent to the model.
+Use **Semantic search** to retrieve passages without generating an answer. Select a category and one or more documents to narrow the results. Hold Ctrl or Command to select multiple titles. Clearing the selection returns no passages. Choose **All documents** to search every document in the selected category.
+
+For more control, choose a retrieval mode, then click **Search** or **Ask AI**.
+
+| Mode | What you see |
+| --- | --- |
+| Dense | The actual vector index, rank and cosine distance. The classic distance cutoff is off. |
+| BM25 | Matching terms, rank and keyword score. Search works on already indexed text even when the model is offline. Ask AI still needs the generator. |
+| Hybrid | The top IDs for each method and a merged list. Each passage shows the contributing ranks, reciprocal rank fusion (RRF) score and any missing contribution. |
+
+The vector selector offers automatic routing, Brute Force, HNSW and IVF-Flat. For IVF-Flat choose a list count, click **Build**, then adjust probes to search more or fewer lists. Rebuild after adding or deleting passages. Ask AI can use general knowledge. Ranking scores describe retrieval and cannot establish factual support.
+
+Click a result to open the original passage with its whitespace preserved. The chunk ID distinguishes passages with the same title. The plot highlights those IDs when no vector query is active.
 
 ---
 
@@ -527,9 +542,25 @@ Invalid input returns 400, missing resources 404 and stale versions, duplicate n
 | `POST` | `/doc/insert` | `{"title":"...","text":"..."}` | Embed and store document |
 | `GET` | `/doc/list` | — | List all stored documents |
 | `DELETE` | `/doc/delete/:id` | — | Delete document chunk |
+| `POST` | `/doc/indexes` | `instanceId`, `revision`, `type: "ivfflat"`, `nlist` | Build a cosine index on the current document embeddings |
 | `POST` | `/doc/search` | `{"question":"...","k":3}` | Retrieve chunk IDs, titles and distances without generating an answer |
 | `POST` | `/doc/ask` | `{"question":"...","k":3}` | RAG: retrieve + generate |
 | `GET` | `/status` | — | Ollama status and model info |
+
+For document metadata, send a string `category` with an insert or use `GET /doc/list?details=1`. The detailed insert returns the parent `documentId` and ordered `passages`. The first chunk ID identifies the parent for its lifetime. Ordinals start at zero. The half-open range `[startByte, endByte)` addresses the original UTF-8 text. The legacy indexing and generation inputs use normalized whitespace for multi-chunk documents.
+
+Send `filter` with `/doc/search` or `/doc/ask` to get detailed results. For example, `{"category":"ops","documentIds":[7]}` limits ranking to document 7 in that category. An empty ID array selects zero documents. Use `filter: {}` for all documents. All modes apply filters before ranking. Include the list's `instanceId` and `revision` to require that view. To read a passage, use `GET /doc/source/{id}?instanceId=...&revision=...` with the chunk ID and both version fields. A stale view returns 409 and a missing chunk returns 404.
+
+Both routes accept the same search options.
+
+```json
+{"question":"Where are planning meetings held?","retrieval":"hybrid","denseAlgorithm":"bruteforce","k":3}
+```
+
+- Set `retrieval` to `dense`, `bm25` or `hybrid`. Specifying only `denseAlgorithm` selects enhanced dense search. Omitting the new options keeps the classic routing, cutoff and response format. Enhanced requests require an integer `k` from 1 to 5 and default to 3.
+- For dense and hybrid requests, set `denseAlgorithm` to `bruteforce`, `hnsw` or `ivfflat`. Automatic routing uses Brute Force below ten live chunks and HNSW otherwise. Pure BM25 rejects dense controls. The detailed list reports IVF-Flat readiness, list count, default probes and `buildId`. Pass the returned build ID to pin a build and choose `nprobe` from 1 through `nlist`. Invalid combinations return 400, unavailable or stale builds return 409, and provider failures return 503.
+- BM25 splits at every character outside ASCII letters and digits, lowercases letters and counts each query term once. Statistics use only eligible live chunks. Hybrid takes up to `min(eligibleCount, max(20, 3*k))` candidates per branch, sums `1/(60+rank)` once per branch per chunk and breaks ties by ascending chunk ID before returning the top k.
+- Enhanced contexts include `rank`, `denseRank`, `denseScore` (unrounded distance), `bm25Rank`, `bm25Score`, `matchedTerms` and `rrfScore`. Missing ranks and scores are null, as is `distance` on a keyword-only hit. Hybrid returns each branch's top IDs in `comparison`. A successful branch can have zero matches. A failed branch fails the request.
 
 ### Example: Search via curl
 
@@ -552,6 +583,7 @@ curl -X POST http://localhost:8080/doc/ask `
 ```
 VectorDB/
 ├── main.cpp        ← HTTP handlers, workspaces, document store and model client
+├── document_search.h ← Tokenizer, BM25 postings and reciprocal rank fusion
 ├── demo.json       ← Starter vectors, category labels and keyword encoder settings
 ├── collection_data.h ← Shared version and record types
 ├── collections.h   ← Versioned records, immutable builds and pinned queries
@@ -577,7 +609,7 @@ HNSW                O(log N)    Approximate, multilayer small-world graph
 
 IVFFlat             Learned lists and original-vector scoring
 VectorDB            Shared demo interface for all four methods
-DocumentDB          BruteForce and HNSW for 768D document embeddings
+DocumentDB          Versioned passages, BM25, BruteForce, HNSW and cosine IVF-Flat
 ModelClient         HTTP client for local Ollama or the hosted inference gateway
 ```
 

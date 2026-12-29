@@ -51,6 +51,42 @@ void check_numeric_documents() {
     std::cerr << "PASS numeric DocumentDB 9/10/9 chunks and cosine cutoff without a provider\n";
 }
 
+void check_document_indexes() {
+    DocumentDB docs;
+    const std::vector<float> query{1,0};
+    auto insert = [&](const std::string& category, std::vector<float> vector) {
+        auto base = docs.pin();
+        return docs.insertBatch(base, "same", category, "needle", chunkText("needle"),
+                                {vector}, "fixture", 2);
+    };
+    for (int i = 0; i < 12; ++i) insert("other", query);
+    auto opposite = insert("x", {-1,0});
+    auto base = insert("x", {0,1});
+    auto built = docs.buildIVF(base, 3);
+    if (!built || built->revision != base->revision || built->ivf->index.distanceMetric() != "cosine")
+        throw std::runtime_error("Wrong document build");
+    DocFilter subset;
+    subset.category = "x";
+    const int id = opposite->nextId - 1;
+    subset.documentIds = std::unordered_set<int>{id, 1};
+    auto ids = built->eligibleIds(subset);
+    for (auto method : {"bruteforce", "hnsw", "ivfflat"}) {
+        const auto hits = built->dense(query, 1, ids, method, 3);
+        if (hits != std::vector<Neighbor>{{2, id}}) throw std::runtime_error("Filtered dense cutoff");
+    }
+    auto lexical = built->bm25.search("needle", ids, 1);
+    if (lexical.size() != 1 || lexical.front().id != id ||
+        std::abs(lexical.front().score - std::log(4.0/3)) > 1e-14)
+        throw std::runtime_error("Wrong filtered statistics");
+    if (!docs.remove(id, built) || docs.pin()->ivf || docs.buildIVF(built, 2) ||
+        !docs.pin()->eligibleIds(subset).empty() || !built->ivf)
+        throw std::runtime_error("Stale document build survived a deletion");
+    auto rebuilt = docs.buildIVF(docs.pin(), 2);
+    if (!rebuilt || rebuilt->ivf->id == built->ivf->id || insert("x", query)->ivf)
+        throw std::runtime_error("Stale document build survived an insert");
+    std::cerr << "PASS 12b/c filtered postings and dense indexes, distance 2, stale publication and rebuild\n";
+}
+
 void check_workspaces() {
     Workspaces spaces;
     httplib::Request req;
@@ -98,6 +134,7 @@ int main(int argc, char** argv) {
     const int port = std::stoi(argv[1]);
     if (port < 1 || port > 65535) return 1;
     check_numeric_documents();
+    check_document_indexes();
     if (hosted) check_workspaces();
     Workspaces spaces;
     ModelClient models("http://127.0.0.1:" + std::to_string(port), "fixture");

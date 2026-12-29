@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ libssl-dev
 WORKDIR /src
-COPY main.cpp httplib.h vector_engine.h collection_data.h compact.h ivfpq.h collections.h collection_api.h snapshots.h json.hpp ./
+COPY main.cpp httplib.h vector_engine.h document_search.h collection_data.h compact.h ivfpq.h collections.h collection_api.h snapshots.h json.hpp ./
 RUN g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto -o /graphvdb
 
 FROM debian:bookworm-slim

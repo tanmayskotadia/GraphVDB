@@ -2,6 +2,7 @@
 !main.cpp
 !httplib.h
 !vector_engine.h
+!document_search.h
 !collections.h
 !collection_data.h
 !compact.h

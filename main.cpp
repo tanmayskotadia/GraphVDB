@@ -1,5 +1,6 @@
 #include "httplib.h"
 #include "collection_api.h"
+#include "document_search.h"
 #include <iostream>
 #include <charconv>
 #include <limits>
@@ -453,7 +454,7 @@ public:
 };
 
 // =====================================================================
-//  DOCUMENT DATABASE  — HNSW over real Ollama embeddings
+//  DOCUMENT DATABASE
 // =====================================================================
 
 struct DocumentSource {
@@ -478,6 +479,26 @@ struct DocItem {
         return {{"id", id}, {"documentId", source->id}, {"documentTitle", source->title},
                 {"ordinal", ordinal}, {"category", source->category}, {"startByte", passage.startByte},
                 {"endByte", passage.endByte}, {"revision", source->revision}, {"contextMode", "none"}};
+    }
+
+    Json context(const retrieval::Hit& hit, size_t rank, bool details, const std::string& mode) const {
+        Json row = {{"id", id}, {"title", title}, {"distance", nullptr}};
+        if (hit.denseRank) {
+            std::ostringstream rounded;
+            rounded << std::fixed << std::setprecision(4) << hit.distance;
+            row["distance"] = std::stod(rounded.str());
+        }
+        if (!details) return row;
+        row.update(metadata());
+        row["denseRank"] = hit.denseRank ? Json(hit.denseRank) : Json(nullptr);
+        row["denseScore"] = hit.denseRank ? Json(hit.distance) : Json(nullptr);
+        if (mode.empty()) return row;
+        row["rank"] = rank;
+        row["bm25Rank"] = hit.bm25Rank ? Json(hit.bm25Rank) : Json(nullptr);
+        row["bm25Score"] = hit.bm25Rank ? Json(hit.bm25Score) : Json(nullptr);
+        row["matchedTerms"] = hit.matchedTerms;
+        row["rrfScore"] = mode == "hybrid" ? Json(hit.rrfScore) : Json(nullptr);
+        return row;
     }
 };
 
@@ -508,6 +529,14 @@ class DocumentDB {
     }
 
 public:
+    struct DocumentIVF {
+        std::string id = VectorDB::newInstance();
+        IVFFlat index;
+
+        DocumentIVF(const std::vector<Record>& rows, int nlist)
+            : index(rows, "cosine", nlist, HnswSettings{}.seed) {}
+    };
+
     struct View {
         std::string instanceId = VectorDB::newInstance();
         std::uint64_t revision = 0;
@@ -516,6 +545,8 @@ public:
         std::unordered_map<int, std::shared_ptr<const DocItem>> store;
         HNSW hnsw{documentCosine};
         BruteForce bf;
+        retrieval::BM25 bm25;
+        std::shared_ptr<const DocumentIVF> ivf;
 
         Json version() const {
             return {{"instanceId", instanceId}, {"revision", revision}};
@@ -525,22 +556,62 @@ public:
             return !dims || (dims == dimension && model == name);
         }
 
+        std::set<int> eligibleIds(const DocFilter& filter) const {
+            std::set<int> ids;
+            for (const auto& [id, item] : store)
+                if (filter.matches(*item)) ids.insert(id);
+            return ids;
+        }
+
+        std::string defaultAlgorithm() const {
+            return store.size() < 10 ? "bruteforce" : "hnsw";
+        }
+
+        std::string buildId(const std::string& method) const {
+            if (method == "hnsw") return instanceId + "-hnsw-" + std::to_string(revision);
+            if (method == "ivfflat" && ivf) return ivf->id;
+            return {};
+        }
+
+        Json ivfStatus() const {
+            return {{"ready", bool(ivf)}, {"buildId", ivf ? Json(ivf->id) : Json(nullptr)},
+                    {"nlist", ivf ? int(ivf->index.summary().centers.size()) : IVFFlat::demoLists(store.size())},
+                    {"nprobe", IVFFlat::defaultProbes}, {"metric", "cosine"}};
+        }
+
+        std::vector<Neighbor> dense(const std::vector<float>& q, int depth, const std::set<int>& ids,
+                                    const std::string& method, int nprobe) const {
+            if (ids.empty()) return {};
+            validateVector(q, dims);
+            const Eligibility eligible(ids);
+            if (method == "hnsw") {
+                FilterBudget budget;
+                return hnsw.knn(q, depth, VectorDB::defaultEfSearch, nullptr, nullptr,
+                                ids.size() == store.size() ? nullptr : &eligible, &budget);
+            }
+            if (method == "ivfflat") {
+                if (!ivf) throw std::invalid_argument("Build the document IVF-Flat index first.");
+                IVFFlat::Probe work;
+                return ivf->index.knnWhere(q, depth, nprobe, work, documentCosine,
+                    [&](const Record& row) { return eligible.contains(row->id); });
+            }
+            if (method != "bruteforce") throw std::invalid_argument("Unknown document index.");
+            if (ids.size() == store.size()) return bf.knn(q, depth, documentCosine);
+            TopK best(depth);
+            for (int id : ids) best.offer({documentCosine(q, store.at(id)->vector->emb), id});
+            return best.sorted();
+        }
+
         std::vector<Neighbor> search(const std::vector<float>& q, int k,
-                                     const DocFilter& filter, std::string& method) const {
+                                     const std::set<int>* filtered, std::string& method) const {
             if (dims) validateVector(q, dims);
             std::vector<Neighbor> hits;
-            if (filter.category || filter.documentIds) {
-                method = "bruteforce";
-                TopK best(k);
-                for (const auto& [id, item] : store)
-                    if (filter.matches(*item))
-                        best.offer({documentCosine(q, item->vector->emb), id});
-                hits = best.sorted();
-            } else if (store.size() < 10) {
-                method = "bruteforce";
+            method = filtered ? "bruteforce" : defaultAlgorithm();
+            if (filtered) {
+                hits = dense(q, k, *filtered, method, 0);
+            } else if (method == "bruteforce") {
                 hits = bf.knn(q, k, documentCosine);
             } else {
-                method = "hnsw";
                 hits = hnsw.knn(q, k, VectorDB::defaultEfSearch);
             }
             hits.erase(std::remove_if(hits.begin(), hits.end(),
@@ -554,7 +625,7 @@ private:
     std::mutex mu;
     Snapshot current = std::make_shared<View>();
 
-    // Both indexes and the records become visible together, only if the
+    // All indexes and the records become visible together, only if the
     // workspace still has the exact view used to stage this write.
     bool publish(const Snapshot& expected, Snapshot next) {
         std::lock_guard<std::mutex> lock(mu);
@@ -574,6 +645,15 @@ public:
         current = std::make_shared<View>();
     }
 
+    Snapshot buildIVF(const Snapshot& base, int nlist) {
+        std::vector<Record> rows;
+        for (const auto& [id, item] : base->store) rows.push_back(item->vector);
+        auto index = std::make_shared<const DocumentIVF>(rows, nlist);
+        auto next = std::make_shared<View>(*base);
+        next->ivf = std::move(index);
+        return publish(base, next) ? next : nullptr;
+    }
+
     Snapshot insertBatch(const Snapshot& base, const std::string& title, const std::string& category,
                          std::string text, std::vector<Passage> chunks,
                          std::vector<std::vector<float>> embeddings,
@@ -586,6 +666,7 @@ public:
         auto next = std::make_shared<View>(*base);
         next->model = model;
         next->dims = dims;
+        next->ivf.reset();
         ++next->revision;
         auto source = std::make_shared<const DocumentSource>(DocumentSource{
             next->nextId, title, category, std::move(text), next->revision});
@@ -597,6 +678,7 @@ public:
             auto vector = std::make_shared<const VectorItem>(VectorItem{id, label, category, std::move(embeddings[i])});
             next->hnsw.insert(vector);
             next->bf.insert(vector);
+            next->bm25.insert(id, chunks[i].text);
             next->store.emplace(id, std::make_shared<const DocItem>(DocItem{
                 id, i, std::move(label), std::move(chunks[i]), source, vector}));
         }
@@ -606,7 +688,9 @@ public:
     bool remove(int id, const Snapshot& base) {
         if (!base->store.count(id)) return false;
         auto next = std::make_shared<View>(*base);
+        next->bm25.remove(id, base->store.at(id)->passage.text);
         next->store.erase(id);
+        next->ivf.reset();
         next->hnsw.remove(id);
         next->bf.remove(id);
         ++next->revision;
@@ -792,6 +876,13 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             demo["defaultMetric"] = query.metric;
             demo["documents"] = {{"provider",hosted ? "SageMaker" : "Ollama"},
                                  {"embedModel",models.embedModel},{"genModel",models.genModel},
+                                 {"retrievalModes", Json::array({
+                                     {{"value",""},{"label","Semantic (classic)"}},
+                                     {{"value","dense"},{"label","Dense"},{"usesDense",true}},
+                                     {{"value","bm25"},{"label","BM25"}},
+                                     {{"value","hybrid"},{"label","Hybrid"},{"usesDense",true}}
+                                 })},
+                                 {"denseAlgorithms",{"bruteforce","hnsw","ivfflat"}},
                                  {"defaultK",docDefaultK},{"maxK",docMaxK}};
             if (hosted) {
                 demo["documents"]["idleMinutes"] = idleMinutes;
@@ -930,6 +1021,28 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         }
     }));
 
+    svr.Post("/doc/indexes", scoped([docError,stale,matches](const httplib::Request& req,
+            httplib::Response& res, VectorDB&, DocumentDB& db) {
+        const auto body = objectBody(req.body);
+        auto base = db.pin();
+        if (!body.contains("instanceId") || !body.contains("revision") ||
+            stringField(body, "type") != "ivfflat" ||
+            (body.contains("metric") && body.at("metric") != "cosine") ||
+            !body.contains("nlist") || !body.at("nlist").is_number_integer() ||
+            body.at("nlist") < 1 || body.at("nlist") > std::numeric_limits<int>::max())
+            return docError(res, 400, "Expected a document version and a cosine IVF-Flat list count.");
+        if (!matches(body, base)) return stale(res);
+        try {
+            auto view = db.buildIVF(base, body.at("nlist").get<int>());
+            if (!view) return stale(res);
+            auto result = view->version();
+            result.update(view->ivfStatus());
+            res.set_content(result.dump(), "application/json");
+        } catch (const std::invalid_argument& e) {
+            docError(res, 400, e.what());
+        }
+    }));
+
     svr.Get("/doc/list", scoped([](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& db) {
         auto view = db.pin();
@@ -955,6 +1068,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         if (details) {
             auto result = view->version();
             result["documents"] = std::move(rows);
+            result["ivfflat"] = view->ivfStatus();
             res.set_content(result.dump(), "application/json");
         } else res.set_content(rows.dump(), "application/json");
     }));
@@ -979,15 +1093,22 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             VectorDB&, DocumentDB& db) {
         const bool ask = req.path == "/doc/ask";
         const auto body = objectBody(req.body);
-        const bool details = body.contains("filter") || body.contains("retrieval") ||
+        // Filter/version-only requests already existed before the new ranking modes.
+        const bool enhanced = body.contains("retrieval") || body.contains("denseAlgorithm") ||
+                              body.contains("nprobe") || body.contains("buildId");
+        const bool details = enhanced || body.contains("filter") ||
                              body.contains("instanceId") || body.contains("revision");
+        const auto mode = body.contains("retrieval") ? stringField(body, "retrieval") : "dense";
+        const bool useDense = mode != "bm25", useBM25 = mode != "dense";
         const auto question = stringField(body, "question");
         const int k = documentK(body);
         if (question.empty() || question.size() > 2000)
             return docError(res, details ? 400 : 200, "need question");
-        if ((body.contains("retrieval") && body.at("retrieval") != "dense") ||
-            (details && body.contains("k") && body.at("k") != k) ||
-            (details && body.contains("k") && !body.at("k").is_number_integer()))
+        if ((mode != "dense" && mode != "bm25" && mode != "hybrid") ||
+            (!useDense && body.contains("denseAlgorithm")) ||
+            (body.contains("answerMode") && (!ask || body.at("answerMode") != "general")) ||
+            (body.contains("rerank") && body.at("rerank") != "off") ||
+            (details && body.contains("k") && (!body.at("k").is_number_integer() || body.at("k") != k)))
             return docError(res, 400, "Invalid retrieval options.");
 
         DocFilter filter;
@@ -1011,36 +1132,80 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             }
         }
         auto view = db.pin();
-        if (!matches(body, view) || !view->compatible(models.embedModel, models.embeddingDimensions))
+        if (!matches(body, view) || (useDense && !view->compatible(models.embedModel, models.embeddingDimensions)))
             return stale(res);
+        std::string method = body.contains("denseAlgorithm") ? stringField(body, "denseAlgorithm")
+                                                            : view->defaultAlgorithm();
+        const bool ivf = method == "ivfflat";
+        if ((!ivf && method != "bruteforce" && method != "hnsw") ||
+            (body.contains("nprobe") && (!ivf || !body.at("nprobe").is_number_integer() ||
+                                         body.at("nprobe") < 1)) ||
+            (body.contains("buildId") && (!useDense || method == "bruteforce" ||
+                                          stringField(body, "buildId").empty())))
+            return docError(res, 400, "Invalid dense index settings.");
+        if ((ivf && !view->ivf) || (body.contains("buildId") && body.at("buildId") != view->buildId(method)))
+            return docError(res, 409, "Document index unavailable or stale. Refresh and rebuild.");
+        if (ivf && body.contains("nprobe") && body.at("nprobe") > view->ivf->index.summary().centers.size())
+            return docError(res, 400, "nprobe exceeds the document index list count.");
+        const int probes = body.value("nprobe", IVFFlat::defaultProbes);
+
+        const bool filtered = filter.category || filter.documentIds;
+        const auto ids = enhanced || filtered ? view->eligibleIds(filter) : std::set<int>{};
+        const auto depth = retrieval::candidateDepth(ids.size(), k);
         Json result = {{"contexts", Json::array()}};
         if (details) result.update(view->version());
-        if ((filter.category || filter.documentIds) &&
-            std::none_of(view->store.begin(), view->store.end(),
-                [&](const auto& row) { return filter.matches(*row.second); })) {
-            if (ask) result.update({{"answer", ""}, {"model", models.genModel},
-                                    {"docCount", view->store.size()}, {"status", "insufficient_evidence"}});
-            res.set_content(result.dump(), "application/json");
-            return;
+        const bool empty = ids.empty() && (enhanced || filtered);
+        std::vector<Neighbor> dense;
+        std::vector<retrieval::LexicalHit> lexical;
+        if (useDense && !empty) {
+            auto embedding = models.embed(question);
+            if (db.pin() != view) return stale(res);
+            if (embedding.empty())
+                return docError(res, details ? 503 : 200, "Embedding unavailable. Please retry.");
+            try {
+                dense = enhanced ? view->dense(embedding, int(depth), ids, method, probes)
+                                 : view->search(embedding, k, filtered ? &ids : nullptr, method);
+            } catch (const std::invalid_argument& e) {
+                return docError(res, 503, e.what());
+            }
+        }
+        if (useBM25) lexical = view->bm25.search(question, ids, depth);
+        if (details && useDense && !empty) result["denseAlgorithm"] = method;
+        if (enhanced) {
+            result["retrieval"] = mode;
+            result["eligibleCount"] = ids.size();
+            result["candidateDepth"] = depth;
+            result["warnings"] = Json::array();
+            if (!useDense || empty) result["denseAlgorithm"] = nullptr;
+            else {
+                if (method != "bruteforce") result["buildId"] = view->buildId(method);
+                if (ivf) result["nprobe"] = probes;
+                if (dense.size() < depth)
+                    result["warnings"].push_back("The vector index returned fewer candidates than requested.");
+            }
+            if (useBM25) result["tokenizer"] = retrieval::tokenizerVersion;
+            if (mode == "hybrid") {
+                Json branches = {{"dense",Json::array()}, {"bm25",Json::array()}};
+                for (size_t i = 0; i < size_t(k) && i < dense.size(); ++i)
+                    branches["dense"].push_back(dense[i].second);
+                for (size_t i = 0; i < size_t(k) && i < lexical.size(); ++i)
+                    branches["bm25"].push_back(lexical[i].id);
+                result["comparison"] = std::move(branches);
+            }
+            if (ask) result["answerMode"] = "general";
         }
 
-        auto embedding = models.embed(question);
-        if (embedding.empty())
-            return docError(res, details ? 503 : 200, "Embedding unavailable. Please retry.");
-        std::string method;
-        auto hits = view->search(embedding, k, filter, method);
-        if (details) result["denseAlgorithm"] = method;
+        auto hits = retrieval::rank(dense, lexical);
+        if (hits.size() > size_t(k)) hits.resize(k);
+
         std::ostringstream ctx;
-        for (const auto& [distance, id] : hits) {
-            const auto& item = *view->store.at(id);
-            std::ostringstream rounded;
-            rounded << std::fixed << std::setprecision(4) << distance;
-            Json row = {{"id", id}, {"title", item.title}, {"distance", std::stod(rounded.str())}};
-            if (details) {
-                row.update(item.metadata());
-                row["denseRank"] = result["contexts"].size() + 1;
-                row["denseScore"] = distance;
-            }
+        for (const auto& hit : hits) {
+            const auto& item = *view->store.at(hit.id);
+            auto row = item.context(hit, result["contexts"].size()+1, details, enhanced ? mode : "");
+            if (mode == "hybrid" && !hit.denseRank)
+                row["reason"] = "Outside the dense candidate list.";
+            if (mode == "hybrid" && !hit.bm25Rank)
+                row["reason"] = lexical.size() < depth ? "No matching terms." : "Outside the BM25 candidate list.";
             if (ask) {
                 row["text"] = details ? item.original() : item.passage.text;
                 ctx << "[" << result["contexts"].size()+1 << "] " << item.title << ":\n"
@@ -1049,6 +1214,12 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             result["contexts"].push_back(std::move(row));
         }
         if (db.pin() != view) return stale(res);
+        if (empty) {
+            if (ask) result.update({{"answer", ""}, {"model", models.genModel},
+                                    {"docCount", view->store.size()}, {"status", "insufficient_evidence"}});
+            res.set_content(result.dump(), "application/json");
+            return;
+        }
         if (ask) {
             std::string prompt =
                 "You are a helpful assistant. Answer the user's question directly. "
@@ -1065,6 +1236,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             if (answer.empty())
                 return docError(res, details ? 503 : 200, "Generation unavailable. Please retry in a moment.");
             result.update({{"answer", answer}, {"model", models.genModel}, {"docCount", view->store.size()}});
+            if (enhanced) result["status"] = "ok";
         }
         res.set_content(result.dump(), "application/json");
     };

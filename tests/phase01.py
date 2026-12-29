@@ -437,10 +437,10 @@ def main():
             with fixture_server(fixture, True) as (port, model):
                 run_page(browser, port, folder, html)
                 assert not model.calls, "Unexpected provider request"
-                run_sources(browser, port, folder, html)
+                run_sources(browser, port, folder, html, model=model)
             with fixture_server(fixture, False) as (port, model):
                 run_overlay(browser, port, folder)
-                run_sources(browser, port, folder)
+                run_sources(browser, port, folder, model=model)
         finally:
             browser.close()
 
