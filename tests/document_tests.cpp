@@ -1,4 +1,5 @@
 #include "../document_search.h"
+#include "../document_context.h"
 #include <iostream>
 
 using namespace retrieval;
@@ -124,7 +125,45 @@ void checkFusion() {
     std::cout << "PASS 12d B1, B2, duplicate contributions, tie and empty branches\n";
 }
 
+void checkContext() {
+    using namespace contextual;
+    Description d;
+    const std::string text = "  It\trose by 12%.  ";
+    check(d.compose(text) == text && d.mode == "none", "raw default");
+    d.metadata("Sales", "Q2");
+    check(d.compose(text) == "Sales\nQ2\n\n" + text, "metadata order");
+    d.metadata("Sales", "Sales");
+    check(d.compose(text) == "Sales\n\n" + text, "no duplicate title");
+    check(headingAt("No section", 0, "").empty() && headingAt("# A\n## B\ntext", 9, "") == "B" &&
+          headingAt("plain", 0, "Given") == "Given", "known headings only");
+    std::cout << "PASS 13a raw input, title and section\n";
+
+    std::string side;
+    for (int i = 0; i < 300; ++i) side += "\xc3\xa9";
+    std::string source = side + text + side;
+    for (int window : {512, 2048}) {
+        auto prompt = makePrompt(source, side.size(), side.size()+text.size(), "Sales", "Q2", defaultTemplate, window);
+        check(prompt.coverage == (window == 512 ? "partial" : "full"), "coverage");
+        check(prompt.text.find("<target>\n" + text + "\n</target>") != std::string::npos, "complete target");
+        check(prompt.text.size() + outputTokens + 2 <= size_t(window), "bounded prompt");
+        check(std::count(prompt.text.begin(), prompt.text.end(), char(0xc3)) ==
+              std::count(prompt.text.begin(), prompt.text.end(), char(0xa9)), "UTF-8 clipping");
+    }
+    for (auto span : {std::pair<size_t,size_t>{0,0}, {2,1}, {0,source.size()+1}}) {
+        try {
+            makePrompt(source, span.first, span.second, "", "", defaultTemplate, 512);
+            check(false, "accepted invalid target");
+        } catch (const std::invalid_argument&) {}
+    }
+    try {
+        makePrompt(source, 0, source.size(), "", "", defaultTemplate, 512);
+        check(false, "truncated target");
+    } catch (const GenerationError&) {}
+    std::cout << "PASS 13b whole document, bounded UTF-8 excerpt and invalid targets\n";
+}
+
 int main() {
+    checkContext();
     check(tokenize(" ABC-47_x99.0 /caf\xc3\xa9Z") == Terms{"abc","47","x99","0","caf","z"},
           "ASCII case, punctuation, non-ASCII and digits");
     check(queryTerms("42! A+a a 42 0042") == Terms{"42","a","0042"}, "query deduplication");

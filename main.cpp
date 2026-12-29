@@ -1,6 +1,9 @@
 #include "httplib.h"
 #include "collection_api.h"
 #include "document_search.h"
+#include "document_context.h"
+#include <atomic>
+#include <future>
 #include <iostream>
 #include <charconv>
 #include <limits>
@@ -356,6 +359,10 @@ void cors(httplib::Response& res) {
 struct Passage {
     size_t startByte, endByte, words;
     std::string text;
+    std::string heading;
+    contextual::Description context;
+
+    std::string retrievalText() const { return context.compose(text); }
 };
 
 // Use the same stream tokenization as legacy indexing. Byte offsets refer to
@@ -399,6 +406,7 @@ std::vector<Passage> chunkText(const std::string& text,
 
 class ModelClient {
     const std::string origin, key;
+    std::mutex generator;
 
     void configure(httplib::Client& cli) const {
         cli.set_connection_timeout(hosted ? 10 : 3, 0);
@@ -412,6 +420,24 @@ class ModelClient {
         }
     }
 
+    Json localModel(const char* path) const {
+        httplib::Client cli(origin);
+        configure(cli);
+        auto res = cli.Get(path);
+        if (res && res->status == 200) {
+            auto data = objectBody(res->body);
+            if (data.contains("models") && data.at("models").is_array()) {
+                for (const auto& row : data.at("models")) {
+                    auto name = stringField(row, "name");
+                    if ((name == genModel || name == genModel + ":latest") &&
+                        !stringField(row, "digest").empty() && !row.contains("remote_model"))
+                        return row;
+                }
+            }
+        }
+        throw contextual::GenerationError("Local context model unavailable. Check the installed model and retry.");
+    }
+
 public:
     ModelClient(const std::string& endpoint, const std::string& apiKey)
         : origin(endpoint), key(apiKey) {}
@@ -420,6 +446,65 @@ public:
     const std::string embedModel = hosted ? "nomic-embed-text" : env("OLLAMA_EMBED_MODEL","nomic-embed-text");
     const std::string genModel = hosted ? "llama3.2:1b" : env("OLLAMA_GEN_MODEL","llama3.2");
     const int embeddingDimensions = hosted ? 768 : parseNumber<int>(env("OLLAMA_EMBED_DIMS","768"),"OLLAMA_EMBED_DIMS");
+    const int contextWindow = hosted ? 0 : parseNumber<int>(env("GRAPHVDB_CONTEXT_WINDOW","0"),"GRAPHVDB_CONTEXT_WINDOW");
+
+    bool contextEnabled() const {
+        static const std::regex loopback(R"(http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?)");
+        return contextWindow > contextual::outputTokens && std::regex_match(origin, loopback);
+    }
+
+    contextual::Description contextModel(const std::string& version) const {
+        using contextual::GenerationError;
+        if (!contextEnabled()) throw GenerationError("Context generation is disabled.");
+        contextual::Description c;
+        c.model = genModel;
+        c.modelRevision = stringField(localModel("/api/tags"), "digest");
+        c.templateVersion = version;
+        httplib::Client cli(origin);
+        configure(cli);
+        auto res = cli.Post("/api/show", Json{{"model",genModel}}.dump(), "application/json");
+        auto data = res && res->status == 200 ? objectBody(res->body) : Json::object();
+        const auto& info = data["model_info"];
+        auto key = stringField(info, "general.architecture") + ".context_length";
+        if (data.contains("remote_model") || stringField(info, "tokenizer.ggml.model") != "gpt2" ||
+            !info.contains(key) || !info.at(key).is_number_integer() || info.at(key) <= 0)
+            throw GenerationError("Cannot verify the local byte-level tokenizer and context limit.");
+        c.window = int(std::min<double>(contextWindow, info.at(key).get<double>()));
+        return c;
+    }
+
+    void describe(const contextual::Prompt& prompt, contextual::Description& c) {
+        using namespace contextual;
+        std::unique_lock<std::mutex> lock(generator, std::try_to_lock);
+        if (!lock) throw GenerationError("Generator is busy. Retry in a moment.");
+        httplib::Client cli(origin);
+        configure(cli);
+        Json body = {{"model",genModel},{"prompt",prompt.text},{"stream",false},{"raw",true},
+                     {"truncate",false},{"shift",false},
+                     {"options",{{"num_gpu",0},{"num_ctx",c.window},{"num_predict",outputTokens},
+                                 {"temperature",0},{"stop",{"\n","\""}}}}};
+        c.coverage = prompt.coverage;
+        ++c.calls;
+        auto res = cli.Post("/api/generate", body.dump(), "application/json");
+        auto data = res && res->status == 200 ? objectBody(res->body) : Json::object();
+        auto validCount = [&](const char* key, int limit) {
+            return data.contains(key) && data.at(key).is_number_integer() &&
+                   data.at(key) > 0 && data.at(key) <= limit;
+        };
+        auto prefix = trim(stringField(data, "response"));
+        if (stringField(data, "model") != genModel || data["done"] != true || data["done_reason"] != "stop" ||
+            !validCount("prompt_eval_count", c.window - outputTokens) || !validCount("eval_count", outputTokens) ||
+            prefix.empty() || prefix.size() > 512 || prefix.find_first_of("\r\n") != std::string::npos)
+            throw GenerationError("Invalid or incomplete context description. Retry or choose metadata.");
+        auto active = localModel("/api/ps");
+        if (active["size_vram"] != 0 || active["digest"] != c.modelRevision ||
+            !active["context_length"].is_number_integer() || active["context_length"] < c.window)
+            throw GenerationError("Could not verify the CPU, model revision or running context window.");
+        c.inputTokens = data["prompt_eval_count"];
+        c.generatedTokens = data["eval_count"];
+        c.prefix = std::move(prefix);
+        c.mode = "generated";
+    }
 
     bool isAvailable() {
         httplib::Client cli(origin);
@@ -443,6 +528,8 @@ public:
 
     // An unavailable generator returns an empty answer.
     std::string generate(const std::string& prompt) {
+        std::unique_lock<std::mutex> lock(generator, std::defer_lock);
+        if (contextEnabled()) lock.lock();
         httplib::Client cli(origin);
         configure(cli);
         cli.set_read_timeout(180, 0);
@@ -461,6 +548,7 @@ struct DocumentSource {
     int id;
     std::string title, category, text;
     std::uint64_t revision;
+    std::string heading;
 };
 
 struct DocItem {
@@ -478,7 +566,18 @@ struct DocItem {
     Json metadata() const {
         return {{"id", id}, {"documentId", source->id}, {"documentTitle", source->title},
                 {"ordinal", ordinal}, {"category", source->category}, {"startByte", passage.startByte},
-                {"endByte", passage.endByte}, {"revision", source->revision}, {"contextMode", "none"}};
+                {"endByte", passage.endByte}, {"revision", source->revision}, {"contextMode", passage.context.mode}};
+    }
+
+    Json indexing() const {
+        const auto& c = passage.context;
+        auto row = metadata();
+        row.update({{"heading", passage.heading}, {"prefix", c.prefix}, {"sourceRevision", source->revision},
+                    {"generationCalls", c.calls}, {"coverage", c.coverage}, {"contextModel", c.model},
+                    {"modelRevision", c.modelRevision}, {"templateVersion", c.templateVersion},
+                    {"inputTokens", c.inputTokens}, {"generatedTokens", c.generatedTokens},
+                    {"contextWindow", c.window}, {"fallback", c.fallback}, {"cached", c.cached}});
+        return row;
     }
 
     Json context(const retrieval::Hit& hit, size_t rank, bool details, const std::string& mode) const {
@@ -510,6 +609,12 @@ struct DocFilter {
         return (!category || *category == item.source->category) &&
                (!documentIds || documentIds->count(item.source->id));
     }
+};
+
+enum class JobState { running, cancelled, committing };
+struct IndexProgress {
+    std::atomic<JobState> state{JobState::running};
+    std::atomic<size_t> completed{0};
 };
 
 class DocumentDB {
@@ -654,51 +759,320 @@ public:
         return publish(base, next) ? next : nullptr;
     }
 
-    Snapshot insertBatch(const Snapshot& base, const std::string& title, const std::string& category,
-                         std::string text, std::vector<Passage> chunks,
-                         std::vector<std::vector<float>> embeddings,
-                         const std::string& model, int dims) {
-        if (chunks.empty() || chunks.size() != embeddings.size() || !base->compatible(model, dims) ||
-            (hosted && (chunks.size() > chunksPerInsert ||
-                        base->store.size() + chunks.size() > chunksPerSession))) return {};
-        for (const auto& emb : embeddings) validateVector(emb, dims);
+    // Stage stable identities before contacting the provider. A reindex copies
+    // only live rows. Replacing the source text allocates fresh chunk IDs.
+    static std::vector<DocItem> draft(const Snapshot& base, std::shared_ptr<const DocumentSource> source,
+                                      std::vector<Passage> chunks) {
+        std::vector<DocItem> rows;
+        for (size_t i = 0; i < chunks.size(); ++i) {
+            auto label = source->title;
+            if (chunks.size() > 1)
+                label += " [" + std::to_string(i+1) + "/" + std::to_string(chunks.size()) + "]";
+            rows.push_back({base->nextId + int(i), i, std::move(label), std::move(chunks[i]), source, {}});
+        }
+        return rows;
+    }
 
+    Snapshot commitBatch(const Snapshot& base, std::vector<DocItem> rows, const std::string& model,
+                         int dims, const std::vector<int>& replaced, IndexProgress* progress = nullptr) {
+        if (rows.empty() || !base->compatible(model, dims) ||
+            (hosted && (rows.size() > chunksPerInsert ||
+                        base->store.size() + rows.size() > chunksPerSession))) return {};
         auto next = std::make_shared<View>(*base);
         next->model = model;
         next->dims = dims;
         next->ivf.reset();
         ++next->revision;
-        auto source = std::make_shared<const DocumentSource>(DocumentSource{
-            next->nextId, title, category, std::move(text), next->revision});
-        for (size_t i = 0; i < chunks.size(); ++i) {
-            const int id = next->nextId++;
-            auto label = title;
-            if (chunks.size() > 1)
-                label += " [" + std::to_string(i+1) + "/" + std::to_string(chunks.size()) + "]";
-            auto vector = std::make_shared<const VectorItem>(VectorItem{id, label, category, std::move(embeddings[i])});
-            next->hnsw.insert(vector);
-            next->bf.insert(vector);
-            next->bm25.insert(id, chunks[i].text);
-            next->store.emplace(id, std::make_shared<const DocItem>(DocItem{
-                id, i, std::move(label), std::move(chunks[i]), source, vector}));
+        for (int id : replaced) erase(*next, id);
+        for (auto& row : rows) {
+            const int id = row.id;
+            validateVector(row.vector->emb, dims);
+            next->nextId = std::max(next->nextId, id + 1);
+            next->hnsw.insert(row.vector);
+            next->bf.insert(row.vector);
+            next->bm25.insert(id, row.passage.retrievalText());
+            next->store.emplace(id, std::make_shared<const DocItem>(std::move(row)));
         }
+        // Cancellation and the final publication have a single winner.
+        auto running = JobState::running;
+        if (progress && !progress->state.compare_exchange_strong(running, JobState::committing)) return {};
         return publish(base, next) ? next : nullptr;
+    }
+
+    static void erase(View& next, int id) {
+        next.bm25.remove(id, next.store.at(id)->passage.retrievalText());
+        next.store.erase(id);
+        next.hnsw.remove(id);
+        next.bf.remove(id);
     }
 
     bool remove(int id, const Snapshot& base) {
         if (!base->store.count(id)) return false;
         auto next = std::make_shared<View>(*base);
-        next->bm25.remove(id, base->store.at(id)->passage.text);
-        next->store.erase(id);
+        erase(*next, id);
         next->ivf.reset();
-        next->hnsw.remove(id);
-        next->bf.remove(id);
         ++next->revision;
         return publish(base, next);
     }
 };
 
 // =====================================================================
+//  DOCUMENT INDEXING
+// =====================================================================
+
+struct IndexResult {
+    int status;
+    Json data;
+    static IndexResult error(int status, const std::string& message) {
+        return {status, {{"error", message}}};
+    }
+    void send(httplib::Response& res) const {
+        res.status = status;
+        res.set_content(data.dump(), "application/json");
+    }
+};
+
+struct DocumentBatch {
+    DocumentDB::Snapshot base;
+    std::vector<DocItem> rows;
+    std::vector<int> replaced;
+    bool details, fallback;
+    std::string mode, version;
+
+    DocumentBatch(DocumentDB::Snapshot view, const Json& body, bool reindex, bool detailed, bool enabled)
+        : base(std::move(view)), details(detailed), fallback(body.contains("contextFallback") &&
+          body.at("contextFallback") == "metadata"),
+          mode(body.contains("contextMode") ? stringField(body, "contextMode") : "none"),
+          version(body.contains("templateVersion") ? stringField(body, "templateVersion") : contextual::defaultTemplate) {
+        const bool generated = mode == "generated";
+        if ((!generated && mode != "none" && mode != "metadata") ||
+            (body.contains("contextFallback") && !fallback && body.at("contextFallback") != "fail") ||
+            (!generated && (fallback || body.contains("templateVersion"))) ||
+            (version != contextual::defaultTemplate && version != contextual::sectionTemplate) ||
+            (body.contains("heading") && !body.at("heading").is_string()) ||
+            (body.contains("category") && !body.at("category").is_string()))
+            throw std::invalid_argument("Invalid document options.");
+        if (generated && !enabled)
+            throw std::invalid_argument("Generated context is unavailable on this server.");
+
+        auto title = stringField(body, "title"), text = stringField(body, "text");
+        auto category = stringField(body, "category"), heading = contextual::trim(stringField(body, "heading"));
+        int parent = base->nextId;
+        if (reindex) {
+            if (!body.contains("documentId") || !body.at("documentId").is_number_integer() ||
+                body.at("documentId") < 1 || body.at("documentId") > std::numeric_limits<int>::max() ||
+                !body.contains("contextMode") || body.contains("category") ||
+                (body.contains("async") && !body.at("async").is_boolean()))
+                throw std::invalid_argument("Expected a document ID and indexing mode.");
+            parent = body.at("documentId");
+            DocFilter filter;
+            filter.documentIds = std::unordered_set<int>{parent};
+            auto ids = base->eligibleIds(filter);
+            if (ids.empty()) throw std::out_of_range("Document unavailable.");
+            replaced.assign(ids.begin(), ids.end());
+            const auto& old = base->store.at(replaced.front())->source;
+            if (!body.contains("title")) title = old->title;
+            if (!body.contains("heading")) heading = old->heading;
+            if (!body.contains("text")) text = old->text;
+            category = old->category;
+            if (text == old->text) {
+                if (contextual::trim(title).empty()) throw std::invalid_argument("Missing document title.");
+                auto source = old;
+                if (title != old->title || heading != old->heading)
+                    source = std::make_shared<const DocumentSource>(DocumentSource{
+                        parent,title,category,std::move(text),base->revision + 1,heading});
+                for (int id : replaced) {
+                    rows.push_back(*base->store.at(id));
+                    auto& row = rows.back();
+                    if (source != old) {
+                        row.title = title + row.title.substr(old->title.size());
+                        row.source = source;
+                        row.passage.context = {};
+                    }
+                }
+                return;
+            }
+        }
+        if (title.empty() || (mode != "none" && contextual::trim(title).empty()) || text.empty())
+            throw std::invalid_argument("need title and text");
+        auto chunks = chunkText(text);
+        if (chunks.empty()) throw std::invalid_argument("need title and text");
+        if (hosted && (chunks.size() > chunksPerInsert || base->store.size() + chunks.size() > chunksPerSession ||
+                       title.size() > 300 || heading.size() > 300 || text.size() > 16000 || category.size() > 32))
+            throw std::invalid_argument("Use a shorter title or document. Limit " +
+                std::to_string(chunksPerInsert) + " chunks per insert and " +
+                std::to_string(chunksPerSession) + " per session.");
+        auto source = std::make_shared<const DocumentSource>(DocumentSource{
+            parent, title, category, std::move(text), base->revision + 1, heading});
+        rows = DocumentDB::draft(base, source, std::move(chunks));
+    }
+
+    // Consecutive live passages overlap. Never send deleted gaps to a
+    // generator, or reuse a description after the available source shrinks.
+    void locateSections() {
+        for (size_t first = 0; first < rows.size();) {
+            const auto& source = *rows[first].source;
+            size_t start = rows[first].passage.startByte;
+            size_t last = first;
+            while (last + 1 < rows.size() && rows[last + 1].passage.startByte <= rows[last].passage.endByte)
+                ++last;
+            size_t end = rows[last].passage.endByte;
+            auto live = std::string_view(source.text).substr(start, end-start);
+            for (size_t i = first; i <= last; ++i) {
+                auto& p = rows[i].passage;
+                p.heading = contextual::headingAt(live, p.startByte - start, source.heading);
+                if (p.context.availableStart != start || p.context.availableEnd != end) p.context = {};
+                p.context.availableStart = start;
+                p.context.availableEnd = end;
+            }
+            first = last + 1;
+        }
+    }
+
+    IndexResult run(DocumentDB& db, ModelClient& models, IndexProgress& progress) {
+        using namespace contextual;
+        auto started = std::chrono::steady_clock::now();
+        auto stale = [] { return IndexResult::error(409, "Documents changed. Refresh and retry."); };
+        auto cancelled = [&] { return progress.state == JobState::cancelled; };
+        auto stopped = [] { return IndexResult{200, {{"status","cancelled"}}}; };
+        if (!base->compatible(models.embedModel, models.embeddingDimensions)) return stale();
+        const auto& source = *rows.front().source;
+        if (mode != "none") locateSections();
+        Description generator;
+        if (mode == "generated") {
+            try {
+                generator = models.contextModel(version);
+            } catch (const GenerationError& error) {
+                if (!fallback) return IndexResult::error(503, error.what());
+            }
+        }
+        Json ids = Json::array(), fallbackIds = Json::array();
+        int calls = 0;
+        for (auto& row : rows) {
+            if (cancelled()) return stopped();
+            if (db.pin() != base) return stale();
+            auto& p = row.passage;
+            if (mode == "none") p.heading.clear();
+            Description c;
+            if (mode == "metadata") c.metadata(source.title, p.heading);
+            if (mode == "generated") {
+                // A committed row belongs to this pinned workspace, immutable
+                // source revision and exact target. New drafts have no cache.
+                const auto& old = p.context;
+                if (old.mode == mode && old.model == generator.model && old.modelRevision == generator.modelRevision &&
+                    old.templateVersion == version && old.window == generator.window) {
+                    c = old;
+                    c.cached = true;
+                    c.calls = c.inputTokens = c.generatedTokens = 0;
+                } else {
+                    c = generator;
+                    c.availableStart = old.availableStart;
+                    c.availableEnd = old.availableEnd;
+                    try {
+                        if (!c.window) throw GenerationError("Missing generator.");
+                        auto begin = c.availableStart;
+                        auto live = std::string_view(source.text).substr(begin, c.availableEnd - begin);
+                        const auto prompt = makePrompt(live, p.startByte-begin, p.endByte-begin,
+                            source.title, p.heading, version, c.window, live.size() == source.text.size());
+                        models.describe(prompt, c);
+                    } catch (const GenerationError& error) {
+                        if (!fallback) return IndexResult::error(503, error.what());
+                        c.metadata(source.title, "");
+                        c.fallback = true;
+                        fallbackIds.push_back(row.id);
+                    }
+                }
+            }
+            if (cancelled()) return stopped();
+            if (db.pin() != base) return stale();
+            calls += c.calls;
+            p.context = std::move(c);
+            auto embedding = models.embed(p.retrievalText());
+            if (embedding.empty())
+                return IndexResult::error(details ? 503 : 200, "Embedding unavailable. Please retry in a moment.");
+            row.vector = std::make_shared<const VectorItem>(VectorItem{
+                row.id, row.title, source.category, std::move(embedding)});
+            ids.push_back(row.id);
+            ++progress.completed;
+        }
+        if (cancelled()) return stopped();
+        auto view = db.commitBatch(base, std::move(rows), models.embedModel, models.embeddingDimensions,
+                                   replaced, &progress);
+        if (!view) return cancelled() ? stopped() : stale();
+        Json result = {{"ids",ids},{"chunks",ids.size()},{"dims",view->dims}};
+        if (details) {
+            result.update(view->version());
+            result["documentId"] = source.id;
+            result["passages"] = Json::array();
+            for (int id : ids) result["passages"].push_back(view->store.at(id)->indexing());
+            result["generationCalls"] = calls;
+            result["embeddingCalls"] = ids.size();
+            result["fallbackIds"] = std::move(fallbackIds);
+            result["indexingMs"] = std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now() - started).count();
+        }
+        return {200, std::move(result)};
+    }
+};
+
+// One bounded, joinable local worker. The server owns it and joins it before
+// releasing its models and workspace. Retain only the most recent job.
+class ReindexJobs {
+    std::mutex mu;
+    std::string owner, id;
+    size_t count = 0;
+    std::shared_ptr<IndexProgress> progress;
+    std::shared_future<IndexResult> result;
+
+    bool busy() const {
+        return result.valid() && result.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    }
+
+public:
+    IndexResult start(const std::string& session, DocumentBatch batch, DocumentDB& db, ModelClient& models) {
+        if (!std::regex_match(session, std::regex("[a-f0-9]{32}")))
+            return IndexResult::error(400, "A session key is required for a background job.");
+        std::lock_guard<std::mutex> lock(mu);
+        if (busy()) return IndexResult::error(409, "A reindex is already running. Retry shortly.");
+        progress = std::make_shared<IndexProgress>();
+        owner = session;
+        id = VectorDB::newInstance();
+        count = batch.rows.size();
+        result = std::async(std::launch::async,
+            [batch=std::move(batch),state=progress,&db,&models]() mutable {
+                try {
+                    auto work = std::move(batch);
+                    return work.run(db, models, *state);
+                } catch (const std::exception&) {
+                    return IndexResult::error(503, "Reindex failed. Please retry.");
+                }
+            }).share();
+        return {202, {{"jobId",id},{"total",count},{"status","running"}}};
+    }
+
+    IndexResult poll(const std::string& session, const std::string& job, bool cancel, DocumentDB& db) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (job != id || session != owner || !result.valid())
+            return IndexResult::error(404, "Reindex job unavailable.");
+        if (busy()) {
+            auto running = JobState::running;
+            if (cancel) progress->state.compare_exchange_strong(running, JobState::cancelled);
+            return {202, {{"jobId",id},{"total",count},{"completed",progress->completed.load()},
+                          {"status",progress->state == JobState::cancelled ? "cancelling" : "running"}}};
+        }
+        auto reply = result.get();
+        if (progress->state == JobState::cancelled) return {200, {{"status","cancelled"},{"jobId",id}}};
+        if (reply.status == 200) {
+            auto current = db.pin();
+            if (reply.data.at("instanceId") != current->instanceId || reply.data.at("revision") != current->revision)
+                return IndexResult::error(409, "Documents changed. Refresh and retry.");
+            reply.data["status"] = "completed";
+        }
+        reply.data["jobId"] = id;
+        return reply;
+    }
+};
+
 //  DEMO DATA
 // =====================================================================
 
@@ -884,6 +1258,20 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                                  })},
                                  {"denseAlgorithms",{"bruteforce","hnsw","ivfflat"}},
                                  {"defaultK",docDefaultK},{"maxK",docMaxK}};
+            auto& docs = demo["documents"];
+            docs["contextModes"] = Json::array({
+                {{"value","none"},{"label","Original text"}},
+                {{"value","metadata"},{"label","Title and heading"}}
+            });
+            docs["canReindex"] = !hosted;
+            if (models.contextEnabled()) {
+                docs["contextModes"].push_back({{"value","generated"},{"label","Generated context"},
+                                               {"fallback","metadata"}});
+                docs["contextTemplates"] = Json::array({
+                    {{"value",contextual::defaultTemplate},{"label","Subject"}},
+                    {{"value",contextual::sectionTemplate},{"label","Section and time period"}}
+                });
+            }
             if (hosted) {
                 demo["documents"]["idleMinutes"] = idleMinutes;
                 demo["documents"]["chunksPerInsert"] = chunksPerInsert;
@@ -959,52 +1347,41 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                (!body.contains("revision") || body.at("revision") == view->revision);
     };
 
-    svr.Post("/doc/insert", scoped([&,docError,stale,matches](const httplib::Request& req, httplib::Response& res,
-            VectorDB&, DocumentDB& db) {
-        const auto body = objectBody(req.body);
-        const bool details = body.contains("category") || body.contains("contextMode") ||
-                             body.contains("instanceId") || body.contains("revision");
-        auto title = stringField(body, "title");
-        auto text = stringField(body, "text");
-        auto category = stringField(body, "category");
-        if ((body.contains("category") && !body.at("category").is_string()) ||
-            (body.contains("contextMode") && body.at("contextMode") != "none") ||
-            (hosted && category.size() > 32))
-            return docError(res, 400, "Invalid document options.");
+    auto jobs = std::make_shared<ReindexJobs>();
+    auto indexDocument = scoped([&,jobs,docError,stale,matches](const httplib::Request& req,
+            httplib::Response& res, VectorDB&, DocumentDB& db) {
+        const bool reindex = req.path == "/doc/reindex";
+        auto body = objectBody(req.body);
+        const bool details = reindex || body.contains("category") || body.contains("heading") ||
+            body.contains("contextMode") || body.contains("contextFallback") || body.contains("templateVersion") ||
+            body.contains("instanceId") || body.contains("revision");
+        if (reindex && (!body.contains("instanceId") || !body.at("instanceId").is_string() ||
+                       !body.contains("revision") || !body.at("revision").is_number_unsigned()))
+            return docError(res, 400, "Expected the document instance and revision.");
         auto base = db.pin();
         if (!matches(body, base)) return stale(res);
-        auto chunks = chunkText(text);
-        if (title.empty() || chunks.empty())
-            return docError(res, details ? 400 : 200, "need title and text");
-        if (hosted && (chunks.size() > chunksPerInsert || base->store.size() + chunks.size() > chunksPerSession ||
-                       title.size() > 300 || text.size() > 16000))
-            return docError(res, details ? 400 : 200, "Use a shorter title or document. Limit " +
-                std::to_string(chunksPerInsert) + " chunks per insert and " +
-                std::to_string(chunksPerSession) + " per session.");
-
-        if (!base->compatible(models.embedModel, models.embeddingDimensions)) return stale(res);
-        std::vector<std::vector<float>> embeddings;
-        for (const auto& chunk : chunks) {
-            auto emb = models.embed(chunk.text);
-            if (emb.empty())
-                return docError(res, details ? 503 : 200, "Embedding unavailable. Please retry in a moment.");
-            embeddings.push_back(std::move(emb));
+        try {
+            DocumentBatch batch(base, body, reindex, details, models.contextEnabled());
+            if (reindex && body.value("async", false))
+                return jobs->start(req.get_header_value("X-GraphVDB-Session"), std::move(batch), db, models).send(res);
+            IndexProgress progress;
+            batch.run(db, models, progress).send(res);
+        } catch (const std::invalid_argument& e) {
+            docError(res, details ? 400 : 200, e.what());
+        } catch (const std::out_of_range& e) {
+            docError(res, 404, e.what());
         }
-        auto view = db.insertBatch(base, title, category, std::move(text), std::move(chunks),
-                                   std::move(embeddings), models.embedModel, models.embeddingDimensions);
-        if (!view) return stale(res);
-        Json result = {{"ids", Json::array()}, {"chunks", view->nextId - base->nextId}, {"dims", view->dims}};
-        if (details) {
-            result.update(view->version());
-            result["documentId"] = base->nextId;
-            result["passages"] = Json::array();
-        }
-        for (int id = base->nextId; id < view->nextId; ++id) {
-            result["ids"].push_back(id);
-            if (details) result["passages"].push_back(view->store.at(id)->metadata());
-        }
-        res.set_content(result.dump(), "application/json");
-    }));
+    });
+    svr.Post("/doc/insert", indexDocument);
+    if (!hosted) {
+        svr.Post("/doc/reindex", indexDocument);
+        auto job = scoped([jobs](const httplib::Request& req, httplib::Response& res, VectorDB&, DocumentDB& db) {
+            jobs->poll(req.get_header_value("X-GraphVDB-Session"), req.matches[1].str(),
+                       req.method == "DELETE", db).send(res);
+        });
+        svr.Get(R"(/doc/reindex/([^/]+))", job);
+        svr.Delete(R"(/doc/reindex/([^/]+))", job);
+    }
 
     svr.Delete(R"(/doc/delete/(\d+))", scoped([docError,stale](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& db) {
@@ -1060,7 +1437,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             Json row = {{"id", id}, {"title", item->title}, {"preview", preview},
                         {"words", std::count(item->passage.text.begin(), item->passage.text.end(), ' ') + 1}};
             if (details) {
-                row.update(item->metadata());
+                row.update(item->indexing());
                 row["words"] = item->passage.words;
             }
             rows.push_back(std::move(row));
@@ -1207,9 +1584,10 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             if (mode == "hybrid" && !hit.bm25Rank)
                 row["reason"] = lexical.size() < depth ? "No matching terms." : "Outside the BM25 candidate list.";
             if (ask) {
-                row["text"] = details ? item.original() : item.passage.text;
+                const auto evidence = item.passage.context.mode == "none" ? item.passage.text : item.original();
+                row["text"] = details ? item.original() : evidence;
                 ctx << "[" << result["contexts"].size()+1 << "] " << item.title << ":\n"
-                    << item.passage.text << "\n\n";
+                    << evidence << "\n\n";
             }
             result["contexts"].push_back(std::move(row));
         }

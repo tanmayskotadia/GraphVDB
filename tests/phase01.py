@@ -19,6 +19,7 @@ from trace_browser import run_replay
 from filter_browser import demo_filters, collection_filters
 from snapshot_browser import run_snapshots
 from ivfpq_browser import run_pq
+from context_browser import run_context
 
 
 def static_build(folder):
@@ -441,6 +442,8 @@ def main():
             with fixture_server(fixture, False) as (port, model):
                 run_overlay(browser, port, folder)
                 run_sources(browser, port, folder, model=model)
+            run_context(browser, fixture, folder, html)
+            run_context(browser, fixture, folder)
         finally:
             browser.close()
 

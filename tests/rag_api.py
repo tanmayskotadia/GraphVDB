@@ -6,7 +6,7 @@ import os
 import subprocess
 from contextlib import contextmanager
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from concurrent.futures import ThreadPoolExecutor
@@ -67,8 +67,9 @@ class Provider(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def fixture_server(binary, hosted):
-    with HTTPServer(("127.0.0.1", 0), Provider) as model:
+def fixture_server(binary, hosted, *, provider=Provider, context_window=0):
+    server_class = ThreadingHTTPServer if getattr(provider, "concurrent", False) else HTTPServer
+    with server_class(("127.0.0.1", 0), provider) as model:
         model.hosted = hosted
         model.pause = None
         model.paused, model.resume = Event(), Event()
@@ -80,6 +81,7 @@ def fixture_server(binary, hosted):
         # The sentinel deliberately fails production HTTPS configuration. The
         # test entry point accepts only a port, never a remote URL or secret.
         env = dict(os.environ, MODEL_ORIGIN="test" if hosted else "", PORT="0",
+                   GRAPHVDB_CONTEXT_WINDOW=str(context_window),
                    APP_ORIGIN="https://fixture.invalid", INFERENCE_KEY="")
         for name in ("GRAPHVDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
             env.pop(name, None)
@@ -103,8 +105,9 @@ def fixture_server(binary, hosted):
 
 
 class Contract:
-    def __init__(self, port, model):
+    def __init__(self, port, model, timeout=5):
         self.port, self.model = port, model
+        self.timeout = timeout
         self.checks = self.requests = 0
 
     def expect(self, actual, expected, label):
@@ -116,13 +119,16 @@ class Contract:
         headers = {"Content-Type": "application/json"}
         if session:
             headers["X-GraphVDB-Session"] = session
-        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
         try:
             body = json.dumps(data).encode() if data is not None else None
             conn.request(method or ("POST" if body else "GET"), path, body, headers)
             result = conn.getresponse()
             self.requests += 1
-            self.expect(result.status, status, path)
+            if isinstance(status, tuple):
+                self.expect(result.status in status, True, f"{path} status {result.status} not in {status}")
+            else:
+                self.expect(result.status, status, path)
             if status == 413:
                 return  # cpp-httplib rejects oversized bodies before the JSON handler.
             reply = json.load(result)

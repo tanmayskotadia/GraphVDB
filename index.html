@@ -173,6 +173,13 @@ button {
 
 /* ── DOCUMENT LIST ── */
 .doc-list { display: flex; flex-direction: column; gap: 7px; }
+#contextOptions:not([hidden]), #generationOptions:not([hidden]) { display:grid; gap:6px; }
+#reindexRow:not([hidden]) { display:flex; gap:6px; }
+#reindexRow select { min-width:0; }
+#reindexRow button { width:auto; }
+.index-details { margin:6px 0; }
+.index-details summary { font-size:11px; color:var(--text); }
+.index-details p { white-space:pre-wrap; color:var(--text); margin-top:5px; }
 .dcard { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 10px 12px; animation: fadeUp .25s ease; }
 .dcard-title { font-size: 12px; font-weight: 500; margin-bottom: 4px; color: var(--green); }
 .dcard-preview { white-space: pre-wrap; font-size: 10px; color: var(--muted); line-height: 1.5; margin-bottom: 6px; }
@@ -396,14 +403,27 @@ button {
         <div class="ollama-status" id="ollamaStatus">Checking…</div>
       </div>
       <div>
-        <div class="sec">Insert Document</div>
+        <div class="sec">Document indexing</div>
         <div id="retention" style="font-size:11px;color:var(--text);line-height:1.6"></div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <input type="text" id="docTitle" placeholder="Document title / topic…" />
           <input type="text" id="docCategory" placeholder="Category (optional)" />
           <textarea id="docText" placeholder="Paste your notes, textbook excerpt, lecture content…&#10;&#10;Long text is split into overlapping chunks for embedding."></textarea>
+          <div id="contextOptions" hidden>
+            <label for="contextMode" class="hint">Search context</label>
+            <select id="contextMode"></select>
+            <div id="generationOptions" hidden>
+              <select id="contextTemplate" aria-label="Description template"></select>
+              <div class="hint" id="contextCost"></div>
+              <label class="record"><input type="checkbox" id="contextFallback"> Use the title if generation fails</label>
+            </div>
+          </div>
           <button class="btn-g" id="insertDocBtn" onclick="insertDocument()">⚡ EMBED &amp; INSERT</button>
-          <div id="insertStatus" style="font-size:11px;color:var(--muted)"></div>
+          <div id="reindexRow" hidden>
+            <select id="reindexDoc" aria-label="Stored document to reindex"></select>
+            <button class="btn-s" id="reindexBtn">Reindex</button>
+          </div>
+          <div id="insertStatus" class="hint" role="status"></div>
         </div>
       </div>
       <div>
@@ -676,6 +696,14 @@ function configureDemo(config) {
   });
   addLegend('Documents (RAG)',overlayColor);
   const doc=config.documents;
+  for (const [id,choices] of [['contextMode',doc.contextModes],['contextTemplate',doc.contextTemplates]]) {
+    const select=el(id), selected=select.value;
+    select.replaceChildren(...(choices || []).map(m=>new Option(m.label,m.value)));
+    if (choices?.length) select.value=choices.find(m=>m.value===selected)?.value ?? choices[0].value;
+  }
+  el('contextOptions').hidden=!doc.contextModes?.length;
+  el('reindexRow').hidden=!doc.canReindex || !documents.length;
+  showContextOptions();
   const mode=el('ragRetrieval'), dense=el('ragDense');
   const previousMode=mode.value, previousIndex=dense.value;
   mode.hidden=!doc.retrievalModes?.length;
@@ -1644,6 +1672,109 @@ async function checkModelStatus() {
 }
 badge.onclick=()=>{ checkModelStatus(); if (!demoVersion) refreshDemo(); };
 
+function indexOptions() {
+  const choice=demo?.documents.contextModes?.find(m=>m.value===el('contextMode').value);
+  if (!choice) return {};
+  const options={contextMode:choice.value};
+  if (choice.fallback) {
+    options.templateVersion=el('contextTemplate').value;
+    if (el('contextFallback').checked) options.contextFallback=choice.fallback;
+  }
+  return options;
+}
+
+function showContextOptions() {
+  el('generationOptions').hidden=!indexOptions().templateVersion;
+  el('contextCost').textContent=demo.documents.genModel+' runs once per uncached chunk. This may take a while.';
+}
+el('contextMode').onchange=showContextOptions;
+
+function generationCost(count) {
+  return count+' generation call'+(count===1?'':'s');
+}
+
+function indexSummary(action,data) {
+  const summary=[action+' '+data.chunks+' chunk'+(data.chunks===1?'':'s'),data.dims+'D embeddings'];
+  if (Number.isInteger(data.generationCalls)) summary.push(generationCost(data.generationCalls));
+  if (Number.isFinite(data.indexingMs)) summary.push(Math.round(data.indexingMs)+' ms');
+  if (data.fallbackIds?.length) summary.push('Title fallback for '+data.fallbackIds.map(id=>'#'+id).join(', '));
+  return summary.join(' · ');
+}
+
+function indexPreview(doc) {
+  if (!doc.contextMode) return '';
+  const mode=demo?.documents.contextModes?.find(m=>m.value===doc.contextMode);
+  const parts=[mode?.label || doc.contextMode];
+  if (doc.cached) parts.push('Cached');
+  if (doc.fallback) parts.push('Title fallback');
+  if (Number.isInteger(doc.generationCalls)) parts.push(generationCost(doc.generationCalls));
+  const summary=escapeHtml(parts.join(' · '));
+  if (!doc.prefix) return '<div class="hint">'+summary+'</div>';
+  const info=[doc.contextModel,doc.templateVersion,doc.coverage && doc.coverage+' source'].filter(Boolean);
+  return '<details class="index-details hint"><summary>'+summary+'</summary>'+
+    '<p>Search prefix\n'+escapeHtml(doc.prefix)+'</p>'+escapeHtml(info.join(' · '))+'</details>';
+}
+
+let reindexJob;
+el('reindexBtn').onclick=async()=>{
+  const button=el('reindexBtn'), status=el('insertStatus'), select=el('reindexDoc');
+  if (reindexJob) {
+    button.disabled=true;
+    try {
+      await demoJSON(reindexJob.path,{method:'DELETE',headers:reindexJob.headers,body:'{}'});
+    } catch (error) {
+      status.textContent=error.message;
+    }
+    return;
+  }
+  if (!docVersion || !select.value) return;
+  const instance=docVersion.instanceId;
+  const sessionKey=sessionStorage.getItem('graphvdb') || crypto.randomUUID().replaceAll('-','');
+  sessionStorage.setItem('graphvdb',sessionKey);
+  const headers={'X-GraphVDB-Session':sessionKey,'Content-Type':'application/json'};
+  const controls=[el('insertDocBtn'),select,el('contextMode'),el('contextTemplate'),el('contextFallback')];
+  controls.forEach(control=>control.disabled=true);
+  button.disabled=true;
+  status.style.color='';
+  status.textContent='Starting reindex…';
+  try {
+    const body={...docVersion,documentId:Number(select.value),...indexOptions(),async:true};
+    let data=await demoJSON('/doc/reindex',{method:'POST',headers,body:JSON.stringify(body)});
+    const path='/doc/reindex/'+encodeURIComponent(data.jobId);
+    reindexJob={path,headers};
+    button.textContent='Cancel';
+    button.disabled=false;
+    while (data.status==='running' || data.status==='cancelling') {
+      if (docVersion?.instanceId!==instance) return;
+      status.textContent=data.status==='cancelling' ? 'Cancelling…' :
+        'Reindexing · '+(data.completed ?? 0)+' of '+data.total+' chunks';
+      await new Promise(resolve=>setTimeout(resolve,350));
+      data=await demoJSON(path,{headers});
+    }
+    if (docVersion?.instanceId!==instance) return;
+    if (data.status==='cancelled') {
+      status.textContent='Reindex cancelled.';
+      return;
+    }
+    await loadDocList();
+    if (docVersion?.instanceId===data.instanceId && docVersion.revision===data.revision) {
+      status.style.color='var(--green)';
+      status.textContent=indexSummary('Reindexed',data);
+    }
+  } catch (error) {
+    if (error.status===409) await loadDocList();
+    if (docVersion?.instanceId===instance) {
+      status.style.color='var(--red)';
+      status.textContent=error.message;
+    }
+  } finally {
+    reindexJob=undefined;
+    button.textContent='Reindex';
+    button.disabled=false;
+    controls.forEach(control=>control.disabled=false);
+  }
+};
+
 async function insertDocument() {
   const title=document.getElementById('docTitle').value.trim();
   const text=el('docText').value, category=el('docCategory').value.trim();
@@ -1653,18 +1784,18 @@ async function insertDocument() {
   if(!title||!text.trim()){status.textContent='⚠ Need both a title and text.';return;}
 
   const label=btn.textContent;
-  btn.disabled=true; btn.textContent='Embedding…';
-  status.textContent=demo ? 'Embedding with '+demo.documents.embedModel+'…' : 'Embedding…';
+  btn.disabled=el('reindexBtn').disabled=true; btn.textContent='Indexing…';
+  status.textContent='Indexing document…';
 
   try {
     const d=await demoJSON('/doc/insert',{
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({title,text,category,...docVersion})
+      body:JSON.stringify({title,text,category,...indexOptions(),...docVersion})
     });
     if (!Number.isInteger(d?.chunks) || d.chunks<1 || !Number.isInteger(d.dims) || d.dims<1)
       throw new Error('Invalid insert response. Refresh documents before retrying.');
     status.style.color='var(--green)';
-    status.textContent=`✓ Inserted ${d.chunks} chunk(s) · ${d.dims}D embeddings`;
+    status.textContent=indexSummary('Inserted',d);
     if (el('docTitle').value.trim()===title && el('docText').value===text) {
       el('docTitle').value='';
       el('docText').value='';
@@ -1675,7 +1806,7 @@ async function insertDocument() {
     status.style.color='var(--red)';
     status.textContent=error.message;
   }
-  btn.disabled=false; btn.textContent=label;
+  btn.disabled=el('reindexBtn').disabled=false; btn.textContent=label;
 }
 
 // Project chunks onto the demo axes only after fitting PCA to demo vectors.
@@ -1707,7 +1838,8 @@ function resetDocuments() {
   documents=[];
   clearDocResults();
   projectDocuments();
-  for (const id of ['ragCategory','ragDocument','docList','docCountLabel','insertStatus','ollamaStatus'])
+  el('reindexRow').hidden=true;
+  for (const id of ['ragCategory','ragDocument','reindexDoc','docList','docCountLabel','insertStatus','ollamaStatus'])
     el(id).replaceChildren();
 }
 
@@ -1715,6 +1847,10 @@ function documentChoices() {
   categoryChoices(el('ragCategory'),documents,true);
   const select=el('ragDocument');
   const parents=new Map(documents.map(doc=>[String(doc.documentId),doc.documentTitle]));
+  const reindex=el('reindexDoc'), selected=reindex.value;
+  reindex.replaceChildren(...Array.from(parents,([id,title])=>new Option(title+' · #'+id,id)));
+  if (parents.has(selected)) reindex.value=selected;
+  el('reindexRow').hidden=!demo?.documents.canReindex || !parents.size;
   const previous=select.options.length ? Array.from(select.selectedOptions,option=>option.value) : [''];
   const choices=[new Option('All documents','')];
   for (const [id,title] of parents) choices.push(new Option(title+' · #'+id,id));
@@ -1759,6 +1895,7 @@ async function loadDocList() {
       <div class="dcard">
         <div class="dcard-title">${escapeHtml(d.title)} · #${d.id}</div>
         <div class="dcard-preview">${escapeHtml(d.preview)}</div>
+        ${indexPreview(d)}
         <div class="dcard-foot">
           <span class="dcard-words">${d.words} words${d.category?' · '+escapeHtml(d.category):''}</span>
           <button class="del" onclick="deleteDoc(${d.id})">✕</button>

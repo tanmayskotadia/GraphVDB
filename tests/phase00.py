@@ -32,11 +32,12 @@ def build(folder, name, source, *, server=False):
 
 
 @contextmanager
-def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None):
+def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None, context_window=0):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = dict(os.environ, PORT=str(port), GRAPHVDB_SNAPSHOT_DIR=str(snapshot_dir or binary.parent/"snapshots"))
+    env["GRAPHVDB_CONTEXT_WINDOW"] = str(context_window)
     for name in ("APP_ORIGIN", "MODEL_ORIGIN", "INFERENCE_KEY"):
         env.pop(name, None)
     for key in ("GRAPHVDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
@@ -91,6 +92,7 @@ def main():
     fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
     run(sys.executable, "-u", "tests/rag_api.py", fixture)
     run(sys.executable, "-u", "tests/hybrid_api.py", fixture)
+    run(sys.executable, "-u", "tests/context_api.py", fixture)
     print("PASS Phase 00 offline checks")
 
 

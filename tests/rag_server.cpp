@@ -6,6 +6,16 @@
 #include <stdexcept>
 
 namespace {
+DocumentDB::Snapshot insertFixture(DocumentDB& docs, const DocumentDB::Snapshot& base,
+                                   const std::string& category, const std::string& text,
+                                   const std::vector<float>& vector, const std::string& model, int dims) {
+    auto source = std::make_shared<const DocumentSource>(DocumentSource{
+        base->nextId, "fixture", category, text, base->revision + 1, {}});
+    auto rows = DocumentDB::draft(base, source, chunkText(text));
+    rows[0].vector = std::make_shared<const VectorItem>(VectorItem{rows[0].id, source->title, category, vector});
+    return docs.commitBatch(base, std::move(rows), model, dims, {});
+}
+
 void check_numeric_documents() {
     DocumentDB docs;
     std::vector<float> query(768);
@@ -15,7 +25,7 @@ void check_numeric_documents() {
         v[0] = x;
         v[1] = std::sqrt(1.0f-x*x);
         auto base = docs.pin();
-        auto view = docs.insertBatch(base, "fixture", "", "text", chunkText("text"), {v}, "fixture", 768);
+        auto view = insertFixture(docs, base, "", "text", v, "fixture", 768);
         return view->nextId-1;
     };
     insert(1);
@@ -40,7 +50,7 @@ void check_numeric_documents() {
     verify({1,2});
     auto base = docs.pin();
     auto tryInsert = [&](const std::string& model, int dims) {
-        return docs.insertBatch(base, "fixture", "", "text", chunkText("text"), {query}, model, dims);
+        return insertFixture(docs, base, "", "text", query, model, dims);
     };
     if (tryInsert("other", 768) || tryInsert("fixture", 16) || docs.pin() != base)
         throw std::runtime_error("Model or dimension mismatch published");
@@ -56,8 +66,7 @@ void check_document_indexes() {
     const std::vector<float> query{1,0};
     auto insert = [&](const std::string& category, std::vector<float> vector) {
         auto base = docs.pin();
-        return docs.insertBatch(base, "same", category, "needle", chunkText("needle"),
-                                {vector}, "fixture", 2);
+        return insertFixture(docs, base, category, "needle", vector, "fixture", 2);
     };
     for (int i = 0; i < 12; ++i) insert("other", query);
     auto opposite = insert("x", {-1,0});

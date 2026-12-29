@@ -144,6 +144,30 @@ test('Document settings follow the active provider and deployment',async()=>{
   assert.doesNotMatch(element('retention').textContent,/TestCloud/);
 });
 
+test('Context modes, templates, fallback and preview come from the active server',async()=>{
+  const {run,element}=await page();
+  assert.equal(element('contextOptions').hidden,true);
+  run(`configureDemo({...demo,documents:{...demo.documents,genModel:'local-writer',
+    contextModes:[{label:'Raw',value:'basic'},{label:'Outline',value:'outline',fallback:'title'}],
+    contextTemplates:[{label:'Topic',value:'topic-7'}]}})`);
+  assert.deepEqual(element('contextMode').options.map(o=>o.text),['Raw','Outline']);
+  assert.equal(element('generationOptions').hidden,true);
+  element('contextMode').value='outline';
+  element('contextMode').onchange();
+  assert.equal(element('generationOptions').hidden,false);
+  assert.match(element('contextCost').textContent,/local-writer/);
+  const options=()=>JSON.parse(run('JSON.stringify(indexOptions())'));
+  assert.deepEqual(options(),{contextMode:'outline',templateVersion:'topic-7'});
+  element('contextFallback').checked=true;
+  assert.equal(options().contextFallback,'title');
+  const preview=run("indexPreview({contextMode:'outline',prefix:'<b>topic</b>',generationCalls:1})");
+  assert.match(preview,/Outline · 1 generation call</);
+  assert.match(preview,/&lt;b&gt;topic/);
+  run("configureDemo({...demo,documents:{...demo.documents,contextModes:[{label:'Raw',value:'basic'}]}})");
+  assert.deepEqual(options(),{contextMode:'basic'});
+  assert.equal(element('generationOptions').hidden,true);
+});
+
 test('Document controls and comparison labels use server capabilities and returned ranks',async()=>{
   const {run,element}=await page();
   run(`configureDemo({...demo,hnsw:{label:'Test graph'},documents:{...demo.documents,

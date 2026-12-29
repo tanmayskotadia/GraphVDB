@@ -291,6 +291,7 @@ Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner 
 - `tests/vector_api.py` checks the starter IDs, 20 × 16 dimensions, all supported method and metric pairs, the HNSW default, graph and benchmark fields, malformed queries, stale requests and temporary writes. It never calls `/status`. To target a separate fresh disposable instance, run `python tests/vector_api.py http://127.0.0.1:18080` with its actual port.
 - `tests/rag_api.py` launches `tests/rag_server.cpp` with a loopback model double. It checks the original document responses, prompt, session isolation, quotas and model downtime. It runs the existing AI smoke test against that double. The 768D inputs and Bluebird 47 response are synthetic. This does not measure model quality.
 - `tests/document_tests.cpp` compares BM25 postings with a reference scan and checks the B1 and B2 fusion examples. `tests/hybrid_api.py` checks both routes, model call counts, index versions and failures. `tests/hybrid_browser.py` exercises all document retrieval options on the local and static pages.
+- `tests/context_api.py` checks prefix isolation, prompt limits, caching, fallback, failed writes and cancellable reindex jobs. `tests/context_browser.py` tests the controls on both pages. Run `python tests/context_cpu.py <path-to-fresh-server>` to compare the same two synthetic notes and questions on the installed local CPU models. The report includes first relevant ranks, recall at one, indexing time and calls.
 
 For an optional real CPU check, run `python tests/hybrid_cpu.py <path-to-fresh-server>` with Ollama, `nomic-embed-text` and `llama3.2` already installed. It starts temporary loopback servers, checks CPU use and retrieves the sample meeting room in every mode. No model download is needed during the test.
 
@@ -540,6 +541,8 @@ Invalid input returns 400, missing resources 404 and stale versions, duplicate n
 | Method | Endpoint | Body | Description |
 |---|---|---|---|
 | `POST` | `/doc/insert` | `{"title":"...","text":"..."}` | Embed and store document |
+| `POST` | `/doc/reindex` | `instanceId`, `revision`, `documentId`, `contextMode` | Rebuild one local document |
+| `GET` or `DELETE` | `/doc/reindex/{jobId}` | Same session header as the job | Check progress or request cancellation |
 | `GET` | `/doc/list` | — | List all stored documents |
 | `DELETE` | `/doc/delete/:id` | — | Delete document chunk |
 | `POST` | `/doc/indexes` | `instanceId`, `revision`, `type: "ivfflat"`, `nlist` | Build a cosine index on the current document embeddings |
@@ -548,6 +551,24 @@ Invalid input returns 400, missing resources 404 and stale versions, duplicate n
 | `GET` | `/status` | — | Ollama status and model info |
 
 For document metadata, send a string `category` with an insert or use `GET /doc/list?details=1`. The detailed insert returns the parent `documentId` and ordered `passages`. The first chunk ID identifies the parent for its lifetime. Ordinals start at zero. The half-open range `[startByte, endByte)` addresses the original UTF-8 text. The legacy indexing and generation inputs use normalized whitespace for multi-chunk documents.
+
+#### Search context
+
+In **Documents**, choose **Search context** before inserting. To change an existing local document, select its title and ID and click **Reindex**. Choosing a different template alone leaves the stored index unchanged. Expand a stored chunk to see its search prefix separately from the source preview.
+
+- `contextMode: "none"` is the default. Existing requests keep their inputs and responses.
+- `contextMode: "metadata"` adds the title and the Markdown heading active at the chunk start. An optional `heading` supplies a section when the text has none.
+- `contextMode: "generated"` asks the configured local CPU generator for one description per uncached chunk. Set `$env:GRAPHVDB_CONTEXT_WINDOW = '4096'` before starting the server to opt in with a 4,096-token window. Leave it unset to disable generation for indexing. The hosted demo supports original text and metadata only.
+
+Generated indexing uses the existing loopback Ollama endpoint. It requires a local byte-level BPE model with a verifiable digest, tokenizer, CPU placement and context limit. The raw prompt reserves 64 output tokens and uses a conservative UTF-8 byte bound for input. This can select a shorter excerpt than an exact token count would allow. A labeled excerpt always contains the entire target or indexing fails. The response reports the actual token counts and source coverage. A published description can be reused only on its original live span with the same source revision, template, window and model revision.
+
+Read `demo.documents` from `GET /items?versioned=1` for available `contextModes`, `contextTemplates` and `canReindex`. Pass an advertised `templateVersion` for generated mode. Generation errors leave the previous view intact unless you explicitly request `contextFallback: "metadata"`. That option uses a title prefix for failed chunks and reports their `fallbackIds`. Detailed writes include `indexingMs`, `generationCalls`, `embeddingCalls` and per-passage details. Only retrieval uses the prefix. Source links and Ask AI use the original passage.
+
+Reindex with the current list's instance and revision. The default response waits for the commit. For background work, send `"async":true` and a random 32-character lowercase hex `X-GraphVDB-Session` header. Poll the returned job ID with that header. HTTP 202 means work is pending. DELETE requests cancellation between calls. The local worker keeps the latest job only. A conflict returns 409. Failed and cancelled batches leave both indexes intact. A successful commit invalidates the prior IVF-Flat build.
+
+Reindex preserves live chunk IDs and skips deleted chunks. API clients can also supply an edited `title`, `heading` or `text`. Replacing the text assigns new chunk IDs under the same parent.
+
+#### Retrieval and answers
 
 Send `filter` with `/doc/search` or `/doc/ask` to get detailed results. For example, `{"category":"ops","documentIds":[7]}` limits ranking to document 7 in that category. An empty ID array selects zero documents. Use `filter: {}` for all documents. All modes apply filters before ranking. Include the list's `instanceId` and `revision` to require that view. To read a passage, use `GET /doc/source/{id}?instanceId=...&revision=...` with the chunk ID and both version fields. A stale view returns 409 and a missing chunk returns 404.
 
