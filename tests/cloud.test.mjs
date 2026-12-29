@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Script } from 'node:vm';
 import { randomBytes } from 'node:crypto';
 import gateway from '../api/inference.js';
+import { SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime';
 
 test('do not accept anonymous model requests or arbitrary model names', async () => {
   process.env.INFERENCE_KEY = randomBytes(32).toString('hex');
@@ -13,9 +14,32 @@ test('do not accept anonymous model requests or arbitrary model names', async ()
   assert.equal((await gateway.fetch(new Request(url))).status, 401);
   assert.equal((await gateway.fetch(new Request(url, {headers}))).status, 503);
   process.env.AWS_ROLE_ARN = 'test-role';
-  for (const input of [{model:'unapproved',prompt:'hi'}, {model:'llama3.2',prompt:''}, null]) {
+  for (const input of [{model:'unapproved',prompt:'hi'}, {model:'llama3.2',prompt:''}, null,
+    {model:'llama3.2:1b',prompt:'hi',grounded:'other'},
+    {model:'nomic-embed-text',prompt:'hi',grounded:'extract'},
+    {model:'llama3.2:1b',prompt:'a'.repeat(32001),grounded:'measure'}]) {
     const req = new Request(url, {method:'POST', headers, body:JSON.stringify(input)});
     assert.equal((await gateway.fetch(req)).status, 400);
+  }
+});
+
+test('gateway forwards only the approved extraction operation and model input', async t => {
+  process.env.INFERENCE_KEY = randomBytes(32).toString('hex');
+  process.env.AWS_ROLE_ARN = 'test-role';
+  const inputs = [];
+  t.mock.method(SageMakerRuntimeClient.prototype, 'send', async command => {
+    inputs.push(JSON.parse(command.input.Body.toString()));
+    return {Body:Buffer.from('{"prompt_eval_count":123}')};
+  });
+  for (const grounded of [undefined,'measure','extract']) {
+    const body = {model:'llama3.2:1b',prompt:'user text',grounded};
+    const response = await gateway.fetch(new Request('https://example.invalid/api/inference', {
+      method:'POST', headers:{authorization:'Bearer '+process.env.INFERENCE_KEY},
+      body:JSON.stringify({...body,options:{num_gpu:1},raw:true})
+    }));
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{prompt_eval_count:123});
+    assert.deepEqual(inputs.pop(),JSON.parse(JSON.stringify(body)));
   }
 });
 

@@ -2,7 +2,7 @@
 
 Use this file to resume work. Links to the [PRD](GraphVDB-PRD-v2.md) and [implementation plan](GraphVDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
 
-**14d and 14e passed on Windows.** See [timeout and fallback checks](#phase-14d-verification) and the [labeled CPU comparison](#phase-14e-verification). Next is **15a** for evidence selection. R3 remains open through 15e. IVF-PQ remains experimental. The Linux container check remains open.
+**15a–15e passed on Windows.** See [grounded answers and the R3 checks](#phase-15-verification). General Ask AI remains the default. Next is **16a** for the worker contract. IVF-PQ remains experimental. The Linux container check remains open.
 
 Earlier retrieval checks cover [14c](#phase-14c-verification), [14b](#phase-14b-verification), [14a](#phase-14a-verification), [Phase 13](#phase-13-verification), [Phase 12](#phase-12-verification), the [Phase 11 review](#phase-11-review) and the [R2 review](#phases-07-to-10-review).
 
@@ -22,7 +22,7 @@ Earlier verification covers the [Phases 00–04 audit](#phases-00-to-04-audit), 
 | --- | --- | --- | --- |
 | R1 | 06c | [Four-method release](GraphVDB-Implementation-Plan-v2.md#r1-accept-the-four-method-release) | [Pass on Windows](#phases-05-and-06-audit) · Linux unverified |
 | R2 | 07b, 08c, 09c, 10f | [Local database](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | [Pass on Windows in both modes](#phases-07-to-10-review) · Linux unverified |
-| R3 | 11e, 12e, 13e, 14e, 15e | [End-to-end RAG](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end) | Not run |
+| R3 | 11e, 12e, 13e, 14e, 15e | [End-to-end RAG](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end) | [Pass on Windows with local CPU models and controlled failures](#r3-document-retrieval) · Linux and live cloud unverified |
 | R4 | 16f, 17e, 18e, 18j, 19e, 20e | [Real CPU backends](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Not run |
 | R5 | 21a through 21h, R1 through R4 | [Reviewed evaluation](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) and [release checks](GraphVDB-Implementation-Plan-v2.md#release-verification-and-recovery) | Not run |
 
@@ -190,11 +190,11 @@ PRD [15](GraphVDB-PRD-v2.md#section18) and plan [page 27](GraphVDB-Implementatio
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [15a](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Freeze the evidence set | 12e | Not run | — |
-| [15b](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Check answerability and budget | 15a | Not run | — |
-| [15c](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Validate quotes and labels | 15b | Not run | — |
-| [15d](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Reject unsupported claims | 15c | Not run | — |
-| [15e](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Show grounded answers and links | 15d | Not run | — |
+| [15a](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Freeze the evidence set | 12e | Pass | [Source identity](#phase-15-verification) |
+| [15b](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Check answerability and budget | 15a | Pass | [Token limits](#phase-15-verification) |
+| [15c](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Validate quotes and labels | 15b | Pass | [Claim checks](#phase-15-verification) |
+| [15d](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Reject unsupported claims | 15c | Pass | [CPU checks](#phase-15-verification) |
+| [15e](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Show grounded answers and links | 15d | Pass | [Browser checks](#phase-15-verification) |
 
 ## 16 Worker contract
 
@@ -1168,3 +1168,40 @@ Both tasks were rechecked together on the final source. Base `e79d821`, staged G
 The isolated Windows build using the Dockerfile source list passed in `package.log`. Docker and WSL were unavailable for the Linux/OpenSSL build. The local `db.exe` matches S (SHA-256 prefix `D8B11C9D51E697BD`). The previous binary is saved as `build/evidence/phase14e/previous-db.exe`. Omit `rerank` or use Off for ordinary retrieval. No hosted inference changes were made.
 
 **Next is 15a.** The retrieval prerequisites have passed. Verify that a selected chunk ID resolves to its original source span and that deletion or revision changes invalidate pending evidence. R3 stays open.
+
+## Phase 15 verification
+
+**29 December 2026 · Windows.** Base `e01d2ac`, tested Git tree before this tracker `cce1f25e71ad37ab8a5866acbf82ed5588332dd1`. The prior server rejected `answerMode: "grounded"` with HTTP 400. The new path is opt-in. Omitting it preserves the old prompt, routing and response. The local evidence directory `build/evidence/phase15/` contains `probe.log`, `source.diff` and the verification logs. The working tree also had unrelated collection documentation and local planning files, excluded from this change.
+
+| Task | Verified behavior |
+| --- | --- |
+| 15a | [The retrieval handler](../../main.cpp) uses one filtered ranking and pinned workspace. Two overlapping chunks contributed the same sentence only once at bytes [900, 984). A paused extraction followed by a write or deletion returned 409 without an answer. Equal titles and IDs across sessions did not cross workspaces. |
+| 15b | [Evidence selection](../../document_grounding.h) keeps complete original sentences. Empty selections and absent categories made zero model calls. A 1,953-token preflight dropped secondary text, kept label 2 and fit at 1,952 tokens with 96 reserved. Unverified counts and overlong answers returned `source_only`. The gateway's character check is separate. |
+| 15c | [Controlled replies](../../tests/grounded_api.py) rejected invented, duplicate and mismatched labels, empty quotes, prefix text, wrong offsets, free prose, additional claims and an exact but irrelevant quote. The server computes the half-open byte range from the selected source. |
+| 15d | [Native checks](../../tests/document_tests.cpp) cover direct facts, missing detail, negation, unrelated times, cut qualifiers and contradictions. A second room beyond k = 1 caused abstention. A generated prefix could influence retrieval but could never supply the quotation. |
+| 15e | [Browser checks](../../tests/grounded_browser.py) on local and built static HTML opened the correct second passage with Enter and Space, rendered markup as text, rejected a modified span and hid a delayed answer after deletion. Insufficient evidence, source-only results and a failed service had distinct displays. The question remained editable. |
+
+### R3 document retrieval
+
+The [real CPU run](../../tests/grounded_cpu.py) used synthetic notes, Ollama 0.40.26 with `nomic-embed-text` (`0a109f422b47`) and `llama3.2` (`a80c4f17acd5`), both reporting zero VRAM. MiniLM revision `233902d25c440f23af6f7d6e94d2946bac0bee0a` used only ONNX Runtime's CPU provider. Classic Ask AI found Bluebird 47. After generated reindexing and hybrid scoring, the instruction-bearing passage ranked first. Grounded Ask AI quoted the original booking in the second result, chunk 1, bytes [0, 84). The prompt used 115 tokens and the response used 26. The model also selected exact sentences for a capital and a start time.
+
+Asking for a missing time, filtering away the answer and introducing a conflicting room all returned empty citations. Stopping the scorer preserved the answer with a warning in Prefer and returned 503 in Require. Controlled tests supplied invalid model output, concurrent writes and separate hosted-style sessions. The local browser opened the real answer at [17, 101) within a longer document. An initial synthetic pass exceeded the embedding model's input limit at insertion. A separate passage that fit ingestion but exceeded the templated generation window returned sources only. See `real-browser.log`, `real-browser2.log` and `real.png`.
+
+**Scope.** One direct sentence can answer a simple English question. The wording checks can miss valid paraphrases and conflicts outside the retrieved candidates. Keep general mode as the default pending a broader human-reviewed evaluation. The updated [gateway](../../api/inference.js) and [model adapter](../../sagemaker/serve.py) require matching hosted versions for token verification. No cloud inference, model image publication or manual deployment was performed.
+
+### Reproduce the Windows checks
+
+MinGW g++ 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159. All commands below exited 0. Use `S = build/evidence/phase00-xtuxcvr2/graphvdb.exe`, `B = build/evidence/phase01-browser-hye6rv5g/graphvdb.exe` and `P = build/reranker/venv/Scripts/python.exe`. Both builds used the same application source.
+
+| Command | Evidence in `build/evidence/phase15/` |
+| --- | --- |
+| `python -X utf8 -u tests/phase00.py` | `regression-final.log` covers the native suites, HTTP, snapshots, smoke, B1 and B2, 444 hosted-style and 201 local legacy checks, context, scorer, grounded API and hosted Python adapter. |
+| `python -X utf8 -u tests/phase01.py --channel chrome` | `browser-final.log` covers both pages. The browser build directory contains `grounded-local.png` and `grounded-static.png`. |
+| `P -X utf8 -u tests/grounded_cpu.py S` | `grounded_cpu-acceptance.log` covers real CPU generation, reindexing, reranking, outage handling and prompt overflow. |
+| `python -X utf8 -u tests/hybrid_cpu.py B` and `python -X utf8 -u tests/context_cpu.py B` | `hybrid_cpu-final.log` and `context_cpu-final.log` cover all dense indexes, indexing modes and original spans. |
+| `P -X utf8 -u tests/reranker_cpu.py B` and `P -X utf8 -u tests/reranker_eval.py B` | `reranker_cpu-final.log` and `reranker_eval-final.log` verify the isolated scorer and 12 labeled retrieval cases. Five winners changed and seven stayed the same. |
+| `npm test` and `python -X utf8 -u tests/phase05.py` | `npm.log` records 21 passing tests including the gateway. `benchmark.log` covers filters, exactness and replay. The previous ignored static build was restored by hash. |
+
+The isolated Windows build from the Dockerfile input list passed in `package.log`. Docker and WSL were unavailable for Linux/OpenSSL verification. Root `db.exe` matches S (SHA-256 prefix `D062625A7583D130`). The previous build is saved in `previous-db.exe`. See `fingerprints.log` for hashes.
+
+**Next is 16a.** The prerequisites 04d, 05b, 08b and 09b have passed. Start with worker capability negotiation and verify that an absent worker leaves native search and document Q&A available.

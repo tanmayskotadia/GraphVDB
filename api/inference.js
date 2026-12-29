@@ -66,8 +66,12 @@ export default {
         typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 32000) {
       return new Response(null, {status: 400});
     }
+    if (input.grounded !== undefined && (input.model !== 'llama3.2:1b' ||
+        !['measure', 'extract'].includes(input.grounded))) {
+      return new Response(null, {status: 400});
+    }
     try {
-      const data = await invoke({model:input.model, prompt:input.prompt});
+      const data = await invoke({model:input.model, prompt:input.prompt, grounded:input.grounded});
       return Response.json(data, {headers:{'Cache-Control':'no-store'}});
     } catch (e) {
       console.error('SageMaker invocation failed', e.name, e.$metadata?.httpStatusCode);

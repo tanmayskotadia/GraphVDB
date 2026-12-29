@@ -100,6 +100,8 @@ def main():
     run(sys.executable, "-u", "tests/rag_api.py", fixture)
     run(sys.executable, "-u", "tests/hybrid_api.py", fixture)
     run(sys.executable, "-u", "tests/context_api.py", fixture)
+    run(sys.executable, "-u", "tests/grounded_api.py", fixture)
+    run(sys.executable, "-u", "tests/grounded_hosted.py")
     print("PASS Phase 00 offline checks")
 
 

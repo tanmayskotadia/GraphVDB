@@ -4,6 +4,7 @@
 !vector_engine.h
 !document_search.h
 !document_context.h
+!document_grounding.h
 !collections.h
 !collection_data.h
 !compact.h

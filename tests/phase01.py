@@ -20,6 +20,7 @@ from filter_browser import demo_filters, collection_filters
 from snapshot_browser import run_snapshots
 from ivfpq_browser import run_pq
 from context_browser import run_context
+from grounded_browser import run_grounded
 
 
 def static_build(folder):
@@ -444,6 +445,8 @@ def main():
                 run_sources(browser, port, folder, model=model)
             run_context(browser, fixture, folder, html)
             run_context(browser, fixture, folder)
+            run_grounded(browser, fixture, folder, html)
+            run_grounded(browser, fixture, folder)
         finally:
             browser.close()
 

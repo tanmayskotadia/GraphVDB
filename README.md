@@ -429,6 +429,10 @@ The default local setup uses Ollama to generate 768-dimensional embeddings.
 2. Type a question about your documents
 3. Click **🤖 ASK AI**
 
+**General answer** is the default and may use general knowledge. Choose **Answer from my documents** for a direct quote. Click the number after the answer or focus it and press Enter or Space to highlight the sentence in its original chunk. You can change the filters and retry the same question.
+
+This first version supports simple English questions about a single detail, such as a room, time or definition. It can miss valid answers, especially paraphrases. Conflicting or incomplete evidence leads to an abstention. Check the passage before relying on an answer.
+
 **Semantic (classic)** keeps the original behavior. With the default local models, retrieval works as follows.
 ```
 1. Your question → embedded with nomic-embed-text (768D vector)
@@ -622,6 +626,22 @@ Both routes accept the same search options.
 - For dense and hybrid requests, set `denseAlgorithm` to `bruteforce`, `hnsw` or `ivfflat`. Automatic routing uses Brute Force below ten live chunks and HNSW otherwise. Pure BM25 rejects dense controls. The detailed list reports IVF-Flat readiness, list count, default probes and `buildId`. Pass the returned build ID to pin a build and choose `nprobe` from 1 through `nlist`. Invalid combinations return 400, unavailable or stale builds return 409, and provider failures return 503.
 - BM25 splits at every character outside ASCII letters and digits, lowercases letters and counts each query term once. Statistics use only eligible live chunks. Hybrid takes up to `min(eligibleCount, max(20, 3*k))` candidates per branch, sums `1/(60+rank)` once per branch per chunk and breaks ties by ascending chunk ID before returning the top k.
 - Enhanced contexts include `rank`, `denseRank`, `denseScore` (unrounded distance), `bm25Rank`, `bm25Score`, `matchedTerms` and `rrfScore`. Missing ranks and scores are null, as is `distance` on a keyword-only hit. Hybrid returns each branch's top IDs in `comparison`. A successful branch can have zero matches. A failed branch fails the request.
+
+#### Answers from documents
+
+Send `answerMode` only to `POST /doc/ask`. Omitting it keeps the general prompt. The website reads the available modes from `demo.documents.answerModes`. Grounded requests use enhanced dense retrieval by default and also accept the filters, indexing and reranking options above.
+
+```json
+{"question":"Which room hosts the planning meetings?","answerMode":"grounded","retrieval":"hybrid","k":3}
+```
+
+On `status: "ok"`, `answer` is one original sentence. Its entry in `citations` carries the numeric `label`, `documentId`, `chunkId`, exact `quote` and half-open UTF-8 byte range in the parent document. Match the label to a returned context and use the response's instance and revision to open that chunk. Subtract the chunk's `startByte` before slicing its bytes locally.
+
+- `insufficient_evidence` returns an empty answer and no citations. The model cannot fill gaps from general knowledge.
+- `source_only` returns passages when the input or complete output cannot be verified. The generator measures the templated prompt with a discarded one-token request, then reserves 96 of 2,048 tokens for extraction. Longer prompts can lose whole secondary excerpts. The hosted gateway separately limits prompts to 32,000 characters.
+- HTTP 409 means the sources changed. HTTP 503 means a required service failed.
+
+The hosted path needs the updated gateway and CPU model image to report token counts. For local verification with installed Ollama models and the [reranker environment](#optional-local-cpu-reranking), run `& $python tests/grounded_cpu.py .\db.exe`. The regular API and browser suites use loopback doubles.
 
 ### Example: Search via curl
 

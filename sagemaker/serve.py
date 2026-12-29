@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -67,6 +68,24 @@ def invoke(data):
     text = data.get("prompt")
     if not isinstance(text, str) or not 0 < len(text) <= 32000:
         raise ValueError("Invalid prompt")
+    if "grounded" in data:
+        if data.get("model") != "llama3.2:1b" or data["grounded"] not in ("measure", "extract"):
+            raise ValueError("Invalid extraction request")
+        measure = data["grounded"] == "measure"
+        settings = dict(options, num_gpu=0, temperature=0)
+        if measure:
+            settings["num_predict"] = 1
+        try:
+            reply = ollama("generate", {
+                "model": data["model"], "prompt": text, "stream": False, "options": settings,
+                "format": "json", "truncate": False, "shift": False,
+            })
+        except HTTPError as error:
+            if measure and error.code == 400:
+                return {"status": "source_only"}
+            raise
+        return {k: reply.get(k) for k in ("model", "done", "done_reason", "prompt_eval_count",
+                                         "eval_count", "response")}
     if data.get("model") == "nomic-embed-text":
         vector = ollama("embeddings", {"model": "nomic-embed-text", "prompt": text})["embedding"]
         if len(vector) != 768:

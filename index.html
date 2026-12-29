@@ -209,6 +209,8 @@ button {
 .chat-a { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 12px; }
 .chat-a-label { font-size: 9px; letter-spacing: 2px; color: var(--green); margin-bottom: 6px; }
 .chat-a-text { font-size: 12px; line-height: 1.7; white-space: pre-wrap; }
+.citation { width:auto; padding:2px 5px; color:var(--green); background:transparent; text-decoration:underline; }
+.ctx-expand mark { background:rgba(108,99,255,.35); color:var(--text); }
 .chat-ctx { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
 .chat-ctx-label { font-size: 9px; letter-spacing: 1px; color: var(--muted); margin-bottom: 6px; }
 .ctx-chip { text-align:left; font-size:11px; line-height:1.6; white-space:pre-line; overflow-wrap:anywhere; padding:7px 9px; margin-top:7px; background:rgba(108,99,255,.1); border:1px solid rgba(108,99,255,.2); color:var(--text); }
@@ -439,6 +441,7 @@ button {
       <div>
         <div class="sec">Ask a Question</div>
         <div style="display:flex;flex-direction:column;gap:8px">
+          <select id="ragAnswer" aria-label="Answer mode" hidden></select>
           <div class="rag-methods">
             <select id="ragRetrieval" aria-label="Retrieval mode" hidden></select>
             <select id="ragDense" aria-label="Vector index" hidden></select>
@@ -463,7 +466,7 @@ button {
       </div>
       <div>
         <div class="sec">Conversation</div>
-        <div class="chat-history" id="chatHistory">
+        <div class="chat-history" id="chatHistory" aria-live="polite">
           <div style="color:var(--muted);font-size:11px">Ask a question about your inserted documents…</div>
         </div>
       </div>
@@ -697,11 +700,13 @@ function configureDemo(config) {
   });
   addLegend('Documents (RAG)',overlayColor);
   const doc=config.documents;
-  for (const [id,choices] of [['contextMode',doc.contextModes],['contextTemplate',doc.contextTemplates]]) {
+  for (const [id,choices] of [['contextMode',doc.contextModes],['contextTemplate',doc.contextTemplates],
+                               ['ragAnswer',doc.answerModes]]) {
     const select=el(id), selected=select.value;
     select.replaceChildren(...(choices || []).map(m=>new Option(m.label,m.value)));
     if (choices?.length) select.value=choices.find(m=>m.value===selected)?.value ?? choices[0].value;
   }
+  el('ragAnswer').hidden=!doc.answerModes?.length;
   el('contextOptions').hidden=!doc.contextModes?.length;
   el('reindexRow').hidden=!doc.canReindex || !documents.length;
   showContextOptions();
@@ -717,7 +722,6 @@ function configureDemo(config) {
   const k=Number(el('ragK').value);
   optionsFor('ragK',Array.from({length:doc.maxK},(_,i)=>i+1),n=>'Top '+n);
   el('ragK').value=String(k>0 && k<=doc.maxK?k:doc.defaultK);
-  el('ragHint').textContent='Ask AI uses '+doc.genModel+' and may use general knowledge.';
   el('retention').textContent=doc.idleMinutes
     ? `Cloud demo · ${doc.provider} processes your text. Use non-sensitive notes. Data clears on restart or after ${doc.idleMinutes} minutes of inactivity. Up to ${doc.chunksPerInsert} chunks per insert.`
     : 'Documents are held in memory until the server stops.';
@@ -1942,6 +1946,14 @@ el('ragDocument').addEventListener('change',event=>{
   clearDocResults();
 });
 function showDocumentControls() {
+  const grounded=el('ragAnswer').value==='grounded';
+  const retrieval=el('ragRetrieval');
+  for (const option of retrieval.options) option.disabled=grounded && !option.value;
+  if (grounded && !retrieval.value)
+    retrieval.value=demo.documents.retrievalModes.find(m=>m.usesDense).value;
+  if (demo) el('ragHint').textContent=grounded
+    ? 'Quotes a passage from your selection. Open its number to see the source.'
+    : 'Ask AI uses '+demo.documents.genModel+' and may use general knowledge.';
   const mode=demo?.documents.retrievalModes?.find(m=>m.value===el('ragRetrieval').value);
   const dense=el('ragDense');
   dense.hidden=!mode?.usesDense;
@@ -1979,7 +1991,7 @@ el('ragBuild').onclick=async()=>{
   }
 };
 
-for (const id of ['ragCategory','ragK','ragRetrieval','ragDense','ragRerank','ragLists','ragProbes','ragQuestion']) {
+for (const id of ['ragAnswer','ragCategory','ragK','ragRetrieval','ragDense','ragRerank','ragLists','ragProbes','ragQuestion']) {
   const control=el(id);
   control.addEventListener(control.tagName==='SELECT' ? 'change' : 'input',()=>{
     clearDocResults();
@@ -2023,6 +2035,53 @@ function passageLabel(match) {
   return lines.join('\n');
 }
 
+function citedText(match,citation) {
+  const bytes=new TextEncoder().encode(match.text);
+  const from=citation.startByte-match.startByte, to=citation.endByte-match.startByte;
+  const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+  if (match.id!==citation.chunkId || match.documentId!==citation.documentId ||
+      !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from<0 || to<=from || to>bytes.length ||
+      decoder.decode(bytes.slice(from,to))!==citation.quote)
+    throw new Error('Source text changed. Please retry.');
+  return [decoder.decode(bytes.slice(0,from)),decoder.decode(bytes.slice(to))];
+}
+
+function groundedAnswer(data,answer) {
+  const label=document.createElement('div'), text=document.createElement('div');
+  label.className='chat-a-label';
+  label.textContent='From your documents · '+data.model;
+  text.className='chat-a-text';
+  answer.append(label,text);
+  if (data.answerMode!=='grounded' || !Array.isArray(data.citations))
+    throw new Error('Document answer unavailable. Please retry.');
+  if (data.status==='ok') {
+    const [cite]=data.citations;
+    const match=data.contexts.find(c=>c.id===cite?.chunkId);
+    if (!match || data.citations.length!==1 || !Number.isSafeInteger(cite.label) || cite.label<1 ||
+        !data.answer.trim() || cite.quote!==data.answer || cite.label!==match.label)
+      throw new Error('Unverified citation. Please retry.');
+    citedText(match,cite);
+    text.textContent=cite.quote+' ';
+    const link=document.createElement('button'), source=document.createElement('div');
+    link.className='citation';
+    link.textContent='['+cite.label+']';
+    link.setAttribute('aria-label',link.textContent+' '+match.title+' · #'+match.id);
+    link.setAttribute('aria-expanded','false');
+    source.className='ctx-expand';
+    source.hidden=true;
+    link.onclick=()=>{
+      link.setAttribute('aria-expanded',String(source.hidden));
+      toggleCtx(match.id,source,cite);
+    };
+    text.append(link);
+    answer.append(source);
+  } else if (data.status==='insufficient_evidence') {
+    text.textContent='Insufficient evidence. I couldn’t find a clear answer in the selected documents.';
+  } else if (data.status==='source_only') {
+    text.textContent='Sources only. No verified answer is available.';
+  } else throw new Error('Document answer unavailable. Please retry.');
+}
+
 async function askAI(ask=true) {
   const question=el('ragQuestion').value.trim();
   if (!question || el('askBtn').disabled) return;
@@ -2044,6 +2103,8 @@ async function askAI(ask=true) {
   const retrieval=el('ragRetrieval').value || undefined;
   const denseAlgorithm=el('ragDense').hidden ? undefined : el('ragDense').value || undefined;
   const options={retrieval,denseAlgorithm};
+  const grounded=ask && el('ragAnswer').value==='grounded';
+  if (grounded) options.answerMode=el('ragAnswer').value;
   if (!el('ragRerank').hidden) options.rerank=el('ragRerank').value;
   if (denseAlgorithm==='ivfflat') {
     if (!docIndex?.ready || Number(el('ragLists').value)!==docIndex.nlist) {
@@ -2084,7 +2145,8 @@ async function askAI(ask=true) {
     history.append(q);
     const answer=document.createElement('div');
     answer.className='chat-a';
-    if (ask && data.answer) {
+    if (grounded) groundedAnswer(data,answer);
+    else if (ask && data.answer) {
       const label=document.createElement('div'), text=document.createElement('div');
       label.className='chat-a-label';
       label.textContent='General answer · '+data.model;
@@ -2103,7 +2165,7 @@ async function askAI(ask=true) {
       answer.append(label,text);
     }
     answer.append(documentReport(data));
-    if (!data.contexts.length) answer.append('No matching passages.');
+    if (!grounded && !data.contexts.length) answer.append('No matching passages.');
     for (const match of data.contexts) {
       const button=document.createElement('button');
       button.className='ctx-chip';
@@ -2115,7 +2177,7 @@ async function askAI(ask=true) {
       answer.append(button,source);
     }
     history.append(answer);
-    if (ask && el('ragQuestion').value.trim()===question) el('ragQuestion').value='';
+    if (ask && !grounded && el('ragQuestion').value.trim()===question) el('ragQuestion').value='';
   } catch(error) {
     if (request===docRequest) {
       if (error.status===409) await loadDocList();
@@ -2628,7 +2690,7 @@ el('cK').oninput=()=>{
 el('cSearch').onclick=()=>collectionAction(()=>queryCollection(false));
 el('cCompare').onclick=()=>collectionAction(()=>queryCollection(true));
 
-async function toggleCtx(id,source) {
+async function toggleCtx(id,source,citation) {
   source.hidden=!source.hidden;
   if (source.hidden) return;
   const request=docRequest;
@@ -2643,7 +2705,13 @@ async function toggleCtx(id,source) {
     if (!item || data.id!==id || data.documentId!==item.documentId ||
         data.revision!==item.revision || typeof data.text!=='string')
       throw new Error('Passage unavailable.');
-    source.textContent=data.text;
+    if (citation) {
+      const [before,after]=citedText(data,citation);
+      const mark=document.createElement('mark');
+      mark.textContent=citation.quote;
+      source.replaceChildren(item.title+' · #'+id+'\n',before,mark,after);
+      mark.scrollIntoView({block:'nearest'});
+    } else source.textContent=data.text;
   } catch(error) {
     if (request!==docRequest) return;
     source.textContent=error.message;

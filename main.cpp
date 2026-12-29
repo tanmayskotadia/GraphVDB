@@ -2,6 +2,7 @@
 #include "collection_api.h"
 #include "document_search.h"
 #include "document_context.h"
+#include "document_grounding.h"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -618,6 +619,66 @@ public:
         auto res = cli.Post(hosted ? "/api/inference" : "/api/generate", body, "application/json");
         if (!res || res->status != 200) return {};
         return stringField(objectBody(res->body), "response");
+    }
+
+    // Ollama reports the count for the complete templated prompt. A one-token
+    // preflight uses the same generator, tokenizer and template as extraction.
+    // Discard its output and disable both truncation and context shifting.
+    void extract(const std::string& question, grounding::Evidence& evidence, Json& result) {
+        using namespace grounding;
+        using contextual::GenerationError;
+        if (!evidence.answerable()) return;
+        std::lock_guard<std::mutex> lock(generator);
+        httplib::Client cli(origin);
+        configure(cli);
+        auto invoke = [&](const std::string& prompt, bool measure) {
+            Json body = {{"model",genModel},{"prompt",prompt},{"stream",false}};
+            if (hosted) body["grounded"] = measure ? "measure" : "extract";
+            else {
+                body.update({{"format","json"},{"shift",false},{"truncate",false},
+                             {"options",{{"num_ctx",window},{"num_predict",measure ? 1 : outputTokens},
+                                         {"num_gpu",0},{"temperature",0}}}});
+            }
+            auto res = cli.Post(hosted ? "/api/inference" : "/api/generate",body.dump(),"application/json");
+            if (res && res->status == 400 && measure) return Json{{"status","source_only"}};
+            if (!res || res->status != 200) throw GenerationError("Document answer service unavailable. Please retry.");
+            return objectBody(res->body);
+        };
+        auto sourceOnly = [&] {
+            result["status"] = "source_only";
+            result["warnings"].push_back("Could not verify that the full answer fits the model window.");
+        };
+        std::string prompt;
+        Json counts;
+        while (true) {
+            prompt = evidence.prompt(question);
+            // UTF-8 bytes upper-bound the gateway's UTF-16 character limit.
+            if (prompt.size() <= gatewayLimit) {
+                counts = invoke(prompt,true);
+                if (counts["model"] == genModel && counts["done"] == true &&
+                    counts["prompt_eval_count"].is_number_integer() && counts["prompt_eval_count"] > 0) {
+                    if (counts["prompt_eval_count"] <= window-outputTokens) break;
+                } else if (counts["status"] != "source_only") return sourceOnly();
+            }
+            if (!evidence.shorten()) return sourceOnly();
+        }
+        auto reply = invoke(prompt,false);
+        if (reply["model"] != genModel || reply["done"] != true ||
+            reply["done_reason"] != "stop" || !reply["prompt_eval_count"].is_number_integer() ||
+            reply["prompt_eval_count"] != counts["prompt_eval_count"] ||
+            !reply["eval_count"].is_number_integer() || reply["eval_count"] <= 0 ||
+            reply["eval_count"] > outputTokens) return sourceOnly();
+        result["inputTokens"] = reply["prompt_eval_count"];
+        result["generatedTokens"] = reply["eval_count"];
+        for (auto& row : result["contexts"])
+            for (const auto& s : evidence.sources)
+                if (row["id"] == s.chunkId) row["label"] = s.label;
+        const auto citation = evidence.citation(objectBody(stringField(reply,"response")));
+        if (!citation.is_null()) {
+            result["status"] = "ok";
+            result["answer"] = citation.at("quote");
+            result["citations"].push_back(citation);
+        }
     }
 };
 
@@ -1353,6 +1414,10 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                                  {"denseAlgorithms",{"bruteforce","hnsw","ivfflat"}},
                                  {"defaultK",docDefaultK},{"maxK",docMaxK}};
             auto& docs = demo["documents"];
+            docs["answerModes"] = Json::array({
+                {{"value","general"},{"label","General answer"}},
+                {{"value","grounded"},{"label","Answer from my documents"}}
+            });
             docs["contextModes"] = Json::array({
                 {{"value","none"},{"label","Original text"}},
                 {{"value","metadata"},{"label","Title and heading"}}
@@ -1564,8 +1629,9 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             VectorDB&, DocumentDB& db) {
         const bool ask = req.path == "/doc/ask";
         const auto body = objectBody(req.body);
+        const bool grounded = ask && stringField(body,"answerMode") == "grounded";
         // Filter/version-only requests already existed before the new ranking modes.
-        const bool enhanced = body.contains("retrieval") || body.contains("denseAlgorithm") ||
+        const bool enhanced = grounded || body.contains("retrieval") || body.contains("denseAlgorithm") ||
                               body.contains("nprobe") || body.contains("buildId");
         const bool details = enhanced || body.contains("filter") ||
                              body.contains("instanceId") || body.contains("revision");
@@ -1574,11 +1640,11 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         const auto rerank = body.contains("rerank") ? stringField(body, "rerank") : "off";
         const auto question = stringField(body, "question");
         const int k = documentK(body);
-        if (question.empty() || question.size() > 2000)
+        if (question.empty() || question.size() > 2000 || (grounded && contextual::trim(question).empty()))
             return docError(res, details ? 400 : 200, "need question");
         if ((mode != "dense" && mode != "bm25" && mode != "hybrid") ||
             (!useDense && body.contains("denseAlgorithm")) ||
-            (body.contains("answerMode") && (!ask || body.at("answerMode") != "general")) ||
+            (body.contains("answerMode") && !grounded && (!ask || body.at("answerMode") != "general")) ||
             (rerank != "off" && (mode != "hybrid" || (rerank != "prefer" && rerank != "require"))) ||
             (details && body.contains("k") && (!body.at("k").is_number_integer() || body.at("k") != k)))
             return docError(res, 400, "Invalid retrieval options.");
@@ -1666,7 +1732,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                     branches["bm25"].push_back(lexical[i].id);
                 result["comparison"] = std::move(branches);
             }
-            if (ask) result["answerMode"] = "general";
+            if (ask) result["answerMode"] = grounded ? "grounded" : "general";
         }
 
         auto hits = retrieval::rank(dense, lexical);
@@ -1698,8 +1764,16 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             }
             result["rerank"] = std::move(report);
         }
+        std::optional<grounding::Evidence> evidence;
+        if (grounded) {
+            evidence.emplace(question);
+            for (size_t i = 0; i < hits.size() && !evidence->conflict; ++i) {
+                const auto& item = *view->store.at(hits[i].id);
+                evidence->consider(item.id,item.source->id,item.source->text,
+                                   item.passage.startByte,item.passage.endByte,i < size_t(k));
+            }
+        }
         if (hits.size() > size_t(k)) hits.resize(k);
-
         std::ostringstream ctx;
         for (const auto& hit : hits) {
             const auto& item = *view->store.at(hit.id);
@@ -1708,7 +1782,8 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                 row["reason"] = "Outside the dense candidate list.";
             if (mode == "hybrid" && !hit.bm25Rank)
                 row["reason"] = lexical.size() < depth ? "No matching terms." : "Outside the BM25 candidate list.";
-            if (ask) {
+            if (grounded) row["text"] = item.original();
+            else if (ask) {
                 const auto evidence = item.passage.context.mode == "none" ? item.passage.text : item.original();
                 row["text"] = details ? item.original() : evidence;
                 ctx << "[" << result["contexts"].size()+1 << "] " << item.title << ":\n"
@@ -1717,6 +1792,20 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             result["contexts"].push_back(std::move(row));
         }
         if (db.pin() != view) return stale(res);
+        if (grounded) {
+            result.update({{"answer",""},{"model",models.genModel},{"docCount",view->store.size()},
+                           {"status","insufficient_evidence"},{"citations",Json::array()}});
+            try {
+                models.extract(question,*evidence,result);
+            } catch (const contextual::GenerationError& e) {
+                if (db.pin() != view) return stale(res);
+                return docError(res,503,e.what());
+            }
+            const auto payload = result.dump();
+            if (db.pin() != view) return stale(res);
+            res.set_content(payload,"application/json");
+            return;
+        }
         if (empty) {
             if (ask) result.update({{"answer", ""}, {"model", models.genModel},
                                     {"docCount", view->store.size()}, {"status", "insufficient_evidence"}});
