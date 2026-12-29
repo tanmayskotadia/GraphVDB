@@ -213,7 +213,7 @@ button {
 .chat-ctx-label { font-size: 9px; letter-spacing: 1px; color: var(--muted); margin-bottom: 6px; }
 .ctx-chip { text-align:left; font-size:11px; line-height:1.6; white-space:pre-line; overflow-wrap:anywhere; padding:7px 9px; margin-top:7px; background:rgba(108,99,255,.1); border:1px solid rgba(108,99,255,.2); color:var(--text); }
 .ctx-chip::first-line { color:var(--green); }
-.rag-report { line-height:1.6; margin:6px 0; white-space:pre-line; font-size:11px; }
+.rag-report { line-height:1.6; margin:6px 0; white-space:pre-line; overflow-wrap:anywhere; font-size:11px; }
 .ctx-chip:hover { background: rgba(108,99,255,.2); }
 .ctx-expand { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 10px; color: var(--muted); line-height: 1.5; margin-top: 6px; padding: 8px; background: #0a0a18; border-radius: 5px; }
 .thinking { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
@@ -443,6 +443,7 @@ button {
             <select id="ragRetrieval" aria-label="Retrieval mode" hidden></select>
             <select id="ragDense" aria-label="Vector index" hidden></select>
           </div>
+          <select id="ragRerank" aria-label="Passage reranking" hidden></select>
           <div id="ragIndex" hidden>
             <label>Lists<input id="ragLists" type="number" min="1"></label>
             <label>Probes<input id="ragProbes" type="number" min="1"></label>
@@ -1944,6 +1945,11 @@ function showDocumentControls() {
   const mode=demo?.documents.retrievalModes?.find(m=>m.value===el('ragRetrieval').value);
   const dense=el('ragDense');
   dense.hidden=!mode?.usesDense;
+  const rerank=el('ragRerank'), previous=rerank.value;
+  const choices=mode?.rerankModes || [];
+  rerank.hidden=!choices.length;
+  rerank.replaceChildren(...choices.map(m=>new Option(m.label,m.value)));
+  if (choices.some(m=>m.value===previous)) rerank.value=previous;
   el('docSearchBtn').textContent=mode?.value ? 'Search' : 'Semantic search';
   const showIndex=!dense.hidden && dense.value==='ivfflat';
   el('ragIndex').hidden=el('ragIndexStatus').hidden=!showIndex;
@@ -1973,7 +1979,7 @@ el('ragBuild').onclick=async()=>{
   }
 };
 
-for (const id of ['ragCategory','ragK','ragRetrieval','ragDense','ragLists','ragProbes','ragQuestion']) {
+for (const id of ['ragCategory','ragK','ragRetrieval','ragDense','ragRerank','ragLists','ragProbes','ragQuestion']) {
   const control=el(id);
   control.addEventListener(control.tagName==='SELECT' ? 'change' : 'input',()=>{
     clearDocResults();
@@ -1993,6 +1999,11 @@ function documentReport(data) {
       lines.push(name+' · '+(ids.map(id=>'#'+id).join(', ') || 'No matches'));
     }
   }
+  const scoring=data.rerank;
+  if (scoring?.status==='applied') {
+    lines.push(`Reranked · ${scoring.device} · ${scoring.elapsedMs.toFixed(1)} ms`,
+      scoring.model+' · '+scoring.revision);
+  }
   report.textContent=[...lines,...(data.warnings || [])].filter(Boolean).join('\n');
   return report;
 }
@@ -2004,6 +2015,10 @@ function passageLabel(match) {
   if (Number.isFinite(match.bm25Score))
     lines.push('BM25 rank '+match.bm25Rank+' · Score '+match.bm25Score.toFixed(4)+' · '+match.matchedTerms.join(', '));
   if (Number.isFinite(match.rrfScore)) lines.push('RRF '+match.rrfScore.toFixed(6));
+  if (Number.isFinite(match.rerankScore)) {
+    lines.push(`Rank ${match.fusedRank} → ${match.rank} · Logit ${match.rerankScore.toFixed(4)}`,
+      match.rerankTokens+' tokens'+(match.rerankTruncated ? ' · Truncated' : ''));
+  }
   if (match.reason) lines.push(match.reason);
   return lines.join('\n');
 }
@@ -2029,6 +2044,7 @@ async function askAI(ask=true) {
   const retrieval=el('ragRetrieval').value || undefined;
   const denseAlgorithm=el('ragDense').hidden ? undefined : el('ragDense').value || undefined;
   const options={retrieval,denseAlgorithm};
+  if (!el('ragRerank').hidden) options.rerank=el('ragRerank').value;
   if (denseAlgorithm==='ivfflat') {
     if (!docIndex?.ready || Number(el('ragLists').value)!==docIndex.nlist) {
       history.textContent=el('ragIndexStatus').textContent;

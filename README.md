@@ -223,6 +223,45 @@ Vector search and local numeric collections work without Ollama. Set environment
 
 ---
 
+### Optional local CPU reranking
+
+The [English MiniLM cross-encoder](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2/tree/233902d25c440f23af6f7d6e94d2946bac0bee0a) runs in a separate process. It is off by default. The website and hosted gateway need no setup. To try it locally, compile the server first, then run these PowerShell commands from the project root with Python 3.12 and uv.
+
+```powershell
+uv venv --python 3.12 build/reranker/venv
+$python = '.\build\reranker\venv\Scripts\python.exe'
+uv pip sync --python $python reranker/requirements.txt
+& $python reranker/model.py
+& $python tests/reranker_cpu.py .\db.exe
+```
+
+The model command downloads and verifies the weights and tokenizer under `build/reranker/model`. The acceptance test uses those files offline. After it passes, run `& $python reranker/worker.py` and leave that terminal open. The worker loads once and prints a JSON line with its loopback port, revision, CPU provider, warm memory, token limit and timings. It sets the timeout to three times the slowest full-length measurement for one, four or eight pairs.
+
+In a second PowerShell terminal, paste the worker's startup line when prompted.
+
+```powershell
+$worker = (Read-Host 'Worker JSON') | ConvertFrom-Json
+$env:GRAPHVDB_RERANK_PORT = $worker.port
+$env:GRAPHVDB_RERANK_TIMEOUT_MS = $worker.timeoutMs
+.\db.exe
+```
+
+With the worker configured, choose **Hybrid** in Ask AI to see the reranking options. Search and Ask AI use the same settings. API clients can set `"retrieval":"hybrid"` on `/doc/search` or `/doc/ask` and choose a `rerank` value.
+
+| Mode | Behavior |
+| --- | --- |
+| `off` (default) | Use the original order and send no passages. |
+| `prefer` | Score the passages if possible. On failure, keep the full hybrid order and explain why in `warnings` and `rerank.reason`. |
+| `require` | Return HTTP 503 if scoring fails. Ask AI stops before generating an answer. |
+
+The worker scores the first eight fused candidates at most, in batches of four. GraphVDB orders them by descending model score, then earlier fused rank and lower ID, before taking the top k. Empty candidate sets skip scoring. Restart GraphVDB without the two environment variables to disconnect the worker.
+
+On success, the response's `rerank` object reports `status: "applied"`, model ID, revision, device, token limit, pair and batch counts, total scoring time (`elapsedMs`) and worker time (`workerMs`). Each scored context keeps its original branch ranks and adds `fusedRank` for comparison with its final `rank`. The raw `rerankScore` is a model-specific logit. A preferred fallback has `status: "fallback"` and omits scores and model identity.
+
+Each scored context includes `rerankTokens` (including special tokens, excluding padding) and `rerankTruncated`. The worker keeps the full question and shortens only the second input, which contains the source title and original passage. Ask AI still receives the complete source slice. All batches share one deadline. Scoring fails if the question leaves no room for the second input, the worker request exceeds 128 KiB, or the deadline expires.
+
+To compare against fusion alone, run `& $python tests/reranker_eval.py .\db.exe` with Ollama and `nomic-embed-text` installed. The test uses [labeled synthetic questions](tests/fixtures/reranker.json) and the pinned CPU model. It checks the same candidates and branch scores on both paths, prints each ranking and reports changed winners, recall, reciprocal rank, model calls and p95 search latency. It excludes warm-ups and makes no generation calls.
+
 ## Local search benchmarks
 
 Use **Compare** on the website for a single query. For repeatable CPU measurements, run the following from the repository root with Python 3.10+ and C++17 `g++`. This runs the collection engine locally without starting the server or accessing a model.
@@ -291,6 +330,7 @@ Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner 
 - `tests/vector_api.py` checks the starter IDs, 20 × 16 dimensions, all supported method and metric pairs, the HNSW default, graph and benchmark fields, malformed queries, stale requests and temporary writes. It never calls `/status`. To target a separate fresh disposable instance, run `python tests/vector_api.py http://127.0.0.1:18080` with its actual port.
 - `tests/rag_api.py` launches `tests/rag_server.cpp` with a loopback model double. It checks the original document responses, prompt, session isolation, quotas and model downtime. It runs the existing AI smoke test against that double. The 768D inputs and Bluebird 47 response are synthetic. This does not measure model quality.
 - `tests/document_tests.cpp` compares BM25 postings with a reference scan and checks the B1 and B2 fusion examples. `tests/hybrid_api.py` checks both routes, model call counts, index versions and failures. `tests/hybrid_browser.py` exercises all document retrieval options on the local and static pages.
+- `tests/reranker_api.py` uses controlled loopback scorers for ordering, truncation, timeout, invalid replies, fallback and restart checks. [Real CPU verification](#optional-local-cpu-reranking) runs separately.
 - `tests/context_api.py` checks prefix isolation, prompt limits, caching, fallback, failed writes and cancellable reindex jobs. `tests/context_browser.py` tests the controls on both pages. Run `python tests/context_cpu.py <path-to-fresh-server>` to compare the same two synthetic notes and questions on the installed local CPU models. The report includes first relevant ranks, recall at one, indexing time and calls.
 
 For an optional real CPU check, run `python tests/hybrid_cpu.py <path-to-fresh-server>` with Ollama, `nomic-embed-text` and `llama3.2` already installed. It starts temporary loopback servers, checks CPU use and retrieves the sample meeting room in every mode. No model download is needed during the test.

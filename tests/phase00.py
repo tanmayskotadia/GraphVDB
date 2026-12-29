@@ -32,7 +32,8 @@ def build(folder, name, source, *, server=False):
 
 
 @contextmanager
-def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None, context_window=0):
+def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None, context_window=0,
+                  reranker=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -46,6 +47,11 @@ def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None,
         env["GRAPHVDB_DEMO_FILE"] = str(demo_file)
     if model_port is not None:
         env["OLLAMA_URL"] = f"http://127.0.0.1:{model_port}"
+    env.pop("GRAPHVDB_RERANK_PORT", None)
+    env.pop("GRAPHVDB_RERANK_TIMEOUT_MS", None)
+    if reranker:
+        env["GRAPHVDB_RERANK_PORT"] = str(reranker["port"])
+        env["GRAPHVDB_RERANK_TIMEOUT_MS"] = str(reranker["timeoutMs"])
     with subprocess.Popen([binary], cwd=ROOT, env=env) as app:
         try:
             deadline = time.monotonic() + 10
@@ -89,6 +95,7 @@ def main():
         run(sys.executable, "tests/filter_api.py", str(port))
     run(sys.executable, "tests/snapshot_api.py", server)
     run(sys.executable, "tests/ivfpq_api.py", server)
+    run(sys.executable, "-u", "tests/reranker_api.py", server)
     fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
     run(sys.executable, "-u", "tests/rag_api.py", fixture)
     run(sys.executable, "-u", "tests/hybrid_api.py", fixture)

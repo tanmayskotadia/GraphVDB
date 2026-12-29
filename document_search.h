@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vector_engine.h"
+#include <optional>
 
 namespace retrieval {
 
@@ -97,12 +98,20 @@ inline size_t candidateDepth(size_t eligible, size_t k) {
     return std::min(eligible, std::max<size_t>(20, 3 * k));
 }
 
+struct PairScore {
+    int id;
+    double score;
+    int tokens = 0;
+    bool truncated = false;
+};
+
 struct Hit {
     int id = 0;
-    int denseRank = 0, bm25Rank = 0;
+    int denseRank = 0, bm25Rank = 0, fusedRank = 0;
     Score distance = 0;
     double bm25Score = 0, rrfScore = 0;
     Terms matchedTerms;
+    std::optional<PairScore> pair;
 };
 
 // A single list keeps its order. With two lists, each distinct ID contributes
@@ -132,7 +141,55 @@ inline std::vector<Hit> rank(const std::vector<Neighbor>& dense, const std::vect
     std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) {
         return a.rrfScore != b.rrfScore ? a.rrfScore > b.rrfScore : a.id < b.id;
     });
+    for (size_t i = 0; i < hits.size(); ++i) hits[i].fusedRank = int(i + 1);
     return hits;
+}
+
+struct PairPassage {
+    int id;
+    std::string title, text;
+};
+
+struct PairBatch {
+    std::vector<PairScore> scores;
+    std::string model, revision, device;
+    int maxTokens = 0, batches = 0;
+    double elapsedMs = 0;
+};
+
+using PairScorer = std::function<PairBatch(
+    const std::string& question, const std::vector<PairPassage>& passages)>;
+
+// Only materialize the leading passages from the same view used for fusion.
+// Validate the whole reply before changing the order or applying the caller's k.
+template<class PassageFor>
+PairBatch rerank(std::vector<Hit>& hits, const std::string& question,
+                 const PairScorer& scorer, PassageFor passageFor) {
+    if (hits.empty()) return {};
+    constexpr size_t limit = 8;
+    const size_t count = std::min(limit, hits.size());
+    std::vector<PairPassage> passages;
+    passages.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+        passages.push_back(passageFor(hits[i].id));
+
+    auto reply = scorer(question, passages);
+    if (reply.scores.size() != count) throw std::runtime_error("Wrong number of passage scores.");
+    std::map<int, PairScore> scores;
+    for (const auto& row : reply.scores) {
+        if (!std::isfinite(row.score) || !scores.emplace(row.id, row).second)
+            throw std::runtime_error("Invalid or duplicate passage score.");
+    }
+    for (size_t i = 0; i < count; ++i)
+        if (!scores.count(hits[i].id)) throw std::runtime_error("Missing passage score.");
+    for (size_t i = 0; i < count; ++i)
+        hits[i].pair = scores.at(hits[i].id);
+
+    std::sort(hits.begin(), hits.begin() + count, [](const Hit& a, const Hit& b) {
+        if (a.pair->score != b.pair->score) return a.pair->score > b.pair->score;
+        return a.fusedRank != b.fusedRank ? a.fusedRank < b.fusedRank : a.id < b.id;
+    });
+    return reply;
 }
 
 } // namespace retrieval

@@ -1,0 +1,50 @@
+[
+  {
+    "category": "geography",
+    "documents": {
+      "Quiz index": "What is the capital of France? What is the capital of Japan? Find the answers on the next page.",
+      "France": "Paris is the capital of France.",
+      "Japan": "Tokyo is the capital of Japan.",
+      "Australia": "Canberra is Australia's capital city. Sydney is its largest city.",
+      "Canada": "Canada's federal parliament sits in Ottawa, the national capital."
+    },
+    "questions": {
+      "What is the capital of France?": "France",
+      "What is the capital of Japan?": "Japan",
+      "Which city is the seat of Canada's federal parliament?": "Canada",
+      "What is the largest city in Australia?": "Australia"
+    }
+  },
+  {
+    "category": "travel",
+    "documents": {
+      "Departures": "Which platform does the airport express leave from? Check the station departure board.",
+      "Departure board": "The airport express departs from platform 8 every half hour.",
+      "Arrival board": "The airport express arrives on platform 2. This platform is for arrivals only.",
+      "Storage": "Passengers can leave luggage in the lockers beside the east entrance.",
+      "Lost property": "Items left on trains are kept at the information desk for thirty days."
+    },
+    "questions": {
+      "Which platform does the airport express leave from?": "Departure board",
+      "Where does the airport express arrive?": "Arrival board",
+      "Where can I store my bags?": "Storage",
+      "How long are items left on trains kept?": "Lost property"
+    }
+  },
+  {
+    "category": "operations",
+    "documents": {
+      "Directory": "Where are the Project Lanternbay planning meetings held? See the room booking notice.",
+      "Room booking": "All Project Lanternbay planning meetings take place in the Bluebird 47 meeting room.",
+      "Training": "Project Lanternbay training sessions take place in the Maple 23 classroom.",
+      "Inventory": "Replacement filters for the water pump use part number ZX-204.",
+      "Service": "Replace the water pump filter every six months."
+    },
+    "questions": {
+      "Where are the Project Lanternbay planning meetings held?": "Room booking",
+      "Which classroom hosts Project Lanternbay training?": "Training",
+      "What is part ZX-204 used for?": "Inventory",
+      "How often should the water pump filter be changed?": "Service"
+    }
+  }
+]

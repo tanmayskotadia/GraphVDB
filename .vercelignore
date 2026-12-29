@@ -8,6 +8,7 @@ benchmark/
 *.hpp
 demo.json
 sagemaker/
+reranker/
 tests/
 INTERVIEW_GUIDE.md
 .github/

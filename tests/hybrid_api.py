@@ -94,6 +94,65 @@ def ranking(c):
     print("PASS branch winners, filtered scores, call counts, faults, no overlap and stale results")
 
 
+def pair_scoring(c):
+    api, expect, model = c.api, c.expect, c.model
+    # Equal vectors and identical tokens give a known fusion order. Only the
+    # original source slice (including whitespace) distinguishes the target.
+    title = "Notes"
+    texts = [f"shared\ttext{'!' * i}" for i in range(9)]
+    ids = [api("/doc/insert", dict(title=title, text=text, contextMode="metadata"))["ids"][0]
+           for text in texts]
+    query = dict(question=title + "\n" + texts[1], retrieval="hybrid", k=1)
+    original = api("/doc/search", query)
+    expect(original["contexts"][0]["id"], ids[0], "fusion winner")
+    expect(api("/doc/search", dict(query, rerank="off")), original, "explicit off")
+    scored = dict(query, rerank="require")
+    if model.hosted:
+        # The hosted-style fixture, like the normal server, has no scorer.
+        before = len(model.calls)
+        api("/doc/search", scored, status=503)
+        expect(len(model.calls), before, "no request to the hosted model gateway")
+        preferred = api("/doc/search", dict(query, rerank="prefer"))
+        expect(preferred["contexts"], original["contexts"], "hosted fusion fallback")
+        expect("not configured" in preferred["warnings"][-1], True, "missing scorer explained")
+        print("PASS 14a unavailable scorer leaves ordinary fusion usable")
+        return
+
+    before = len(model.calls)
+    hit, = api("/doc/search", scored, capture=True)["contexts"]
+    expect((hit["id"], hit["rank"], hit["denseRank"], hit["bm25Rank"]),
+           (ids[1], 1, 2, 2), "second fused passage wins before k=1")
+    answer = api("/doc/ask", scored)
+    expect(answer["contexts"], [dict(hit, text=texts[1])], "same reranked passage for Ask AI")
+    expect([call["model"] for _, call in model.calls[before:]], [EMBED, EMBED, model.generator],
+           "scoring is separate from embedding and generation")
+    prompt = model.calls[-1][1]["prompt"].split("Question:")[0]
+    expect(texts[1] in prompt, True, "reranked original passage in prompt")
+    expect(prompt.count("shared"), 1, "only the final k reaches generation")
+    for index, winner in [(7, ids[7]), (8, ids[0])]:
+        result = api("/doc/search", dict(scored, question=title + "\n" + texts[index]))
+        expect(result["contexts"][0]["id"], winner, "eighth included and ninth excluded")
+    subset = dict(scored, question=title + "\n" + texts[8], filter={"documentIds": ids[1:]})
+    expect(api("/doc/search", subset)["contexts"][0]["id"], ids[8], "filter before scoring")
+    expect(api("/doc/search", dict(scored, filter={"documentIds": []}))["contexts"], [], "no candidates")
+    before = len(model.calls)
+    error = api("/doc/ask", dict(scored, question="missing score"), status=503)
+    expect(set(error), {"error"}, "invalid batch exposes no partial result")
+    expect([call["model"] for _, call in model.calls[before:]], [EMBED], "no generation after failure")
+    expect(api("/doc/search", query), original, "unmodified fusion after scoring failure")
+
+    # A keyword hit outside the first eight dense results makes the fused window.
+    text = "shared text beacon"
+    target = api("/doc/insert", dict(title=title, text=text, contextMode="metadata"))["ids"][0]
+    mixed = dict(query, question=title + "\n" + text, denseAlgorithm="bruteforce")
+    prior = api("/doc/search", dict(mixed, k=5))["contexts"]
+    expect([row["id"] for row in prior], ids[:4] + [target], "fusion puts the target fifth")
+    winner, = api("/doc/search", dict(mixed, rerank="require"), capture=True)["contexts"]
+    expect((winner["id"], winner["denseRank"], winner["bm25Rank"]), (target, 10, 1),
+           "score after fusion, before top k")
+    print("PASS 14a both routes, original text, k=1, eight-candidate boundary, filtering and invalid batch")
+
+
 def indexes(c):
     api, expect, model = c.api, c.expect, c.model
     query = dict(question="A12", retrieval="hybrid", denseAlgorithm="ivfflat")
@@ -169,7 +228,7 @@ def depth(c):
 
 if __name__ == "__main__":
     for hosted in (True, False):
-        for case in (ranking, indexes, depth):
+        for case in (ranking, indexes, depth, pair_scoring):
             with fixture_server(Path(sys.argv[1]).resolve(), hosted) as (port, model):
                 contract = Contract(port, model)
                 case(contract)

@@ -6,6 +6,17 @@
 #include <stdexcept>
 
 namespace {
+// Local fixture only. An exact title and source slice wins regardless of rank.
+retrieval::PairBatch scoreFixture(const std::string& question,
+                                  const std::vector<retrieval::PairPassage>& passages) {
+    std::vector<retrieval::PairScore> scores;
+    for (const auto& p : passages)
+        scores.push_back({p.id, question == p.title + "\n" + p.text ? 1.0 : 0.0, 12, false});
+    std::reverse(scores.begin(), scores.end());
+    if (question == "missing score" && !scores.empty()) scores.pop_back();
+    return {scores, "test <b>scorer</b>", "fixture-v1", "CPU", 100, 1};
+}
+
 DocumentDB::Snapshot insertFixture(DocumentDB& docs, const DocumentDB::Snapshot& base,
                                    const std::string& category, const std::string& text,
                                    const std::vector<float>& vector, const std::string& model, int dims) {
@@ -148,7 +159,7 @@ int main(int argc, char** argv) {
     Workspaces spaces;
     ModelClient models("http://127.0.0.1:" + std::to_string(port), "fixture");
     httplib::Server server;
-    configureServer(server, spaces, models);
+    configureServer(server, spaces, models, hosted ? nullptr : scoreFixture);
     const int bound = server.bind_to_any_port("127.0.0.1");
     if (bound < 1) return 1;
     std::cout << "fixture " << bound << std::endl;

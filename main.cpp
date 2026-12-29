@@ -397,6 +397,87 @@ std::vector<Passage> chunkText(const std::string& text,
     return chunks;
 }
 
+// Only these locally authored failure messages may reach the browser.
+struct ScoringError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Optional loopback worker. A missing or invalid configuration must never
+// prevent normal retrieval from starting, including on a hosted server.
+static retrieval::PairScorer localPairScorer() {
+    if (hosted || env("GRAPHVDB_RERANK_PORT").empty()) return {};
+    int port, timeout;
+    try {
+        port = parseNumber<int>(env("GRAPHVDB_RERANK_PORT"), "GRAPHVDB_RERANK_PORT");
+        timeout = parseNumber<int>(env("GRAPHVDB_RERANK_TIMEOUT_MS"), "GRAPHVDB_RERANK_TIMEOUT_MS");
+        if (port < 1 || port > 65535 || timeout < 1 || timeout > 60000)
+            throw std::invalid_argument("Invalid reranker settings");
+    } catch (const std::invalid_argument&) {
+        std::cerr << "Local reranking disabled. Check worker port and timeout.\n";
+        return {};
+    }
+    return [port, timeout](const std::string& question, const std::vector<retrieval::PairPassage>& passages) {
+        using namespace std::chrono;
+        const auto end = steady_clock::now() + milliseconds(timeout);
+        // Both processes share the local clock. Queue time counts against the same deadline.
+        const auto deadline = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count() + timeout;
+        Json body = {{"query", question}, {"deadlineMs", deadline}, {"passages", Json::array()}};
+        constexpr size_t maxBytes = 128 * 1024; // worker HTTP envelope, including JSON escaping
+        size_t bytes = question.size();
+        for (const auto& p : passages) {
+            bytes += p.title.size() + p.text.size();
+            if (bytes > maxBytes) throw ScoringError("The passage scoring request is too large.");
+            body["passages"].push_back({{"id", p.id}, {"title", p.title}, {"text", p.text}});
+        }
+        const auto payload = body.dump();
+        if (payload.size() > maxBytes) throw ScoringError("The passage scoring request is too large.");
+
+        httplib::Client client("127.0.0.1", port);
+        auto budget = duration_cast<milliseconds>(end - steady_clock::now());
+        if (budget.count() <= 0) throw ScoringError("Passage scoring timed out.");
+        client.set_connection_timeout(budget);
+        client.set_read_timeout(budget);
+        client.set_write_timeout(budget);
+        client.set_max_timeout(budget);
+        client.set_payload_max_length(16384);
+        // Send the bounded body immediately. httplib otherwise waits up to a
+        // second for 100 Continue on large bodies, even with a shorter budget.
+        const httplib::Headers headers{{"Expect", ""}};
+        auto response = client.Post("/score", headers, payload, "application/json");
+        if (steady_clock::now() >= end || response.error() == httplib::Error::Timeout ||
+            response.error() == httplib::Error::ConnectionTimeout || (response && response->status == 504))
+            throw ScoringError("Passage scoring timed out.");
+        if (response && response->status == 400)
+            throw ScoringError("The scorer rejected the input.");
+        if (!response || response->status != 200)
+            throw ScoringError("The passage scorer is unavailable.");
+        auto reply = collections::parse(response->body);
+        const auto& rows = reply.at("scores");
+        if (!rows.is_array() || rows.size() != passages.size())
+            throw std::runtime_error("Invalid score batch");
+        retrieval::PairBatch batch;
+        batch.model = collections::text(reply, "model");
+        batch.revision = collections::text(reply, "revision");
+        batch.device = collections::text(reply, "device");
+        batch.maxTokens = int(collections::number(reply, "maxTokens"));
+        batch.batches = int(collections::number(reply, "batches", 1, passages.size()));
+        if (batch.device != "CPU" || !reply.at("elapsedMs").is_number())
+            throw std::runtime_error("Invalid worker metadata");
+        batch.elapsedMs = reply.at("elapsedMs").get<double>();
+        if (!std::isfinite(batch.elapsedMs) || batch.elapsedMs < 0 || batch.elapsedMs >= timeout)
+            throw std::runtime_error("Invalid worker timing");
+        for (const auto& row : rows) {
+            if (!row.at("score").is_number() || !row.at("truncated").is_boolean())
+                throw std::runtime_error("Invalid score");
+            batch.scores.push_back({int(collections::number(row, "id")), row.at("score").get<double>(),
+                                    int(collections::number(row, "tokens", 1, batch.maxTokens)),
+                                    row.at("truncated").get<bool>()});
+        }
+        if (steady_clock::now() >= end) throw ScoringError("Passage scoring timed out.");
+        return batch; // rerank validates the entire ID set and finite scores.
+    };
+}
+
 // =====================================================================
 //  OLLAMA CLIENT  — wraps local Ollama REST API
 //  Install:  https://ollama.com
@@ -597,6 +678,12 @@ struct DocItem {
         row["bm25Score"] = hit.bm25Rank ? Json(hit.bm25Score) : Json(nullptr);
         row["matchedTerms"] = hit.matchedTerms;
         row["rrfScore"] = mode == "hybrid" ? Json(hit.rrfScore) : Json(nullptr);
+        if (hit.pair) {
+            row["fusedRank"] = hit.fusedRank;
+            row["rerankScore"] = hit.pair->score;
+            row["rerankTokens"] = hit.pair->tokens;
+            row["rerankTruncated"] = hit.pair->truncated;
+        }
         return row;
     }
 };
@@ -1148,8 +1235,9 @@ public:
     }
 };
 
-// Both dependencies must outlive the handlers registered on svr.
-void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& models) {
+// The workspace and model client must outlive the handlers registered on svr.
+void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& models,
+                     retrieval::PairScorer pairScorer = {}) {
     if (hosted) {
         // Render handles browser keep-alive. Use a fresh upstream connection
         // so a bodyless DELETE cannot stall the next request to this server.
@@ -1231,7 +1319,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                         "application/json");
     }));
 
-    svr.Get("/items", scoped([&](const httplib::Request& req, httplib::Response& res,
+    svr.Get("/items", scoped([&,canRerank=bool(pairScorer)](const httplib::Request& req, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
         VectorDB::Version version;
         auto items = db.all(&version);
@@ -1248,13 +1336,19 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             demo["coordinateLimit"] = VectorDB::coordinateLimit;
             demo["defaultAlgorithm"] = query.algo;
             demo["defaultMetric"] = query.metric;
+            Json hybrid = {{"value","hybrid"},{"label","Hybrid"},{"usesDense",true}};
+            if (canRerank) hybrid["rerankModes"] = Json::array({
+                {{"value","off"},{"label","Reranking off"}},
+                {{"value","prefer"},{"label","Prefer reranking"}},
+                {{"value","require"},{"label","Require reranking"}}
+            });
             demo["documents"] = {{"provider",hosted ? "SageMaker" : "Ollama"},
                                  {"embedModel",models.embedModel},{"genModel",models.genModel},
                                  {"retrievalModes", Json::array({
                                      {{"value",""},{"label","Semantic (classic)"}},
                                      {{"value","dense"},{"label","Dense"},{"usesDense",true}},
                                      {{"value","bm25"},{"label","BM25"}},
-                                     {{"value","hybrid"},{"label","Hybrid"},{"usesDense",true}}
+                                     hybrid
                                  })},
                                  {"denseAlgorithms",{"bruteforce","hnsw","ivfflat"}},
                                  {"defaultK",docDefaultK},{"maxK",docMaxK}};
@@ -1466,7 +1560,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         }
     }));
 
-    auto retrieve = [&,docError,stale,matches](const httplib::Request& req, httplib::Response& res,
+    auto retrieve = [&,docError,stale,matches,pairScorer](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& db) {
         const bool ask = req.path == "/doc/ask";
         const auto body = objectBody(req.body);
@@ -1477,6 +1571,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                              body.contains("instanceId") || body.contains("revision");
         const auto mode = body.contains("retrieval") ? stringField(body, "retrieval") : "dense";
         const bool useDense = mode != "bm25", useBM25 = mode != "dense";
+        const auto rerank = body.contains("rerank") ? stringField(body, "rerank") : "off";
         const auto question = stringField(body, "question");
         const int k = documentK(body);
         if (question.empty() || question.size() > 2000)
@@ -1484,7 +1579,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         if ((mode != "dense" && mode != "bm25" && mode != "hybrid") ||
             (!useDense && body.contains("denseAlgorithm")) ||
             (body.contains("answerMode") && (!ask || body.at("answerMode") != "general")) ||
-            (body.contains("rerank") && body.at("rerank") != "off") ||
+            (rerank != "off" && (mode != "hybrid" || (rerank != "prefer" && rerank != "require"))) ||
             (details && body.contains("k") && (!body.at("k").is_number_integer() || body.at("k") != k)))
             return docError(res, 400, "Invalid retrieval options.");
 
@@ -1532,6 +1627,8 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         Json result = {{"contexts", Json::array()}};
         if (details) result.update(view->version());
         const bool empty = ids.empty() && (enhanced || filtered);
+        if (!empty && rerank == "require" && !pairScorer)
+            return docError(res, 503, "Passage scoring is not configured.");
         std::vector<Neighbor> dense;
         std::vector<retrieval::LexicalHit> lexical;
         if (useDense && !empty) {
@@ -1573,6 +1670,34 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         }
 
         auto hits = retrieval::rank(dense, lexical);
+        if (rerank != "off" && !hits.empty()) {
+            const auto start = std::chrono::steady_clock::now();
+            retrieval::PairBatch batch;
+            std::string failure;
+            try {
+                if (!pairScorer) throw ScoringError("Passage scoring is not configured.");
+                batch = retrieval::rerank(hits, question, pairScorer, [&](int id) {
+                    const auto& item = *view->store.at(id);
+                    return retrieval::PairPassage{id, item.source->title, item.original()};
+                });
+            } catch (const ScoringError& e) {
+                failure = e.what();
+            } catch (const std::exception&) {
+                failure = "The passage scorer returned an invalid response.";
+            }
+            auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+            Json report = {{"mode", rerank}, {"elapsedMs", elapsed.count()}};
+            if (failure.empty()) {
+                report.update({{"status","applied"}, {"model",batch.model}, {"revision",batch.revision},
+                               {"device",batch.device}, {"maxTokens",batch.maxTokens}, {"workerMs",batch.elapsedMs},
+                               {"pairs",batch.scores.size()}, {"batches",batch.batches}});
+            } else {
+                if (rerank == "require") return docError(res, 503, failure);
+                report.update({{"status","fallback"}, {"reason",failure}});
+                result["warnings"].push_back(failure + " Kept the original hybrid order.");
+            }
+            result["rerank"] = std::move(report);
+        }
         if (hits.size() > size_t(k)) hits.resize(k);
 
         std::ostringstream ctx;
@@ -1687,7 +1812,7 @@ int main() try {
         return 1;
     }
     httplib::Server svr;
-    configureServer(svr, workspaces, models);
+    configureServer(svr, workspaces, models, localPairScorer());
     return svr.listen(hosted ? "0.0.0.0" : "127.0.0.1", port) ? 0 : 1;
 } catch (const std::exception& e) {
     std::cerr << "Cannot start GraphVDB: " << e.what() << '\n';

@@ -125,6 +125,88 @@ void checkFusion() {
     std::cout << "PASS 12d B1, B2, duplicate contributions, tie and empty branches\n";
 }
 
+void checkPairScoring() {
+    const std::string question = "Which passage?";
+    auto passage = [](int id) { return PairPassage{id, "source", std::to_string(id)}; };
+    auto fused = rank({{0,7},{1,3}}, {{3,9,{}},{7,1,{}}});
+    check(fused[0].id == 3 && fused[1].id == 7, "initial fusion order");
+    auto hits = fused;
+    rerank(hits, question, [](const auto&, const auto&) {
+        return PairBatch{{{7,-0.5,512,true}, {3,-2.0,13,false}}};
+    }, passage);
+    check(hits[0].id == 7 && hits[1].id == 3 && hits[0].denseRank == 1 &&
+          hits[0].bm25Rank == 2 && hits[0].rrfScore == fused[1].rrfScore,
+          "reverse by ID and preserve branch scores");
+    check(hits[0].pair && hits[0].pair->tokens == 512 && hits[0].pair->truncated &&
+          hits[1].pair && hits[1].pair->tokens == 13 && !hits[1].pair->truncated,
+          "shuffled pair metadata must follow the scored ID");
+    check(hits[0].fusedRank == 2 && hits[1].fusedRank == 1, "record the initial ranks");
+    auto ties = rank({{0,9},{1,8},{2,2},{3,1}}, {});
+    ties[2].fusedRank = ties[1].fusedRank;
+    rerank(ties, question, [](const auto&, const auto&) {
+        return PairBatch{{{1,-4},{2,-1},{8,-1},{9,-1}}};
+    }, passage);
+    check(ties[0].id == 9 && ties[1].id == 2 && ties[2].id == 8 && ties[3].id == 1,
+          "sort by descending logit, then ascending prior rank, then ID");
+
+    for (int count : {0, 1, 2, 7, 8, 9, 20}) {
+        std::vector<Neighbor> dense;
+        for (int i = 0; i < count; ++i) dense.emplace_back(i, 100-i);
+        auto list = rank(dense, {});
+        int calls = 0;
+        rerank(list, question, [&](const auto& query, const auto& pairs) {
+            ++calls;
+            check(query == question && pairs.size() == size_t(std::min(8, count)), "pair window");
+            std::vector<PairScore> scores;
+            for (size_t i = 0; i < pairs.size(); ++i) {
+                check(pairs[i].id == dense[i].second, "wrong candidate or order");
+                scores.push_back({pairs[i].id, 0.0});
+            }
+            std::reverse(scores.begin(), scores.end());
+            return PairBatch{scores};
+        }, passage);
+        check(calls == (count > 0) && list.size() == dense.size(), "empty or repeated scoring");
+        for (size_t i = 0; i < list.size(); ++i)
+            check(list[i].id == dense[i].second, "ties and unscored tail retain prior order");
+    }
+    std::cout << "PASS 14a [3,7] -> [7,3], shuffled replies, ties and 0/1/2/7/8/9/20 candidates\n";
+
+    auto reject = [&](std::vector<PairScore> scores) {
+        auto prior = fused;
+        try {
+            rerank(prior, question, [&](const auto&, const auto&) { return PairBatch{scores}; }, passage);
+        } catch (const std::runtime_error&) {
+            check(prior.size() == 2 && prior[0].id == 3 && prior[1].id == 7 &&
+                  !prior[0].pair && !prior[1].pair,
+                  "invalid batch changed ranking");
+            return;
+        }
+        check(false, "accepted invalid score batch");
+    };
+    reject({{3,1},{7,2},{9,3}});
+    reject({{3,1},{9,3}});
+    reject({{7,2}});
+    reject({});
+    reject({{7,2},{7,1}});
+    reject({{7,2},{3,std::numeric_limits<double>::quiet_NaN()}});
+    reject({{7,2},{3,std::numeric_limits<double>::infinity()}});
+    reject({{7,2},{3,-std::numeric_limits<double>::infinity()}});
+    auto full = rank({{0,9},{1,7},{2,4},{3,8},{4,3},{5,5},{6,1},{7,6},{8,2}}, {});
+    auto prior = full;
+    try {
+        rerank(full, question, [](const auto&, const auto&) -> PairBatch {
+            throw std::runtime_error("timeout");
+        }, passage);
+        check(false, "failure was swallowed");
+    } catch (const std::runtime_error& error) {
+        check(std::string(error.what()) == "timeout", "wrong failure");
+    }
+    check(full.size() == prior.size(), "lost the unscored tail");
+    for (size_t i = 0; i < full.size(); ++i)
+        check(full[i].id == prior[i].id && !full[i].pair, "partial scoring after timeout");
+    std::cout << "PASS 14a rejected extra, substituted, missing, empty, duplicate, NaN and +/-infinity batches\n";
+}
+
 void checkContext() {
     using namespace contextual;
     Description d;
@@ -176,4 +258,5 @@ int main() {
               << hits[0].score << " " << hits[1].score << '\n';
     checkPostings();
     checkFusion();
+    checkPairScoring();
 }
