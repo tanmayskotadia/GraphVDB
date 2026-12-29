@@ -400,7 +400,7 @@ Open **Collections** in the local header. Create a named collection with its dim
 
 #### Optional CPU worker
 
-The local C++ server runs on its own. To test a separate process, follow the [CPU scan fixture instructions](workers/fixture/README.md). No worker starts or installs automatically. Hosted sessions and the default HNSW demo keep their existing methods.
+The local C++ server runs on its own. For one-bit Euclidean search, start the [Faiss CPU IVF-RaBitQ worker](workers/ivfrabitq/README.md). For protocol tests, use the [CPU scan fixture](workers/fixture/README.md). No worker starts or installs automatically. Hosted sessions and the default HNSW demo keep their existing methods.
 
 When a worker port is configured, **Collections** shows the method's availability, supported metric, limits and last error. **Build index** exports the current vectors and IDs to a local directory. **Search** and **Compare all** use the selected build and display measured worker time, overhead and client time. A disconnected worker leaves native results available. Restart it on the same port and use **Refresh** and **Reopen**. Rebuild after a write.
 

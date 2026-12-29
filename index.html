@@ -2473,7 +2473,8 @@ function workerMode(method) {
       Math.min(worker.timeoutMs,limits.runtimeMs)+' ms timeout',worker.lastError && 'Last error — '+worker.lastError
     ].filter(Boolean).join(' · ');
     const input=el('cCandidates');
-    input.min=input.placeholder=valueOf('cK');
+    input.min=valueOf('cK');
+    input.placeholder=Math.min(Number(input.min)*(worker.shortlistFactor ?? 1),limits.maxCandidates);
     input.max=limits.maxCandidates;
   }
   const candidateError=selected && workerCandidateError(limits);
@@ -2494,7 +2495,11 @@ function methodMode() {
   for (const option of el('cMetric').options)
     option.disabled=!!catalog[method]?.metrics && !catalog[method].metrics.includes(option.value);
   const pq=method==='ivfpq';
-  el('cIvfOptions').hidden=method!=='ivfflat' && !pq;
+  const workerIvf=!!catalog[method]?.ivf;
+  el('cIvfOptions').hidden=method!=='ivfflat' && !pq && !workerIvf;
+  const limits=workerIvf ? catalog[method].limits : null;
+  el('cLists').max=Math.min(currentCollection.count,limits?.maxLists ?? currentCollection.count);
+  el('cIvfSeed').max=limits?.maxSeed ?? catalog.maxSeed;
   el('cPqOptions').hidden=!pq;
   el('cIvfHint').hidden=!ivf || supported.includes('ivfflat');
   el('cIvfHint').textContent=ivf?.unsupported || '';
@@ -2520,7 +2525,8 @@ function loadIvfSettings(view,state,metric) {
   const active=state.indexes.filter(b=>b.metric===metric && ['Ready','Building'].includes(b.state));
   // Default to a comparable pair even if an unrelated flat index was built later.
   const pq=active.findLast(b=>b.type==='ivfpq');
-  const ready=pq ?? active.findLast(b=>b.type==='ivfflat');
+  const ready=pq ?? active.findLast(b=>b.type==='ivfflat') ??
+    active.findLast(b=>b.type===state.worker?.engine && b.nlist);
   const lists=el('cLists'), probes=el('cProbes');
   lists.value=ready?.nlist ?? (view.count ? Math.min(view.count,catalog.ivfflat.nlist) : '');
   el('cIvfSeed').value=ready?.seed ?? catalog.defaultSeed;
@@ -2627,6 +2633,8 @@ function showIndexes(view,state) {
       if (b.readFailures) line.append(' · '+b.readFailures+' failed reads');
     }
     if (b.type===catalog.worker?.engine) {
+      if (b.nlist) line.append(' · '+b.nlist+' lists · seed '+b.seed);
+      if (b.reloadUs!=null) line.append(' · Reload '+elapsed(b.reloadUs));
       if (b.indexBytes!=null) line.append(' · '+b.indexBytes.toLocaleString()+' bytes');
       const op=b.loaded?'close':{Closed:'open',Building:'cancel'}[b.state];
       if (op && (op==='cancel' || catalog.worker.state==='Available')) {
@@ -2798,7 +2806,7 @@ async function buildIndex() {
   if (type==='hnsw') {
     Object.assign(body,graphSettings());
   }
-  if (type==='ivfflat' || type==='ivfpq') {
+  if (type==='ivfflat' || type==='ivfpq' || catalog[type]?.ivf) {
     if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
       throw new Error('Enter a valid list count and seed.');
     Object.assign(body,{nlist:Number(valueOf('cLists')),seed:Number(valueOf('cIvfSeed'))});
@@ -2834,6 +2842,14 @@ async function queryCollection(compare) {
       if (reason) throw new Error(reason);
       const ready=currentCollection.indexes.find(b=>b.type===algorithm && b.metric===body.metric && b.state==='Ready');
       const request={algorithm,buildId:requireBuild(ready)};
+      if (catalog.worker.ivf) {
+        if (valueOf('cMethod')===algorithm && (ready.nlist!==Number(valueOf('cLists')) ||
+            ready.seed!==Number(valueOf('cIvfSeed'))))
+          throw new Error('Rebuild the index to change the list count or training seed.');
+        request.nprobe=Number(valueOf('cProbes'));
+        if (!Number.isInteger(request.nprobe) || request.nprobe<1 || request.nprobe>ready.nlist)
+          throw new Error('Enter a probe count between 1 and '+ready.nlist+'.');
+      }
       if (valueOf('cCandidates')) request.candidateCount=Number(valueOf('cCandidates'));
       return request;
     }
@@ -2929,9 +2945,21 @@ async function queryCollection(compare) {
         const info=document.createElement('div');
         info.className='hint';
         info.textContent=['Worker '+elapsed(row.backendUs),'Overhead '+elapsed(row.overheadUs),
+          row.nlist && row.nprobe+' of '+row.nlist+' lists probed',
+          row.candidateRecall!=null && 'Candidate recall '+(row.candidateRecall*100).toFixed(1)+'%',
           row.rescored+' rescored','Candidate limit '+row.candidateCount,row.indexBytes.toLocaleString()+' bytes',
           row.settings.implementation,'v'+row.version,'Build '+row.buildId].filter(Boolean).join(' · ');
         line.append(info);
+        if (row.artifact) {
+          const details=document.createElement('details'), summary=document.createElement('summary');
+          summary.textContent='Index and raw candidates';
+          const a=row.artifact;
+          details.append(summary,[row.settings.rotation,'Seed '+row.seed,a.signBytes.toLocaleString()+' sign bytes',
+            a.auxiliaryBytes.toLocaleString()+' auxiliary bytes',a.idBytes.toLocaleString()+' ID bytes',
+            a.serializedBytes.toLocaleString()+' serialized bytes',row.originalBytes.toLocaleString()+' original bytes',
+            'Raw IDs '+row.rawIds.join(', ')].join(' · '));
+          line.append(details);
+        }
       } else if (row.algorithm==='ivfpq') {
         const info=document.createElement('div');
         info.className='hint';
@@ -3005,7 +3033,17 @@ el('cExactScan').onclick=()=>{
   methodMode();
   return collectionAction(()=>queryCollection(false));
 };
-el('cMethod').onchange=methodMode;
+el('cMethod').onchange=()=>{
+  const method=valueOf('cMethod');
+  const index=currentCollection.indexes.findLast(b=>b.type===method && b.metric===valueOf('cMetric') &&
+    b.nlist && (b.state==='Ready' || b.state==='Closed'));
+  if (catalog.worker?.ivf && index) {
+    el('cLists').value=el('cProbes').max=index.nlist;
+    el('cIvfSeed').value=index.seed;
+    if (Number(valueOf('cProbes'))>index.nlist) el('cProbes').value=catalog.ivfflat.nprobe;
+  }
+  methodMode();
+};
 el('cMetric').onchange=()=>{
   loadGraphSettings(currentCollection.indexes,valueOf('cMetric'));
   if (catalog.ivfflat) loadIvfSettings(currentCollection,currentCollection,valueOf('cMetric'));

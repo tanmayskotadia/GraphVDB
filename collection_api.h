@@ -165,7 +165,8 @@ inline Method readMethod(const Json& j) {
         m.efSearch = int(number(j,"efSearch",1,HnswSettings::maxBreadth));
     }
     if (j.contains("nprobe")) {
-        if (m.algorithm!="ivfflat" && m.algorithm!="ivfpq") invalid("nprobe","Only IVF supports nprobe");
+        if (m.algorithm!="ivfflat" && m.algorithm!="ivfpq" && m.algorithm!="ivfrabitq")
+            invalid("nprobe","Only IVF supports nprobe");
         m.nprobe = int(number(j,"nprobe"));
     }
     if (j.contains("shortlist")) {
@@ -338,7 +339,7 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
         auto& method=requested[i];
         try {
             if (engine.handles(method.algorithm)) {
-                fields(methods[i], {"algorithm","buildId","candidateCount"});
+                fields(methods[i], {"algorithm","buildId","candidateCount","nprobe"});
                 method=readMethod(methods[i]);
                 rows.push_back(workerRow(engine,c,read,method,methods[i],&reference));
             }

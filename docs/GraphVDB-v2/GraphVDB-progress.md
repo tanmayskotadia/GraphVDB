@@ -2,7 +2,7 @@
 
 Use this file to resume work. Links to the [PRD](GraphVDB-PRD-v2.md) and [implementation plan](GraphVDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
 
-**16a–16f passed on Windows.** See [worker verification](#local-cpu-worker-verification). Next is **17a** to verify Faiss CPU support. The local fixture verifies the protocol. R4 still needs real engines. Linux container verification remains open.
+**17a–17e passed on Windows.** The [Faiss CPU comparison](#ivf-rabitq-verification) reached 82.7% mean recall@10 on synthetic data. IVF-RaBitQ remains optional. Next is **18a**. R4 and Linux container verification remain open.
 
 [Grounded answers and R3](#grounded-answer-review) passed on Windows. General Ask AI remains the default. IVF-PQ remains experimental.
 
@@ -25,7 +25,7 @@ Earlier verification covers the [Phases 00–04 audit](#phases-00-to-04-audit), 
 | R1 | 06c | [Four-method release](GraphVDB-Implementation-Plan-v2.md#r1-accept-the-four-method-release) | [Pass on Windows](#phases-05-and-06-audit) · Linux unverified |
 | R2 | 07b, 08c, 09c, 10f | [Local database](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | [Pass on Windows in both modes](#phases-07-to-10-review) · Linux unverified |
 | R3 | 11e, 12e, 13e, 14e, 15e | [End-to-end RAG](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end) | [Pass on Windows with local CPU models and controlled failures](#grounded-answer-review) · Linux and live cloud unverified |
-| R4 | 16f, 17e, 18e, 18j, 19e, 20e | [Real CPU backends](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Not run |
+| R4 | 16f, 17e, 18e, 18j, 19e, 20e | [Real CPU backends](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | In progress |
 | R5 | 21a through 21h, R1 through R4 | [Reviewed evaluation](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) and [release checks](GraphVDB-Implementation-Plan-v2.md#release-verification-and-recovery) | Not run |
 
 ## 00 Baseline and regression harness
@@ -217,11 +217,11 @@ PRD [17](GraphVDB-PRD-v2.md#section20) and plan [page 30](GraphVDB-Implementatio
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [17a](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify Faiss support | 16f, 06c | Not run | — |
-| [17b](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Train and reload RaBitQ | 17a | Not run | — |
-| [17c](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Probe and refine | 17b | Not run | — |
-| [17d](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Measure memory and quality | 17c, 10f | Not run | — |
-| [17e](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify the real backend | 17d | Not run | — |
+| [17a](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify Faiss support | 16f, 06c | Pass | [17a](#ivf-rabitq-verification) |
+| [17b](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Train and reload RaBitQ | 17a | Pass | [17b](#ivf-rabitq-verification) |
+| [17c](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Probe and refine | 17b | Pass | [17c](#ivf-rabitq-verification) |
+| [17d](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Measure memory and quality | 17c, 10f | Pass | [17d](#ivf-rabitq-verification) |
+| [17e](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify the real backend | 17d | Pass | [17e](#ivf-rabitq-verification) |
 
 ## 18 Vamana and DiskANN
 
@@ -1278,3 +1278,57 @@ The initial unoptimized Windows baseline failed at link time. The normal C++17 `
 The root `db.exe` matches the tested isolated executable (SHA-256 prefix `09F1287C88C5C998`). The previous executable is in `previous-db.exe`. To disable workers, clear `GRAPHVDB_WORKER_PORT` and restart the host. No snapshot format changes, package installations or cloud operations were required. Docker and WSL were unavailable. Linux execution remains unverified.
 
 **Next is 17a.** Verify a pinned Faiss CPU build with the required IVF-RaBitQ implementation. The scan fixture does not satisfy any real-backend release check.
+
+
+## IVF-RaBitQ verification
+
+PRD Step 17, implementation plan tasks 17a–17e and shared worker checks. Prerequisites 16f, 06c and 10f passed. Tested on Windows 11 AMD64 on 30 December 2026 from commit `38c606bfca7b08eaebd999e56a263418819e2851`. The Git tree before this tracker was `1a06cf74387ff3ec81816c666c42f398e30ada78`. Evidence below is local to `build/evidence/phase17/`. Untracked planning and interview files remain separate.
+
+| Task | Verified behavior |
+| --- | --- |
+| 17a | [Isolated worker](../../workers/ivfrabitq/README.md) with Python 3.12.5, faiss-cpu 1.16.1, NumPy 2.6.0 and one CPU thread. Inspected the actual IndexPreTransform, RandomRotationMatrix, flat L2 quantizer and residual IndexIVFRaBitQ with one database bit and four query bits. The three-row mapping fixture warned that two centers should have at least 78 training points. The 320-row and 10,000-row builds had no training warnings. |
+| 17b | Seed 17, 320 shuffled stable IDs, 768 dimensions, four lists. The serialized matrix equaled a separately initialized seeded rotation. Direct search on transformed coordinates matched raw worker IDs and squared scores. Build `3080017168-3744400471-104839235-215348162` returned identical scores, IDs and final distances after worker restart and explicit reopen. Reload took 44,397 µs. Changed rotation, truncated data, wrong training checksum, seed, dimension and foreign build were rejected. |
+| 17c | The shared loopback protocol preserves short lists and raw ranks. C++ maps unique rows and reranks candidates by Euclidean distance using the original vectors. IDs 101 and 42 returned distances 1 and 3. On the seeded fixture all four probes with 10 candidates reached 50% recall. Rescoring every row reached 100%. Invalid probes, candidate counts below k, unsupported metrics, filters, exclusions and replay failed explicitly. |
+| 17d | [Comparison](../../benchmark/ivfrabitq.py) and independent verification covered 8,700 measured searches. The table below includes every tested probe and shortlist setting. No compressed method met 95% mean recall@10. Keep existing defaults. |
+| 17e | [API](../../tests/ivfrabitq_api.py) and [Chrome](../../tests/ivfrabitq_browser.py) exercised the real worker. Collections used server capabilities and build IDs. Typed and stored queries, changing probes, four successful Compare rows, an incompatible build, disconnect, reopen and a stale write were checked. Missing Faiss left the native scan usable. The protocol regression also passed cancellation, late replies, duplicate IDs, invalid scores and concurrent write cases. |
+
+### Synthetic comparison
+
+Seed 202605, 10,000 float32 rows at 768 dimensions, Euclidean k = 10, 64 lists. Each configuration used 10 warm-ups and three passes over the same 100 held-out queries. Each method ran in a separate process in the order below. The runner checked available memory and scratch space against 1 GiB and 512 MiB, with a 600-second timeout per method. Timings describe this run on a shared Windows machine. Reference generation was outside the timers.
+
+| Probes | IVF-Flat recall | IVF-PQ recall at 10 / 50 / 100 candidates | RaBitQ recall at 10 / 50 / 100 candidates | RaBitQ p95 in ms at 10 / 50 / 100 |
+| --- | --- | --- | --- | --- |
+| 1 | 33.0% | 15.4 / 26.8 / 30.8% | 12.9 / 16.7 / 16.9% | 27.625 / 27.026 / 27.468 |
+| 4 | 80.5% | 25.8 / 54.8 / 66.0% | 23.8 / 40.9 / 46.0% | 27.135 / 26.720 / 27.892 |
+| 16 | 99.2% | 27.4 / 61.8 / 76.5% | 33.8 / 68.0 / 80.4% | 26.903 / 26.770 / 28.298 |
+| 64 | 100% | 27.4 / 62.1 / 76.9% | 34.0 / 69.3 / 82.7% | 28.436 / 29.040 / 30.183 |
+
+Brute Force matched the independent NumPy sort on every query. At 64 probes and 100 candidates RaBitQ recovered 34.0% in its first ten raw hits. Its full shortlist covered 82.7% and rescoring retained all those exact neighbors. Faiss search p95 was 2.465 ms. The 30.183 ms method p95 includes local communication, validation and rescoring. Brute Force p95 was 10.687 ms. At 64 probes IVF-Flat p95 was 14.601 ms and IVF-PQ with 100 candidates took 14.503 ms at p95.
+
+Native IVF-Flat and PQ used the same 1,024 distinct training rows and identical assignments. Faiss trained on all 10,000 rows. The partitions disagreed on whether 4,484,421 row pairs shared a list, independent of list numbering. These results compare complete configurations. They do not isolate the effect of the codec.
+
+| Process | Build ms | Total resident bytes | Host peak bytes through build | Export bytes |
+| --- | --- | --- | --- | --- |
+| Brute Force | No index | 40,706,048 | 41,668,608 | 0 |
+| IVF-Flat | 536.527 | 42,602,496 | 54,550,528 | 0 |
+| IVF-PQ with Flat | 2,374.352 | 45,158,400 | 54,566,912 | 0 |
+| IVF-RaBitQ with worker | 1,438.150 | 117,497,856 | 41,623,552 | 34,437,192 |
+
+The host retained 30,720,000 original coordinate bytes. RaBitQ used 960,000 sign bytes, 80,000 correction bytes and 80,000 internal ID bytes inside a 3,676,656-byte serialized index with rotation and trained state. PQ used 960,000 code bytes. The full RaBitQ export includes originals, the separate stable ID table and manifest. Warm reopen took 300.970 ms. The resident estimate adds host serving memory to 75,898,880 bytes measured across the worker and launcher after queries. The interpreter peaked at 161,538,048 bytes. Peaks were measured separately. No RAM saving or speedup is claimed.
+
+### Commands and recovery
+
+Final commands exited 0. Run from the repository root with MinGW g++ 16.1.0, C++17 and `-O2`. Here `$cpu` means `build/rabitq/Scripts/python.exe`. The isolated environment and launch instructions are in the worker README.
+
+| Command | Output |
+| --- | --- |
+| `python -X utf8 -u tests/phase00.py` | `offline-local.log`, fresh binaries under `build/evidence/phase00-vjifnxuv/`. Native, HTTP, snapshot, worker, reranker and offline document regressions passed with local doubles. |
+| `& $cpu tests/ivfrabitq_api.py db.exe` | `verified-api.log` includes the real worker, missing package, seeded transform, corruption and restart checks. |
+| `python tests/ivfrabitq_browser.py build/evidence/phase00-t1mngfwv/graphvdb.exe $cpu` | `rabit-chrome.log` and `ivfrabitq.png` beside the tested binary. |
+| `python -X utf8 -u tests/phase01.py --channel chrome` | `chrome.log`, local and static Chrome 159.0.8154.113 checks under `build/evidence/phase01-browser-hqss76tn/`. |
+| `npm test` and `python -X utf8 -u tests/phase05.py` | `npm.log` with 21 passes and `metrics.log` with 22,800 regression samples including replay. The previous ignored static build was restored. |
+| `& $cpu benchmark/ivfrabitq.py build/evidence/phase17/final` and the same command with `--verify` | `final.log`, `verified-metrics.log`, `final/summary.json`, per-method samples, query fingerprints, truth, settings and worker log. Use a fresh output directory to repeat the build. |
+
+Initial sandbox runs blocked loopback. The first benchmark harness used a signed JSON list count, which the unsigned input validator rejected. The corrected harness preserves the parsed type. An earlier memory sample measured only the Windows launcher. The final run counts its Python child too. Reproducing the rotation with the system thread count changed the matrix. The final test uses the worker's one-thread BLAS settings and checks exact matrix equality. Earlier logs remain in the evidence directory.
+
+The root `db.exe` matches the offline build with SHA-256 prefix `82C98A1780CC90D1`. The previous executable is in `previous-db.exe`. To disable the worker, clear its port and engine settings and restart the host. Linux and Docker execution remain unverified. Next is **18a** after 02a and 04d, beginning with the V1 pruning fixture.

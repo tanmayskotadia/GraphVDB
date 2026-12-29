@@ -13,14 +13,16 @@ inline void require(bool ok, const char* message = "Invalid worker response") {
 // Keep the host's expected manifest and mapping independent of worker-owned memory.
 struct Artifact {
     Json manifest;
+    Json artifact;
     std::vector<int> ids;
-    long long buildUs = 0;
+    long long buildUs = 0, reloadUs = -1;
     std::string id() const { return manifest.at("buildId"); }
     bool matches(const Data& data) const {
         return manifest.at("instanceId")==data.instanceId && manifest.at("revision")==data.revision;
     }
     size_t bytes() const {
-        return ids.size()*4*(1+manifest.at("dimension").get<size_t>()) + manifest.dump().size();
+        return ids.size()*4*(1+manifest.at("dimension").get<size_t>()) + manifest.dump().size()
+            + (artifact.is_null() ? 0 : artifact.at("serializedBytes").get<size_t>());
     }
 
     void validate(const fs::path& dir) const {

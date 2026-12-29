@@ -113,6 +113,13 @@ class LocalEngine {
             number(limits,"threads",1,1);
             number(limits,"memoryBytes");
             number(limits,"scratchBytes");
+            if (name=="ivfrabitq") {
+                require(next.at("exact")==false && next.at("settings").at("implementation")=="IndexIVFRaBitQ" &&
+                        next.at("settings").at("rotation")=="RandomRotationMatrix" &&
+                        number(next.at("settings"),"bits")==1, "Incompatible Faiss worker");
+                number(limits,"maxLists");
+                number(limits,"maxSeed");
+            }
             number(next,"freeBytes",0,UINT64_MAX);
             auto token=text(reply,"process");
             auto handle=text(reply,"active",true);
@@ -140,13 +147,22 @@ class LocalEngine {
         return it->second;
     }
 
+    static void storage(Json& row, const Artifact& a) {
+        row["indexBytes"]=a.bytes();
+        if (a.artifact.is_null()) return;
+        row["artifact"]=a.artifact;
+        row["nlist"]=a.manifest.at("nlist");
+        row["originalBytes"]=a.ids.size()*4*a.manifest.at("dimension").get<size_t>();
+        if (a.reloadUs>=0) row["reloadUs"]=a.reloadUs;
+    }
+
     Json describe(const Artifact& a,const Data& data) const {
         Json row=a.manifest;
         row["type"]=name;
         row["state"]=!a.matches(data)?"Stale":active==a.id()?"Ready":"Closed";
         row["loaded"]=active==a.id() && a.manifest.at("instanceId")==data.instanceId;
         row["buildUs"]=a.buildUs;
-        row["indexBytes"]=a.bytes();
+        storage(row,a);
         return row;
     }
 
@@ -161,7 +177,8 @@ class LocalEngine {
     }
 
     Json build(Collection& c,const Data& data,const Json& j) {
-        fields(j,{"type","op","instanceId","revision","metric","seed"});
+        fields(j,{"type","op","instanceId","revision","metric","seed","nlist"});
+        if (name!="ivfrabitq" && j.contains("nlist")) invalid("nlist","Only IVF supports nlist");
         auto metric=text(j,"metric");
         auto seed=j.contains("seed") ? number(j,"seed",0,UINT32_MAX) : HnswSettings{}.seed;
         if (metric!="euclidean") invalid("metric","Worker requires Euclidean distance");
@@ -176,6 +193,11 @@ class LocalEngine {
                      {"count",count},{"layout","float32-le"},{"idMapping","uint32-le"},
                      {"normalization","none-v1"},{"seed",seed},{"settings",caps.at("settings")},
                      {"version",caps.at("version")},{"runtime",caps.at("runtime")}};
+        if (name=="ivfrabitq") {
+            const auto& limits=caps.at("limits");
+            if (seed>number(limits,"maxSeed")) invalid("seed","Seed exceeds worker limit");
+            a->manifest["nlist"]=number(j,"nlist",1,std::min<uint64_t>(count,number(limits,"maxLists")));
+        }
         auto dir=root/id;
         {
             std::lock_guard<std::mutex> lock(state);
@@ -196,7 +218,22 @@ class LocalEngine {
             },Failure::KeepHandle);
             c.snapshot(&data);
             checked([&] {
-                exchange("build",{{"manifest",a->manifest}});
+                auto reply=exchange("build",{{"manifest",a->manifest}});
+                if (name=="ivfrabitq") {
+                    const auto& info=reply.at("artifact");
+                    fields(info,{"digest","rotationHash","partitionHash","serializedBytes","signBytes",
+                                 "auxiliaryBytes","idBytes","queryBits"});
+                    for (auto key:{"digest","rotationHash","partitionHash"})
+                        require(std::regex_match(text(info,key),std::regex("[0-9a-f]{64}")));
+                    auto file=dir/"index.faiss";
+                    const auto size=number(info,"serializedBytes",1,number(caps.at("limits"),"scratchBytes"));
+                    require(fs::is_regular_file(fs::symlink_status(file)) && fs::file_size(file)==size &&
+                            number(info,"signBytes")==count*((c.dimension+7)/8) &&
+                            number(info,"idBytes")==count*sizeof(int64_t) &&
+                            number(info,"auxiliaryBytes")+number(info,"signBytes")+number(info,"idBytes")<=size);
+                    number(info,"queryBits",0,8);
+                    a->artifact=info;
+                }
                 a->validate(dir);
                 return true;
             },Failure::KeepHandle);
@@ -232,7 +269,7 @@ public:
     const bool configured;
     LocalEngine(const std::string& engine,const std::string& endpoint,const std::string& ms,fs::path path)
         :port(positive(endpoint,65535)),timeout(positive(ms,60000)),root(std::move(path)),
-         name(engine=="fixture" || std::regex_match(engine,std::regex("cpu-[a-z0-9-]{1,32}")) ? engine : ""),
+         name(engine=="fixture" || engine=="ivfrabitq" || std::regex_match(engine,std::regex("cpu-[a-z0-9-]{1,32}")) ? engine : ""),
          configured(!endpoint.empty() && !name.empty()) {}
 
     bool handles(const std::string& algorithm) const { return !name.empty() && algorithm==name; }
@@ -241,6 +278,10 @@ public:
         Json result={{"engine",name},{"label",name},{"state","Unavailable"},{"timeoutMs",timeout},
                      {"configured",configured},{"lastError","No local worker configured"}};
         if (!configured) return result;
+        if (name=="ivfrabitq") {
+            result["ivf"]=true;
+            result["shortlistFactor"]=pq::shortlistFactor;
+        }
         std::unique_lock<std::mutex> guard(lane,std::try_to_lock);
         if (!guard) {
             std::lock_guard<std::mutex> lock(state);
@@ -296,6 +337,7 @@ public:
         auto guard=acquire();
         auto a=find(c,*data,id,op=="close");
         if (op=="close" && id!=active) throw Error(409,"build_unavailable","buildId","Worker index is closed");
+        auto start=Clock::now();
         if (op=="open") {
             refresh();
             checkSize(data->rows.size(),c.dimension);
@@ -307,14 +349,24 @@ public:
             },Failure::KeepHandle);
             c.snapshot(&expected);
         }
-        checked([&]{ return exchange(op,{{"manifest",a->manifest}}); });
+        checked([&]{
+            Json request={{"manifest",a->manifest}};
+            if (op=="open" && !a->artifact.is_null()) request["artifact"]=a->artifact;
+            auto reply=exchange(op,request);
+            if (request.contains("artifact"))
+                require(reply.at("artifact")==a->artifact,"Worker artifact changed");
+            return true;
+        });
         {
             std::lock_guard<std::mutex> lock(state);
             active.clear();
         }
         c.publishIfCurrent(expected,[&]{
             std::lock_guard<std::mutex> lock(state);
-            if (op=="open") active=id;
+            if (op=="open") {
+                active=id;
+                a->reloadUs=elapsed(start);
+            }
         });
         lastError.clear();
         return describe(*a,*data);
@@ -330,7 +382,11 @@ public:
         auto a=find(c,read.data(),method.buildId);
         if (active!=a->id()) throw Error(409,"build_unavailable","buildId","Reopen the worker index first.");
         checkSize(a->ids.size(),read.vector().size());
-        if (!candidates) candidates=read.k;
+        const bool ivf=name=="ivfrabitq";
+        if (ivf && (method.nprobe<1 || method.nprobe>a->manifest.at("nlist").get<int>()))
+            invalid("nprobe","nprobe must be between 1 and nlist");
+        if (!candidates) candidates=ivf ? std::min<int>(read.k*pq::shortlistFactor,
+            number(caps.at("limits"),"maxCandidates")) : read.k;
         if (candidates<read.k || size_t(candidates)>number(caps.at("limits"),"maxCandidates"))
             invalid("candidateCount","Worker candidate count must cover k and fit the advertised limit");
         c.snapshot(&read.data());
@@ -339,15 +395,19 @@ public:
             Json request={{"manifest",a->manifest},{"vector",read.vector()},
                           {"k",read.k},{"candidateCount",candidates}};
             if (name=="fixture") request["scoreBits"]=std::numeric_limits<Score>::digits;
+            if (ivf) request["nprobe"]=method.nprobe;
             auto reply=exchange("search",std::move(request));
             auto roundTrip=elapsed(start);
             fields(reply,{"v","op","engine","process","requestId","manifest","status",
-                          "scoreKind","rows","scores","backendUs"});
+                          "scoreKind","rows","scores","backendUs","nprobe"});
+            require(ivf ? number(reply,"nprobe")==size_t(method.nprobe) : !reply.contains("nprobe"));
             const auto& rows=reply.at("rows");
             const auto& scores=reply.at("scores");
             auto backend=number(reply,"backendUs",0,roundTrip);
+            const auto limit=std::min(size_t(candidates),a->ids.size());
+            const bool partial=ivf && method.nprobe<a->manifest.at("nlist").get<int>();
             require(reply.at("scoreKind")==caps.at("scoreKind") && rows.is_array() && scores.is_array() &&
-                    rows.size()==scores.size() && rows.size()==std::min(size_t(candidates),a->ids.size()));
+                    rows.size()==scores.size() && (partial ? rows.size()<=limit : rows.size()==limit));
             Answer out;
             std::unordered_set<int> seen;
             std::vector<int> order;
@@ -373,10 +433,18 @@ public:
             result.buildId=a->id();
             out.details={{"collectionId",c.id},{"exact",exact},
                          {"version",a->manifest.at("version")},{"settings",a->manifest.at("settings")},
-                         {"seed",a->manifest.at("seed")},{"indexBytes",a->bytes()},{"buildUs",a->buildUs},
+                         {"seed",a->manifest.at("seed")},{"buildUs",a->buildUs},
                          {"candidateCount",candidates},{"rawIds",order},{"rawScores",scores},
                          {"scoreKind",reply.at("scoreKind")},{"rescored",order.size()},
                          {"backendUs",backend},{"roundTripUs",roundTrip},{"overheadUs",result.us-backend}};
+            storage(out.details,*a);
+            if (ivf) {
+                out.details["nprobe"]=method.nprobe;
+                size_t covered=0;
+                for (auto hit:reference.hits) covered+=seen.count(hit.second);
+                out.details["candidateRecall"]=reference.hits.empty() ? Json(nullptr) :
+                    Json(double(covered)/reference.hits.size());
+            }
             return out;
         });
         c.snapshot(&read.data());
