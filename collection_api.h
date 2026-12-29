@@ -129,6 +129,21 @@ inline Json pqDetails(const Index& index) {
             {"readFailures",index.disk ? index.disk->failureCount():0}};
 }
 
+inline Json vamanaSettings(const VamanaSettings& s) {
+    return {{"R",s.degree},{"constructionList",s.constructionList},{"alpha",s.alpha}};
+}
+
+inline Json vamanaSummary(const Vamana& graph) {
+    auto info=vamanaSettings(graph.config);
+    info.update({{"entryId",graph.entryId() ? Json(graph.entryId()) : Json(nullptr)},
+                 {"seed",graph.trainingSeed},{"effectiveR",graph.degree()},
+                 {"effectiveConstructionList",graph.constructionList()},{"passes",Json::array()}});
+    for (const auto& pass:graph.passes())
+        info["passes"].push_back({{"alpha",pass.alpha},{"reached",pass.reached},{"edges",pass.edges},
+                                  {"maxDegree",pass.maxDegree},{"reversePrunes",pass.reversePrunes}});
+    return info;
+}
+
 inline Json describeBuild(const Build& b) {
     const char* state = b.state == State::Ready ? "Ready" : b.state == State::Building ?
                         "Building" : b.state == State::Stale ? "Stale" : "Failed";
@@ -139,6 +154,8 @@ inline Json describeBuild(const Build& b) {
         out["M"] = b.spec.settings.M;
         out["efConstruction"] = b.spec.settings.efConstruction;
     }
+    if (b.spec.type=="vamana")
+        out.update(b.index ? vamanaSummary(*b.index->vamana) : vamanaSettings(b.spec.vamana));
     if (b.spec.type == "ivfflat") {
         out["nlist"] = b.spec.nlist;
         if (b.index) out.update(ivfSummary(*b.index->ivf));
@@ -172,6 +189,10 @@ inline Method readMethod(const Json& j) {
     if (j.contains("shortlist")) {
         if (m.algorithm!="ivfpq") invalid("shortlist","Only IVF-PQ supports a shortlist");
         m.shortlist=int(number(j,"shortlist"));
+    }
+    if (j.contains("searchList")) {
+        if (m.algorithm!="vamana") invalid("searchList","Only Vamana accepts searchList");
+        m.searchList=int(number(j,"searchList"));
     }
     return m;
 }
@@ -214,6 +235,17 @@ inline Json ranked(const Read& read, const Method& method, const Ranking& result
         row["allEligibleScored"]=result.rescored==read.eligibleCount();
         row["distanceEvaluations"]=result.rescored+(result.probes.scanned.empty()?0:result.pqBuild->compressed->codebook().centers.size());
         if (trace) row["centers"]=result.pqBuild->compressed->codebook().centers;
+    }
+    if (result.vamanaBuild) {
+        row["vamana"]=vamanaSummary(*result.vamanaBuild->vamana);
+        row["buildUs"]=result.buildUs;
+        row["exact"]=!read.eligibleCount();
+        row["searchList"]=method.searchList;
+        row["effectiveSearchList"]=std::max(method.searchList,read.k);
+        row["visitedIds"]=result.walk.visited;
+        row["edgesExamined"]=result.walk.edges;
+        row["distanceEvaluations"]=result.walk.scored;
+        row["stopReason"]=result.walk.stop;
     }
     if (result.breadth) {
         row["effectiveEfSearch"] = result.breadth;
@@ -262,7 +294,7 @@ inline Json workerRow(workers::LocalEngine& engine, const Collection& c, const R
 inline Json query(Collection& c, const Version& expected, const Json& j, bool compare, workers::LocalEngine& engine) {
     if (compare) fields(j, {"instanceId","revision","metric","k","vector","sourceId","excludeId","filter","methods"});
     else fields(j, {"instanceId","revision","metric","k","vector","sourceId","excludeId","filter",
-                    "algorithm","buildId","efSearch","nprobe","shortlist","candidateCount","trace","traceLimit"});
+                    "algorithm","buildId","efSearch","searchList","nprobe","shortlist","candidateCount","trace","traceLimit"});
     if (j.contains("sourceId") == j.contains("vector")) invalid("vector","Choose one of vector or sourceId");
     std::optional<std::string> category;
     if (j.contains("filter")) {
@@ -284,7 +316,8 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
         if (j.contains("candidateCount")) invalid("candidateCount","Only workers accept candidateCount");
         auto result = read.run(m);
         std::optional<Ranking> reference;
-        if (result.ivfBuild || result.pqBuild || (category && m.algorithm=="hnsw")) reference = read.run({"bruteforce",{}});
+        if (result.ivfBuild || result.pqBuild || result.vamanaBuild || (category && m.algorithm=="hnsw"))
+            reference = read.run({"bruteforce",{}});
         std::optional<SearchTrace> trace;
         auto row = ranked(read,m,result,reference ? &*reference : category ? &result : nullptr,
                           record ? &trace.emplace(limit) : nullptr);
@@ -310,7 +343,7 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
             hasWorker=true;
             method.algorithm=engine.name;
         } else {
-            fields(item, {"algorithm","buildId","efSearch","nprobe","shortlist"});
+            fields(item, {"algorithm","buildId","efSearch","searchList","nprobe","shortlist"});
             method=readMethod(item);
         }
         if (method.algorithm=="ivfflat") { flat=requested.size(); ++flatCount; }
@@ -349,7 +382,7 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
             // Settings can be valid JSON but incompatible with a particular
             // pinned build. Keep the successful rows in the same comparison.
             if (!engine.handles(method.algorithm) && e.status!=409 && e.code!="compact_read" && e.field!="buildId" &&
-                e.field!="nprobe" && e.field!="shortlist" && e.field!="metric") throw;
+                e.field!="nprobe" && e.field!="shortlist" && e.field!="searchList" && e.field!="metric") throw;
             auto row = errorBody(e);
             row["algorithm"] = method.algorithm;
             row["status"] = "error";
@@ -409,6 +442,12 @@ inline Json dispatch(Registry& registry, snapshots::Store& store, workers::Local
             Json list = Json::array();
             for (auto c : registry.list()) list.push_back(describe(*c, *c->snapshot()));
             auto result = capabilities();
+            result["algorithms"].push_back("vamana");
+            result["indexTypes"].push_back("vamana");
+            auto& graph=result["vamana"]=vamanaSettings({});
+            graph.update({{"label","Vamana"},{"metrics",{"euclidean"}},{"experimental",true},
+                          {"maxDegree",VamanaSettings::maxDegree},{"maxList",VamanaSettings::maxList},
+                          {"searchList",VamanaSettings::defaultSearchList}});
             result["algorithms"].push_back("ivfpq");
             result["indexTypes"].push_back("ivfpq");
             result["ivfpq"]={{"label","IVF-PQ"},{"metrics",{"euclidean"}},{"experimental",true},
@@ -451,9 +490,20 @@ inline Json dispatch(Registry& registry, snapshots::Store& store, workers::Local
     auto expected = expectedVersion(j);
     if (action == "indexes") {
         if (engine.handles(text(j,"type"))) return engine.index(*c,expected,j);
-        fields(j, {"instanceId","revision","metric","type","seed","M","efConstruction","nlist","groups","compact"});
+        fields(j, {"instanceId","revision","metric","type","seed","M","efConstruction","nlist","groups","compact",
+                   "R","constructionList","alpha"});
         BuildSpec spec{text(j,"type"), text(j,"metric"), {}};
         if (j.contains("seed")) spec.settings.seed = std::uint32_t(number(j,"seed",0,UINT32_MAX));
+        if (spec.type=="vamana") {
+            if (j.contains("R")) spec.vamana.degree=int(number(j,"R",1,VamanaSettings::maxDegree));
+            if (j.contains("constructionList"))
+                spec.vamana.constructionList=int(number(j,"constructionList",1,VamanaSettings::maxList));
+            if (j.contains("alpha")) {
+                if (!j.at("alpha").is_number()) invalid("alpha","Alpha must be numeric");
+                spec.vamana.alpha=j.at("alpha").get<double>();
+            }
+        } else if (j.contains("R") || j.contains("constructionList") || j.contains("alpha"))
+            invalid("type","Vamana settings require Vamana");
         if (spec.type=="ivfflat" || spec.type=="ivfpq") spec.nlist=int(number(j,"nlist"));
         else if (j.contains("nlist")) invalid("nlist","Only IVF supports nlist");
         if (spec.type=="ivfpq") {

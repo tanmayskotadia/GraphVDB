@@ -648,6 +648,21 @@ summary:hover { color:var(--text); }
           </div>
           <label>Seed<input type="number" id="cSeed" min="0"></label>
         </details>
+        <div id="cVamana" hidden>
+          <label>Query list size<input id="cSearchList" type="number" min="1" required></label>
+          <details>
+            <summary>Build settings</summary>
+            <div class="c-row">
+              <label>Degree (R)<input id="cDegree" type="number" min="1" required></label>
+              <label>Construction list<input id="cBuildList" type="number" min="1" required></label>
+            </div>
+            <div class="c-row">
+              <label>Pruning factor (α)<input id="cAlpha" type="number" min="1" step="any" required></label>
+              <label>Seed<input id="cVamanaSeed" type="number" min="0" required></label>
+            </div>
+          </details>
+          <div class="hint">In-memory graph. Change the query list size without rebuilding.</div>
+        </div>
         <div id="cWorker" hidden>
           <div class="hint" id="cWorkerState" role="status"></div>
           <details id="cWorkerDetails"><summary>CPU worker details</summary><div class="hint" id="cWorkerInfo"></div></details>
@@ -972,6 +987,20 @@ function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame) {
   ctx.textAlign='left';
   ctx.fillText('PC2',pad-9,pad-15);
   const labels=new Map();
+  if (frame?.edges?.length) {
+    const coords=new Map(pcaPoints.map(pt=>[pt.item.id,pixel(pt)]));
+    for (const edge of frame.edges) {
+      const a=coords.get(edge.id), b=coords.get(edge.child);
+      if (!a || !b) continue;
+      const active=edge===frame.edges.at(-1);
+      ctx.strokeStyle=active?'#ffb74d':'rgba(140,167,199,.25)';
+      ctx.lineWidth=active?2:1;
+      ctx.beginPath();
+      ctx.moveTo(...a);
+      ctx.lineTo(...b);
+      ctx.stroke();
+    }
+  }
   const showLabels=canvas===sc && !frame && el('labels').checked;
   for (const pt of pcaPoints) {
     const [cx,cy]=pixel(pt);
@@ -1116,9 +1145,9 @@ function clearReplay(panel) {
 function decisionText(e) {
   const parts=[e.type];
   if (e.layer!=null) parts.push('layer '+e.layer);
-  if (e.breadth) parts.push('breadth '+e.breadth);
+  if (e.breadth && e.type!=='edge') parts.push('breadth '+e.breadth);
   if (e.list!=null) parts.push('list '+e.list);
-  if (e.id) parts.push('ID '+e.id);
+  if (e.id) parts.push('ID '+e.id+(e.type==='edge'?' \u2192 ID '+e.child:''));
   if (e.axis!=null) parts.push('axis '+e.axis, e.side+(e.child?' to ID '+e.child:''));
   if (e.distance!=null) parts.push((e.list!=null && !e.id?'routing distance ':'distance ')+formatDistance(e.distance));
   if (e.bound!=null) parts.push('bound '+formatDistance(e.bound));
@@ -1130,6 +1159,7 @@ function decisionText(e) {
 // Fold a bounded prefix, so moving backwards cannot leave a later candidate behind.
 function replayState(events,position) {
   const best=[], visited=new Set(), selected=new Set(), skipped=new Set(), queue=new Set();
+  const edges=[];
   let scored=0;
   for (let i=0;i<position;i++) {
     const e=events[i];
@@ -1137,6 +1167,8 @@ function replayState(events,position) {
     if (e.displaced) best.pop();
     if (e.rank) best.splice(e.rank-1,0,e.id);
     if (e.type==='select') selected.add(e.list);
+    if (e.type==='edge') edges.push(e);
+    if (e.type==='expand' && e.layer==null) visited.add(e.id);
     if (e.type==='skip' && e.list!=null) skipped.add(e.list);
     if (e.layer!=null) {
       if (e.type==='entry') queue.clear();
@@ -1146,7 +1178,7 @@ function replayState(events,position) {
       if (e.type==='stop') queue.clear();
     }
   }
-  return {best,visited,selected,skipped,queue,scored};
+  return {best,visited,selected,skipped,queue,scored,edges};
 }
 
 async function checkReplay(row,collection) {
@@ -1193,6 +1225,7 @@ function showReplay(row,collection=null) {
   const hint=panel.querySelector('.hint');
   hint.textContent='White ring · current ID';
   if (method==='hnsw') hint.append('   /   Blue rings · visited');
+  if (row.vamana) hint.append('   /   Blue rings · expanded   /   Orange line · latest edge');
   if (method==='kdtree') hint.append('   /   Orange ring · branch root. Axes refer to original coordinates.');
   if (centers.length) hint.append('   /   Squares · routing centers. Green · selected.');
   for (const miss of trace.misses || []) hint.append(' Missed ID '+miss.id+' in list '+miss.list+'.');
@@ -1215,6 +1248,7 @@ function showReplay(row,collection=null) {
     const ids=values=>Array.from(values).join(', ') || '—';
     const summary=[next+' / '+events.length, active?.textContent || 'Ready'];
     if (method==='hnsw') summary.push('Visited '+ids(state.visited),'Queued '+ids(state.queue));
+    else if (row.vamana) summary.push('Expanded '+ids(state.visited),'Best IDs '+ids(state.best));
     else summary.push(state.scored+' scored','Best IDs '+ids(state.best));
     if (centers.length) summary.push('Selected '+ids(state.selected),'Skipped '+ids(state.skipped));
     if (done) summary.splice(2,0,'Final IDs '+ids(finalIds));
@@ -2505,6 +2539,7 @@ function methodMode() {
   el('cIvfHint').textContent=ivf?.unsupported || '';
   el('cBuild').hidden=!catalog.indexTypes.includes(method);
   el('cBreadth').hidden=el('cGraphOptions').hidden=method!=='hnsw';
+  el('cVamana').hidden=method!=='vamana';
   workerMode(method);
 }
 function resetEditor() {
@@ -2519,6 +2554,18 @@ function loadGraphSettings(indexes,metric) {
   el('cM').value=graph?.M ?? defaults.M;
   el('cConstruction').value=graph?.efConstruction ?? defaults.efConstruction;
   el('cSeed').value=graph?.seed ?? catalog.defaultSeed;
+  const config=catalog.vamana;
+  if (config) {
+    const active=indexes.findLast(b=>b.type==='vamana' && b.metric===metric && b.state==='Ready');
+    el('cDegree').max=config.maxDegree;
+    el('cBuildList').max=el('cSearchList').max=config.maxList;
+    el('cVamanaSeed').max=catalog.maxSeed;
+    el('cDegree').value=active?.R ?? config.R;
+    el('cBuildList').value=active?.constructionList ?? config.constructionList;
+    el('cAlpha').value=active?.alpha ?? config.alpha;
+    el('cVamanaSeed').value=active?.seed ?? catalog.defaultSeed;
+    el('cSearchList').value=config.searchList;
+  }
 }
 
 function loadIvfSettings(view,state,metric) {
@@ -2627,6 +2674,11 @@ function showIndexes(view,state) {
       +(b.type==='ivfflat'?` · ${b.nlist} lists · seed ${b.seed}`:'')
       +(b.message?' \u00b7 '+b.message:'')+' \u00b7 '+b.buildId;
     if (b.listSizes) line.append(' · sizes '+b.listSizes.join(', ')+' · '+b.stopReason);
+    if (b.type==='vamana') {
+      line.append(' · R '+b.R+' · construction list '+b.constructionList+' · α '+b.alpha+' · seed '+b.seed);
+      if (b.entryId) line.append(' · entry ID '+b.entryId+' · max degree '+b.passes.at(-1).maxDegree+
+        ' · '+b.passes.at(-1).edges+' directed edges');
+    }
     if (b.type==='ivfpq') {
       line.append(' · '+b.groups+' groups · '+b.nlist+' lists · seed '+b.seed+(b.compact?' · Disk':' · Memory'));
       if (b.codeBytes!=null) line.append(' · '+b.codeBytes.toLocaleString()+' code bytes');
@@ -2799,10 +2851,18 @@ function graphSettings() {
   return {M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),seed:Number(valueOf('cSeed'))};
 }
 
+function vamanaSettings() {
+  if (!['cDegree','cBuildList','cAlpha','cVamanaSeed'].every(id=>el(id).checkValidity()))
+    throw new Error('Check the graph degree, construction list, pruning factor and seed.');
+  return {R:Number(valueOf('cDegree')),constructionList:Number(valueOf('cBuildList')),
+    alpha:Number(valueOf('cAlpha')),seed:Number(valueOf('cVamanaSeed'))};
+}
+
 async function buildIndex() {
   const type=valueOf('cMethod');
   collectionMessage('Building '+methodName(catalog,type)+'…');
   const body={...collectionVersion(),type,metric:valueOf('cMetric')};
+  if (type==='vamana') Object.assign(body,vamanaSettings());
   if (type==='hnsw') {
     Object.assign(body,graphSettings());
   }
@@ -2852,6 +2912,13 @@ async function queryCollection(compare) {
       }
       if (valueOf('cCandidates')) request.candidateCount=Number(valueOf('cCandidates'));
       return request;
+    }
+    if (algorithm==='vamana') {
+      if (!el('cSearchList').checkValidity()) throw new Error('Enter a valid query list size.');
+      const settings=vamanaSettings();
+      const match=currentCollection.indexes.findLast(b=>b.type===algorithm && b.metric===body.metric &&
+        b.state==='Ready' && Object.entries(settings).every(([key,value])=>b[key]===value));
+      return {algorithm,buildId:requireBuild(match),searchList:Number(valueOf('cSearchList'))};
     }
     if (algorithm==='hnsw') {
       if (!valueOf('cEf') || !el('cEf').checkValidity()) throw new Error('Enter a valid efSearch.');
@@ -2977,6 +3044,15 @@ async function queryCollection(compare) {
         if (row.replayBytesRead) model.append(' · '+row.replayBytesRead.toLocaleString()+' extra bytes for replay');
         details.append(model);
         line.append(info,details);
+      } else if (row.vamana) {
+        const details=document.createElement('details'), summary=document.createElement('summary');
+        summary.textContent=[row.stopReason,row.visitedIds.length+' expanded',row.edgesExamined+' edges examined',
+          'Query list '+row.effectiveSearchList].join(' · ');
+        const graph=row.vamana;
+        details.append(summary,'Build '+row.buildId+' · R '+graph.effectiveR+' · construction list '+
+          graph.effectiveConstructionList+' · α '+graph.alpha+' · seed '+graph.seed+
+          ' · Visited IDs '+(row.visitedIds.join(', ') || '—'));
+        line.append(details);
       } else if (row.listsScanned) line.append(ivfReport(row));
       else if (row.buildId) {
         const build=document.createElement('div');

@@ -9,6 +9,7 @@
 !collection_data.h
 !compact.h
 !ivfpq.h
+!vamana.h
 !snapshots.h
 !collection_api.h
 !json.hpp

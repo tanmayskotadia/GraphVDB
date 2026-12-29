@@ -24,7 +24,7 @@ def build(folder):
     libs = ["-lpsapi"] if os.name == "nt" else ["-pthread"]
     binary = folder / ("runner.exe" if os.name == "nt" else "runner")
     subprocess.run(["g++", *flags, "benchmark/runner.cpp", "-o", binary, *libs], cwd=ROOT, check=True)
-    sources = ["collections.h", "collection_data.h", "compact.h", "ivfpq.h", "vector_engine.h", "json.hpp", "demo.json",
+    sources = ["collections.h", "collection_data.h", "compact.h", "ivfpq.h", "vamana.h", "vector_engine.h", "json.hpp", "demo.json",
                "benchmark/runner.cpp", "benchmark/points.h", "benchmark/reference.h", "benchmark/memory.h",
                "benchmark/run.py", "benchmark/workload.py"]
     try:

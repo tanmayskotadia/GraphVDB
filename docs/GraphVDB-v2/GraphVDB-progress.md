@@ -2,7 +2,7 @@
 
 Use this file to resume work. Links to the [PRD](GraphVDB-PRD-v2.md) and [implementation plan](GraphVDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
 
-**17a–17e passed on Windows.** The [Faiss CPU comparison](#ivf-rabitq-verification) reached 82.7% mean recall@10 on synthetic data. IVF-RaBitQ remains optional. Next is **18a**. R4 and Linux container verification remain open.
+**18a–18e passed on Windows.** The [in-memory Vamana tests](#vamana-verification) measured 91.9% recall@10 at query list size 10 and 100% at size 64 on 10,000 synthetic vectors. Next is **18f**. R4 and Linux container verification remain open.
 
 [Grounded answers and R3](#grounded-answer-review) passed on Windows. General Ask AI remains the default. IVF-PQ remains experimental.
 
@@ -229,11 +229,11 @@ PRD [18](GraphVDB-PRD-v2.md#section21) and plan [page 30](GraphVDB-Implementatio
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [18a](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Check robust pruning | 02a, 04d | Not run | — |
-| [18b](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Explore the initial graph | 18a | Not run | — |
-| [18c](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Build and validate Vamana | 18b | Not run | — |
-| [18d](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Expose the native graph | 18c | Not run | — |
-| [18e](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Compare with the exact scan | 18d | Not run | — |
+| [18a](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Check robust pruning | 02a, 04d | Pass | [18a](#vamana-verification) |
+| [18b](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Explore the initial graph | 18a | Pass | [18b](#vamana-verification) |
+| [18c](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Build and validate Vamana | 18b | Pass | [18c](#vamana-verification) |
+| [18d](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Expose the native graph | 18c | Pass | [18d](#vamana-verification) |
+| [18e](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Compare with the exact scan | 18d | Pass | [18e](#vamana-verification) |
 | [18f](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Verify SSD and runtime support | 16f | Not run | — |
 | [18g](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Build the disk index | 18f | Not run | — |
 | [18h](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Serve and measure SSD reads | 18g | Not run | — |
@@ -1332,3 +1332,37 @@ Final commands exited 0. Run from the repository root with MinGW g++ 16.1.0, C++
 Initial sandbox runs blocked loopback. The first benchmark harness used a signed JSON list count, which the unsigned input validator rejected. The corrected harness preserves the parsed type. An earlier memory sample measured only the Windows launcher. The final run counts its Python child too. Reproducing the rotation with the system thread count changed the matrix. The final test uses the worker's one-thread BLAS settings and checks exact matrix equality. Earlier logs remain in the evidence directory.
 
 The root `db.exe` matches the offline build with SHA-256 prefix `82C98A1780CC90D1`. The previous executable is in `previous-db.exe`. To disable the worker, clear its port and engine settings and restart the host. Linux and Docker execution remain unverified. Next is **18a** after 02a and 04d, beginning with the V1 pruning fixture.
+
+## Vamana verification
+
+PRD Step 18 and plan tasks 18a–18e cover the native in-memory Euclidean graph. Prerequisites 02a and 04d passed. Tested on Windows 11 AMD64 on 30 December 2026 with MinGW GCC 16.1.0, Python 3.12.5 and Chrome 159. Base commit `e40f314b1695215c25718c1dda1799e839dbb7c6`, source tree before the tracker update `8342266d7b4c3adc9a5dad8e442ec8fbf01c4ebb`. Local evidence is under `build/evidence/phase18a/`.
+
+| Task | Verified behavior |
+| --- | --- |
+| 18a | [Robust pruning](../../vamana.h) merges current links and candidates, removing self and duplicates. V1 at 0 selected ID 42 at 1 first. At α = 1 it discarded ID 7 at 10 because 9 ≤ 10. At α = 1.2 it kept both because 10.8 > 10. Inclusive equality, empty input, existing links only, degree one and ascending ID ties passed. |
+| 18b | On the [five-point chain](../../tests/vamana_tests.cpp), query 1 with list size 1 expanded only 42. Size 5 expanded 42, 7, 101, 9, 5 in order and reached ID 5 at distance zero. Eight directed edges were examined, with five scores and no repeat expansions. Trace order matched the actual walk. |
+| 18c | Seeded initial links and two shuffled passes use the nearest point to the centroid, expanded candidates and reverse links. Each pass checks degree, valid targets, duplicates, self links and reachability. With degree 1 and seed 42 the three-point fixture failed on pass 1 with missing ID 91. The previous ready graph stayed available. A build finishing after an edit was stale. |
+| 18d | [API](../../tests/vamana_api.py) and [Chrome](../../tests/vamana_browser.py) verified settings from the server, ordered hits, real edge events, early stopping, filters, exclusions, bounded replay and comparison. Seed 83 on IDs 10 through 70 by tens gave entry 40, degree 2, effective construction list 7 of 8, and 12 then 14 edges at α = 1 and 1.35. List size 1 expanded 40, 50, 60, 70 and size 7 expanded all seven with the same build ID. Deletion invalidated the graph and rebuilding excluded 70 from visits and hits. Reopening the pre-deletion snapshot restored its recipe, traversal and results with a fresh build ID. |
+| 18e | Empty, singleton, tied centroid and clustered inputs passed. Repeated builds on this toolchain reproduced the entry point and every adjacency list. Query scores and recall used the independent [full-sort reference](../../benchmark/reference.h). Full traversal matched the exact ordered IDs on both smaller datasets. |
+
+### Clustered Euclidean results
+
+Four synthetic clusters, seed 1805, R = 32, construction list 64 and two passes. Each pass reached every node. The pass columns show directed edges, maximum degree and reverse-link prunes in that order. Recall@10 counts matching IDs over separately generated queries on the same graph.
+
+| Rows × dimensions | Queries | Entry ID | Build (ms) | α = 1 | α = 1.2 | List 10 | List 64 |
+| --- | ---: | ---: | ---: | --- | --- | ---: | ---: |
+| 512 × 16 | 100 | 9 | 104.756 | 4,515 / 23 / 417 | 12,559 / 32 / 327 | 999/1,000 | 1,000/1,000 |
+| 128 × 768 | 10 | 125 | 371.714 | 1,454 / 22 / 109 | 4,096 / 32 / 742 | 96/100 | 100/100 |
+| 10,000 × 16 | 100 | 6,227 | 7,668.236 | 167,110 / 32 / 5,033 | 303,830 / 32 / 66,936 | 919/1,000 | 1,000/1,000 |
+
+On 10,000 rows the larger query list increased mean expansions from 15.42 to 69.25. The observed full recall applies to these samples only. Vamana remains approximate.
+
+### Reproduction and regression checks
+
+- `g++ -std=c++17 -O2 -Wall -Wextra tests/vamana_tests.cpp -o build/evidence/phase18a/vamana.exe` followed by `build/evidence/phase18a/vamana.exe --large` passed. See `native.log` for the measured runs.
+- `python tests/phase00.py` passed in `build/evidence/phase00-0o9p27e0/`, including native and HTTP tests. The focused API rerun passed after supplying the required category and metadata in the edit fixture. See `offline.log` and `api-recheck.log`.
+- `python tests/phase01.py --channel chrome` passed local and static checks. The focused replay check passed after simplifying edge labels. The final page rerun with the same binaries also passed in `build/evidence/phase01-browser-gq5ldv42/`. See `chrome.log`, `chrome-final.log`, `browser-recheck.log` and `vamana.png`.
+- `npm test` passed 21/21. `python tests/phase05.py` passed the metric and benchmark regressions. The real Faiss CPU worker API and Chrome tests passed against the updated host. See `npm.log`, `metrics.log`, `faiss-api.log` and `faiss-browser.log`.
+- The Docker build input list and ignore rules include `vamana.h`. Linux and Docker execution remain unverified. Local `db.exe` matches the tested build with SHA-256 prefix `F31A6BF94F1263E6`. The previous binary is in `previous-db.exe`. Source hashes are in `fingerprints.csv`.
+
+R4 remains in progress. Next is **18f** for the separate SSD implementation.

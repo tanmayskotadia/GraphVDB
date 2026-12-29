@@ -131,6 +131,13 @@ inline Bytes encode(const Collection& c, const View& view, const std::vector<Bui
         w.u32(IVFFlat::sampleLimit); w.u32(IVFFlat::maxIterations);
         if (spec.type=="ivfpq") {
             w.u32(pq::Model::format); w.u32(spec.groups); w.u32(spec.compact);
+        } else if (spec.type=="vamana") {
+            w.u32(spec.vamana.degree);
+            w.u32(spec.vamana.constructionList);
+            std::uint64_t bits;
+            static_assert(sizeof(bits)==sizeof(double) && std::numeric_limits<double>::is_iec559);
+            std::memcpy(&bits,&spec.vamana.alpha,sizeof(bits));
+            w.u64(bits);
         }
     }
     w.put(8,w.bytes.size()-prefix);
@@ -200,6 +207,11 @@ inline Prepared decode(const Bytes& bytes, const std::string& handle) {
             auto compact=r.u32();
             require(compact<=1,"Invalid compact flag");
             spec.compact=compact!=0;
+        } else if (spec.type=="vamana") {
+            spec.vamana.degree=int(r.u32());
+            spec.vamana.constructionList=int(r.u32());
+            auto bits=r.u64();
+            std::memcpy(&spec.vamana.alpha,&bits,sizeof(bits));
         }
         for (const auto& task:out.tasks) require(!task.spec.matches(spec),"Duplicate index recipe");
         out.tasks.push_back(out.collection->beginBuild(*revision,spec));
