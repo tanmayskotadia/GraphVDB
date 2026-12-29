@@ -24,6 +24,8 @@ Use `GET /collections` for capabilities and `GET /collections/{id}/indexes` for 
 
 The manifest pins collection and build identity, settings, normalization, runtime, layout and CRC-32 checksums. Files are little-endian float32 rows and uint32 IDs in insertion order. The host validates files before dispatch and again before publication. A worker restart never selects a directory by recency.
 
+Fixture 1.1 uses the host's `scoreBits` value to resolve near ties at the candidate cutoff. It rounds distances at the host's precision and breaks ties by stable ID. This keeps the shortlist within the requested candidate count. Rebuild any fixture 1.0 index after upgrading.
+
 Search and Compare require the algorithm and build ID. The host maps raw row offsets back to live IDs and recomputes distances from originals. `backendUs` measures candidate selection, `roundTripUs` includes the local request and response, and `latencyUs` includes validation and rescoring. `overheadUs` is total method time minus candidate selection. Exact reference generation is outside that interval. Client time covers the entire browser request and response parsing, including all methods in Compare.
 
 Run `python tests/worker_api.py path/to/server` and `python tests/worker_browser.py path/to/server --channel chrome` for disposable checks. The fault controls exist only in the test subclass.

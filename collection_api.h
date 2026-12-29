@@ -303,15 +303,15 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
     size_t flat=0, compressed=0, flatCount=0, pqCount=0;
     bool hasWorker=false;
     for (const auto& item:methods) {
-        fields(item, {"algorithm","buildId","efSearch","nprobe","shortlist","candidateCount"});
-        if (item.contains("candidateCount") && !engine.handles(text(item,"algorithm")))
-            invalid("candidateCount","Only workers accept candidateCount");
         Method method;
         if (engine.handles(text(item,"algorithm"))) {
             if (hasWorker) invalid("methods","Choose one worker request per comparison");
             hasWorker=true;
             method.algorithm=engine.name;
-        } else method=readMethod(item);
+        } else {
+            fields(item, {"algorithm","buildId","efSearch","nprobe","shortlist"});
+            method=readMethod(item);
+        }
         if (method.algorithm=="ivfflat") { flat=requested.size(); ++flatCount; }
         if (method.algorithm=="ivfpq") { compressed=requested.size(); ++pqCount; }
         requested.push_back(std::move(method));
@@ -338,6 +338,7 @@ inline Json query(Collection& c, const Version& expected, const Json& j, bool co
         auto& method=requested[i];
         try {
             if (engine.handles(method.algorithm)) {
+                fields(methods[i], {"algorithm","buildId","candidateCount"});
                 method=readMethod(methods[i]);
                 rows.push_back(workerRow(engine,c,read,method,methods[i],&reference));
             }

@@ -2435,16 +2435,25 @@ function workerRestriction(worker) {
   if (!worker.metrics.includes(valueOf('cMetric'))) return 'Requires '+worker.metrics.join(' or ')+'.';
   if (!worker.filters && (selectedCategory(el('cFilter'))!==undefined || collectionExclusion()))
     return 'Clear the category and ID exclusion to use this worker.';
-  const {count,dimension}=currentCollection;
-  if (!count || count>worker.limits.maxRows || dimension>worker.limits.maxDimension)
-    return 'Collection size is outside the worker limits.';
-  return '';
+  return worker.restriction || '';
+}
+
+function workerCandidateError(limits) {
+  if (!limits) return '';
+  const k=el('cK');
+  if (!k.value || !k.validity.valid || Number(k.value)>limits.maxCandidates)
+    return 'Top K must be between 1 and '+Math.min(catalog.maxK,limits.maxCandidates)+'.';
+  return el('cCandidates').validity.valid ? '' :
+    'Candidates must be between '+k.value+' and '+limits.maxCandidates+'.';
 }
 
 function workerMode(method) {
   const worker=catalog.worker;
   el('cWorker').hidden=!worker?.configured;
-  if (!worker?.configured) return;
+  if (!worker?.configured) {
+    el('cBuild').disabled=el('cSearch').disabled=false;
+    return;
+  }
   const selected=method===worker.engine;
   const reason=workerRestriction(worker);
   const option=[...el('cMethod').options].find(o=>o.value===worker.engine);
@@ -2452,8 +2461,6 @@ function workerMode(method) {
   option.disabled=!!reason;
   option.title=reason;
   const ready=currentCollection.indexes?.some(b=>b.type===worker.engine && b.metric===valueOf('cMetric') && b.state==='Ready');
-  el('cWorkerState').textContent=[worker.label,worker.state,reason || (selected && !ready?'Build or reopen an index.':'')]
-    .filter(Boolean).join(' · ');
   const limits=worker.limits;
   el('cWorkerDetails').hidden=!limits;
   if (limits) {
@@ -2469,10 +2476,14 @@ function workerMode(method) {
     input.min=input.placeholder=valueOf('cK');
     input.max=limits.maxCandidates;
   }
+  const candidateError=selected && workerCandidateError(limits);
+  el('cWorkerState').textContent=[worker.label,worker.state,reason || candidateError ||
+    worker.buildRestriction || (selected && !ready?'Build or reopen an index.':'')]
+    .filter(Boolean).join(' · ');
   el('cCandidateBox').hidden=!selected || !limits;
   el('cRecordOption').hidden=selected || !catalog.maxTraceEvents;
-  el('cBuild').disabled=selected && !!reason;
-  el('cSearch').disabled=selected && (!!reason || !ready);
+  el('cBuild').disabled=selected && !!(reason || worker.buildRestriction);
+  el('cSearch').disabled=selected && (!!reason || !!candidateError || !ready);
 }
 
 function methodMode() {
@@ -2617,10 +2628,14 @@ function showIndexes(view,state) {
     }
     if (b.type===catalog.worker?.engine) {
       if (b.indexBytes!=null) line.append(' · '+b.indexBytes.toLocaleString()+' bytes');
-      const op={Ready:'close',Closed:'open',Building:'cancel'}[b.state];
+      const op=b.loaded?'close':{Closed:'open',Building:'cancel'}[b.state];
       if (op && (op==='cancel' || catalog.worker.state==='Available')) {
         const button=document.createElement('button');
         button.className='btn-s';
+        if (op==='open' && catalog.worker.restriction) {
+          button.disabled=true;
+          button.title=catalog.worker.restriction;
+        }
         button.textContent={open:'Reopen',close:'Close index',cancel:'Cancel build'}[op];
         button.onclick=()=>collectionAction(async()=>{
           await sendCollection(collectionPath()+'/indexes','POST',{...collectionVersion(),type:b.type,op,buildId:b.buildId});
@@ -2631,8 +2646,9 @@ function showIndexes(view,state) {
     }
     list.append(line);
   }
-  if (state.indexes.some(b=>b.state==='Building')) {
-    list.prepend('Rebuilding indexes. Brute Force is available.');
+  const building=state.indexes.some(b=>b.state==='Building');
+  if (building || state.worker?.state==='Busy') {
+    if (building) list.prepend('Rebuilding indexes. Brute Force is available.');
     setTimeout(async()=>{
       if (currentCollection!==view || !collectionPanel.open) return;
       try {
@@ -2730,7 +2746,9 @@ async function collectionAction(action) {
         }
       } catch (refreshError) { collectionMessage(refreshError.message,true); }
     } else {
-      if (currentCollection && error.code?.startsWith('worker_')) await refreshWorker().catch(()=>{});
+      if (currentCollection && catalog?.worker?.configured &&
+          (error.code?.startsWith('worker_') || ['build_unavailable','stale_build','cancelled'].includes(error.code)))
+        await refreshWorker().catch(()=>{});
       collectionMessage(error.message,true);
     }
   } finally { collectionPanel.inert=false; }
@@ -2812,14 +2830,11 @@ async function queryCollection(compare) {
       throw new Error((stale?'Index is stale. ':'')+'Build '+methodName(catalog,algorithm)+' with these settings or refresh the collection.');
     };
     if (algorithm===catalog.worker?.engine) {
-      const reason=workerRestriction(catalog.worker);
+      const reason=workerRestriction(catalog.worker) || workerCandidateError(catalog.worker.limits);
       if (reason) throw new Error(reason);
       const ready=currentCollection.indexes.find(b=>b.type===algorithm && b.metric===body.metric && b.state==='Ready');
       const request={algorithm,buildId:requireBuild(ready)};
-      if (valueOf('cCandidates')) {
-        if (!el('cCandidates').checkValidity()) throw new Error('Candidates must cover k and fit the worker limit.');
-        request.candidateCount=Number(valueOf('cCandidates'));
-      }
+      if (valueOf('cCandidates')) request.candidateCount=Number(valueOf('cCandidates'));
       return request;
     }
     if (algorithm==='hnsw') {
@@ -3001,6 +3016,7 @@ el('cWorkspace').addEventListener('input',clearCollectionOutput);
 el('cSave').onclick=()=>collectionAction(()=>changeCollection());
 el('cDelete').onclick=()=>collectionAction(()=>changeCollection(true));
 el('cBuild').onclick=()=>collectionAction(buildIndex);
+el('cCandidates').oninput=()=>workerMode(valueOf('cMethod'));
 el('cK').oninput=()=>{
   workerMode(valueOf('cMethod'));
   if (catalog.ivfpq) el('cShortlist').placeholder=Number(valueOf('cK'))*catalog.ivfpq.shortlistFactor;

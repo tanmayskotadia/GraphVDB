@@ -169,6 +169,21 @@ def run(binary):
         assert first["rawIds"] == [101,42] and first["rawScores"] == [1,9]
         assert first["scoreKind"] == "squared_l2"
         check(compare(candidateCount=3))
+        w.fault("space")
+        assert "space" in build(503)["message"]
+        assert call(indexes)["worker"]["buildRestriction"]
+        check(search())
+        w.fault("pause-search")
+        running = pool.submit(search)
+        w.wait()
+        try:
+            busy = call(indexes)
+            assert busy["worker"]["state"] == "Busy"
+            assert busy["indexes"][-1]["buildId"] == key and busy["indexes"][-1]["loaded"]
+        finally:
+            w.resume()
+        check(running.result())
+        print("PASS disk refusal preserves the ready build and busy status retains its identity")
         w.fault("order")
         reversed_row = search()
         assert reversed_row["rawIds"] == [42,101]
@@ -181,10 +196,17 @@ def run(binary):
         search(409, buildId="other")
         assert compare(candidateCount=1)["status"] == "error"
         assert compare(nprobe=1)["status"] == "error"
+        assert compare(trace=True)["status"] == "error"
+        assert compare(filter={"category":"private"})["status"] == "error"
         assert len(w.calls("search")) == before
         print("PASS original IDs, raw order, exact rescoring, measured timing and pre-dispatch rejection")
         assert manage("close")["state"] == "Closed"
         search(409)
+        for mode in ("limits","memory","scratch"):
+            w.fault(mode)
+            assert call(indexes)["worker"]["restriction"]
+            assert manage("open",400)["field"]=="dimension"
+        w.fault("")
         for name, wrong in [("ids.bin",struct.pack("<3I",42,42,101)), ("vectors.bin",b""),
                             ("vectors.bin",bytes(24)), ("manifest.json",json.dumps(dict(manifest,v=2),
                              sort_keys=True,separators=(",",":")).encode())]:
@@ -197,6 +219,17 @@ def run(binary):
         manage("open")
         check(search())
         print("PASS explicit close/open, invalid mapping, size, checksum and format refused before dispatch")
+
+        for mode, state in (("bad-handle","Unavailable"), ("changed-exact","Available")):
+            w.fault(mode)
+            status = call(indexes)
+            assert status["worker"]["state"] == state
+            assert status["indexes"][-1]["state"] == "Closed"
+            search(409)
+            w.fault("")
+            manage("open")
+            check(search())
+        print("PASS invalid handle and changed exactness require explicit reopen")
 
         for mode in ("extra","wrong-set","unknown","duplicate","nonfinite","negative","dimension","buildId","metric","revision",
                      "instanceId","settings","units","request","late","crash"):
@@ -250,6 +283,11 @@ def run(binary):
         w.write()
         w.resume()
         assert pending.result()["code"]=="version_conflict"
+        w.fault("")
+        stale = call(indexes)["indexes"][-1]
+        assert stale["state"]=="Stale" and stale["loaded"]
+        assert not manage("close")["loaded"]
+        manage("open",409)
         w.stop()
         w.start()
         manage("open",409)
@@ -268,6 +306,18 @@ def run(binary):
         manage("open")
         call(path+"/search",query,409)
         print("PASS 768D ties, k above count, cross-collection rejection and one loaded handle")
+        near = call("/collections",dict(name="near",dimension=2,source="test",metric="euclidean"))
+        path = "/collections/"+near["collectionId"]
+        records = [dict(vector=[1,1e-8]),dict(vector=[1,0]),
+                   dict(vector=[11,1e-12]),dict(vector=[11,0])]
+        stamp = version(call(path+"/vectors",dict(version(near),records=records)))
+        index = call(path+"/indexes",dict(stamp,type="fixture",metric="euclidean"))
+        methods = [dict(algorithm="bruteforce"),dict(algorithm="fixture",buildId=index["buildId"])]
+        for x in (0, 10):
+            scan, worker = call(path+"/compare",dict(stamp,methods=methods,vector=[x,0],k=1))["methods"]
+            assert worker["status"]=="ok" and scan["results"]==worker["results"], worker
+            assert worker["rawIds"]==[scan["results"][0]["id"]] and worker["recall"]==1
+        print("PASS near ties and rounded ties at the candidate cutoff")
         calls = [json.loads(line)["requestId"] for line in (w.root/"calls").read_text().splitlines()]
         assert len(set(calls))==len(calls)
         print("PASS bounded admission, cancellation, concurrent writes, stale handles and unique IDs", len(calls))

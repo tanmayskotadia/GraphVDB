@@ -25,10 +25,18 @@ class Controlled(Fixture):
             os._exit(9)
         reply = super().execute(request)
         if op in ("capabilities", "status"):
+            if mode == "bad-handle":
+                reply["active"] = None
+            if mode == "changed-exact":
+                reply["capabilities"]["exact"] = False
             if mode == "space":
                 reply["capabilities"]["freeBytes"] = 0
             if mode == "device":
                 reply["capabilities"]["device"] = "unsupported"
+            if mode in ("memory","scratch"):
+                limits = reply["capabilities"]["limits"].copy()
+                limits[mode+"Bytes"] = 1
+                reply["capabilities"]["limits"] = limits
             if mode == "limits":
                 reply["capabilities"]["limits"] = dict(reply["capabilities"]["limits"], maxDimension=1)
         if op == "search":

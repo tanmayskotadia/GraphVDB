@@ -27,6 +27,8 @@ struct Answer {
 class LocalEngine {
     const int port, timeout;
     const fs::path root;
+    // lane serializes worker I/O. Busy status readers only hold state, so
+    // every change to saved or active also takes state.
     std::mutex lane, state;
     std::map<std::string,std::shared_ptr<Artifact>> saved;
     std::string process, active, lastError;
@@ -42,8 +44,9 @@ class LocalEngine {
 
     // Normalize transport, parsing and file failures. Never forward untrusted
     // response bodies or paths. A failed call cannot erase the last export.
+    enum class Failure { Disconnect, KeepHandle };
     template<class Fn>
-    auto checked(Fn fn) {
+    auto checked(Fn fn, Failure failure=Failure::Disconnect) {
         try { return fn(); }
         catch (const Error& e) {
             lastError=e.code=="worker_error" ? e.what() : "Invalid worker response";
@@ -51,8 +54,11 @@ class LocalEngine {
         catch (const fs::filesystem_error&) { lastError="Worker storage unavailable"; }
         catch (const std::ios_base::failure&) { lastError="Worker file I/O failed"; }
         catch (const std::exception&) { lastError="Invalid worker response"; }
-        active.clear();
-        online=false;
+        if (failure==Failure::Disconnect) {
+            std::lock_guard<std::mutex> lock(state);
+            active.clear();
+            online=false;
+        }
         throw Error(503,"worker_error","worker",lastError);
     }
 
@@ -109,9 +115,11 @@ class LocalEngine {
             number(limits,"scratchBytes");
             number(next,"freeBytes",0,UINT64_MAX);
             auto token=text(reply,"process");
-            if (token!=process || reply.at("active")!=active || (!caps.empty() &&
+            auto handle=text(reply,"active",true);
+            if (token!=process || handle!=active || (!caps.empty() &&
                 (next.at("version")!=caps.at("version") || next.at("runtime")!=caps.at("runtime") ||
-                 next.at("settings")!=caps.at("settings")))) {
+                 next.at("exact")!=caps.at("exact") || next.at("settings")!=caps.at("settings")))) {
+                std::lock_guard<std::mutex> lock(state);
                 if (!active.empty()) lastError="Worker handle changed. Reopen a compatible index.";
                 active.clear();
             }
@@ -122,9 +130,12 @@ class LocalEngine {
         });
     }
 
-    std::shared_ptr<Artifact> find(const Collection& c,const Data& data,const std::string& id) {
+    std::shared_ptr<Artifact> find(const Collection& c,const Data& data,const std::string& id,
+                                   bool closing=false) {
         auto it=saved.find(c.id);
-        if (it==saved.end() || !it->second->matches(data) || it->second->id()!=id)
+        if (it==saved.end() || it->second->id()!=id ||
+            (!it->second->matches(data) && !(closing && id==active &&
+              it->second->manifest.at("instanceId")==data.instanceId)))
             throw Error(409,"stale_build","buildId","Unknown or stale worker build. Build a new index.");
         return it->second;
     }
@@ -133,9 +144,20 @@ class LocalEngine {
         Json row=a.manifest;
         row["type"]=name;
         row["state"]=!a.matches(data)?"Stale":active==a.id()?"Ready":"Closed";
+        row["loaded"]=active==a.id() && a.manifest.at("instanceId")==data.instanceId;
         row["buildUs"]=a.buildUs;
         row["indexBytes"]=a.bytes();
         return row;
+    }
+
+    size_t checkSize(size_t count, size_t dimension) const {
+        const auto& limits=caps.at("limits");
+        if (!count || count>number(limits,"maxRows") || dimension>number(limits,"maxDimension"))
+            invalid("dimension","Worker requires a nonempty collection within its row and dimension limits");
+        const auto bytes=4*count*(dimension+1)+16384;
+        if (bytes>number(limits,"scratchBytes") || bytes>number(limits,"memoryBytes"))
+            invalid("dimension","Export exceeds the worker budget");
+        return bytes;
     }
 
     Json build(Collection& c,const Data& data,const Json& j) {
@@ -144,13 +166,8 @@ class LocalEngine {
         auto seed=j.contains("seed") ? number(j,"seed",0,UINT32_MAX) : HnswSettings{}.seed;
         if (metric!="euclidean") invalid("metric","Worker requires Euclidean distance");
         refresh();
-        const auto& limits=caps.at("limits");
         const auto count=data.rows.size();
-        if (!count || count>number(limits,"maxRows") || size_t(c.dimension)>number(limits,"maxDimension"))
-            invalid("dimension","Worker requires a nonempty collection within its row and dimension limits");
-        const auto bytes=4*count*(c.dimension+1)+16384;
-        if (bytes>number(limits,"scratchBytes") || bytes>number(limits,"memoryBytes"))
-            invalid("dimension","Export exceeds the worker budget");
+        const auto bytes=checkSize(count,c.dimension);
         auto start=Clock::now();
         auto a=std::make_shared<Artifact>();
         auto id=VectorDB::newInstance();
@@ -175,10 +192,14 @@ class LocalEngine {
                 require(created,"Worker build directory already exists");
                 exportRows(*a,dir,data);
                 a->validate(dir);
+                return true;
+            },Failure::KeepHandle);
+            c.snapshot(&data);
+            checked([&] {
                 exchange("build",{{"manifest",a->manifest}});
                 a->validate(dir);
                 return true;
-            });
+            },Failure::KeepHandle);
             a->buildUs=elapsed(start);
             c.publishIfCurrent(data,[&] {
                 std::lock_guard<std::mutex> lock(state);
@@ -190,10 +211,14 @@ class LocalEngine {
                 building.reset();
             });
         } catch (...) {
-            std::lock_guard<std::mutex> lock(state);
-            active.clear();
-            pending=nullptr;
-            building.reset();
+            {
+                std::lock_guard<std::mutex> lock(state);
+                // A cancellation during export never reached the worker. Only
+                // an attempted dispatch can have replaced the previous handle.
+                if (building) active.clear();
+                pending=nullptr;
+                building.reset();
+            }
             std::error_code ignored;
             if (created) fs::remove_all(dir,ignored);
             if (cancelled) throw Error(409,"cancelled","buildId","Worker build cancelled");
@@ -219,6 +244,7 @@ public:
         std::unique_lock<std::mutex> guard(lane,std::try_to_lock);
         if (!guard) {
             std::lock_guard<std::mutex> lock(state);
+            if (indexes && saved.count(c->id)) indexes->push_back(describe(*saved.at(c->id),*data));
             if (indexes && pending.is_object() && pending.at("instanceId")==data->instanceId) {
                 auto row=pending;
                 row.update({{"type",name},{"state",row.at("revision")==data->revision?"Building":"Stale"}});
@@ -235,8 +261,17 @@ public:
             if (caps.contains(key)) result[key]=caps.at(key);
         result["state"]=online?"Available":"Unavailable";
         result["lastError"]=lastError;
+        if (online && c) {
+            try {
+                auto bytes=checkSize(data->rows.size(),c->dimension);
+                if (bytes>number(caps,"freeBytes",0,UINT64_MAX))
+                    result["buildRestriction"]="Insufficient worker disk space";
+            } catch (const Error& e) { result["restriction"]=e.what(); }
+        }
         std::lock_guard<std::mutex> lock(state);
         lastStatus=result;
+        lastStatus.erase("restriction");
+        lastStatus.erase("buildRestriction");
         return result;
     }
 
@@ -259,19 +294,28 @@ public:
         }
         if (op!="open" && op!="close") invalid("op","Unknown worker operation");
         auto guard=acquire();
-        auto a=find(c,*data,id);
+        auto a=find(c,*data,id,op=="close");
         if (op=="close" && id!=active) throw Error(409,"build_unavailable","buildId","Worker index is closed");
-        checked([&] {
-            if (op=="open") {
-                a->validate(root/id);
-                refresh();
+        if (op=="open") {
+            refresh();
+            checkSize(data->rows.size(),c.dimension);
+            checked([&] {
                 for (auto key:{"version","runtime","settings"})
                     require(a->manifest.at(key)==caps.at(key),"Incompatible worker version or settings");
-            }
-            return exchange(op,{{"manifest",a->manifest}});
+                a->validate(root/id);
+                return true;
+            },Failure::KeepHandle);
+            c.snapshot(&expected);
+        }
+        checked([&]{ return exchange(op,{{"manifest",a->manifest}}); });
+        {
+            std::lock_guard<std::mutex> lock(state);
+            active.clear();
+        }
+        c.publishIfCurrent(expected,[&]{
+            std::lock_guard<std::mutex> lock(state);
+            if (op=="open") active=id;
         });
-        active.clear();
-        c.publishIfCurrent(expected,[&]{ if (op=="open") active=id; });
         lastError.clear();
         return describe(*a,*data);
     }
@@ -285,17 +329,17 @@ public:
         auto guard=acquire();
         auto a=find(c,read.data(),method.buildId);
         if (active!=a->id()) throw Error(409,"build_unavailable","buildId","Reopen the worker index first.");
-        if (read.vector().size()>number(caps.at("limits"),"maxDimension") ||
-            a->ids.size()>number(caps.at("limits"),"maxRows"))
-            invalid("dimension","Index exceeds current worker limits");
+        checkSize(a->ids.size(),read.vector().size());
         if (!candidates) candidates=read.k;
         if (candidates<read.k || size_t(candidates)>number(caps.at("limits"),"maxCandidates"))
             invalid("candidateCount","Worker candidate count must cover k and fit the advertised limit");
         c.snapshot(&read.data());
         auto start=Clock::now();
         auto answer=checked([&] {
-            auto reply=exchange("search",{{"manifest",a->manifest},{"vector",read.vector()},
-                                         {"k",read.k},{"candidateCount",candidates}});
+            Json request={{"manifest",a->manifest},{"vector",read.vector()},
+                          {"k",read.k},{"candidateCount",candidates}};
+            if (name=="fixture") request["scoreBits"]=std::numeric_limits<Score>::digits;
+            auto reply=exchange("search",std::move(request));
             auto roundTrip=elapsed(start);
             fields(reply,{"v","op","engine","process","requestId","manifest","status",
                           "scoreKind","rows","scores","backendUs"});

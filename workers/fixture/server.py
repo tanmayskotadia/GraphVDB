@@ -19,7 +19,7 @@ from pathlib import Path
 LIMITS = dict(maxRows=100_000, maxDimension=4096, maxCandidates=1000,
               threads=1, memoryBytes=64 << 20, scratchBytes=16 << 20, runtimeMs=5000)
 ENGINE = "fixture"
-VERSION = "1.0"
+VERSION = "1.1"
 SETTINGS = {"implementation": "scalar scan", "threads": 1}
 
 
@@ -76,6 +76,34 @@ def read_export(root, manifest):
     return matrix, ids
 
 
+def cutoff_distance(query, vector, bits):
+    """Reproduce the host's rounded Euclidean distance for ambiguous cutoffs."""
+    # Float32 coordinates are multiples of 2^-149. Extra low bits let us
+    # round the square root with integer arithmetic even for subnormals.
+    def units(x):
+        return int(math.ldexp(x, 149 + bits))
+
+    def rounded(n):
+        shift = n.bit_length() - bits
+        if shift <= 0:
+            return n
+        top, rest = divmod(n, 1 << shift)
+        half = 1 << (shift - 1)
+        return (top + (rest > half or (rest == half and top & 1))) << shift
+
+    total = 0
+    for x, y in zip(query, vector):
+        delta = rounded(abs(units(x) - units(y)))
+        total = rounded(total + rounded(delta * delta))
+    if not total:
+        return 0
+    root = math.isqrt(total)
+    shift = root.bit_length() - bits
+    top = root >> shift
+    midpoint = ((2 * top + 1) << (shift - 1)) ** 2
+    return (top + (total > midpoint or (total == midpoint and top & 1))) << shift
+
+
 class Fixture:
     def __init__(self, root):
         self.root = root.resolve()
@@ -104,27 +132,50 @@ class Fixture:
             else:
                 check(op == "search")
                 _, matrix, ids = self.handle
-                query, d = request["vector"], manifest["dimension"]
+                query, d = array.array("f", request["vector"]), manifest["dimension"]
                 count = request["candidateCount"]
+                bits = request.get("scoreBits", 64)
+                check(type(bits) is int and bits in (53, 64, 113))
                 check(len(query) == d and all(map(math.isfinite, query)))
                 check(1 <= request["k"] <= count <= LIMITS["maxCandidates"])
                 started = time.perf_counter_ns()
 
-                def candidates():
-                    for row, record_id in enumerate(ids):
-                        if row % 256 == 0:
-                            check(time.perf_counter_ns() - started < LIMITS["runtimeMs"] * 1_000_000)
-                        offset = row * d
-                        score = 0.
-                        for i, x in enumerate(query):
-                            diff = matrix[offset+i] - x
-                            score += diff * diff
-                        yield score, record_id, row
+                def check_time():
+                    check(time.perf_counter_ns() - started < LIMITS["runtimeMs"] * 1_000_000)
 
-                hits = heapq.nsmallest(count, candidates())
+                scores = array.array("d")
+                for row in range(len(ids)):
+                    if row % 256 == 0:
+                        check_time()
+                    offset = row * d
+                    scores.append(math.fsum((matrix[offset+i] - x)**2 for i, x in enumerate(query)))
+
+                # Only a tie across the shortlist boundary can drop a true
+                # neighbor before host rescoring. Include accumulation error.
+                hits = heapq.nsmallest(count + 1, range(len(ids)), key=lambda r: (scores[r], ids[r]))
+                if len(hits) > count:
+                    boundary = hits[count-1]
+                    cutoff = scores[boundary]
+                    next_score = scores[hits.pop()]
+                    tolerance = (d + 8) * sys.float_info.epsilon
+                    if cutoff and math.isclose(next_score, cutoff, rel_tol=tolerance):
+                        # Duplicated vectors have identical host distances.
+                        # Round the boundary vector only once, even on large ties.
+                        pivot = matrix[boundary*d:(boundary+1)*d]
+                        distance = cutoff_distance(query, pivot, bits)
+
+                        def rank(row):
+                            if not math.isclose(scores[row], cutoff, rel_tol=tolerance):
+                                return (0 if scores[row] < cutoff else 2, scores[row], ids[row])
+                            check_time()
+                            vector = matrix[row*d:(row+1)*d]
+                            value = distance if vector == pivot else cutoff_distance(query, vector, bits)
+                            return (1, value, ids[row])
+
+                        hits = heapq.nsmallest(count, range(len(ids)), key=rank)
+                check_time()
                 reply.update(backendUs=(time.perf_counter_ns()-started)//1000,
-                             scoreKind="squared_l2", rows=[h[2] for h in hits],
-                             scores=[h[0] for h in hits])
+                             scoreKind="squared_l2", rows=hits, scores=[scores[r] for r in hits])
         return reply
 
 
@@ -136,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
             check(self.headers.get_content_type() == "application/json" and 0 < length <= 256*1024)
             request = json.loads(self.rfile.read(length))
             payload = json.dumps(self.server.engine.execute(request), allow_nan=False).encode()
-        except (ValueError, TypeError, KeyError, OSError, EOFError):
+        except (ValueError, TypeError, KeyError, OSError, EOFError, OverflowError):
             self.send_error(400)
             return
         self.send_response(200)
