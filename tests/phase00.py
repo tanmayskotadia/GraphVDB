@@ -99,6 +99,7 @@ def main():
     fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
     run(sys.executable, "-u", "tests/rag_api.py", fixture)
     run(sys.executable, "-u", "tests/hybrid_api.py", fixture)
+    run(sys.executable, "-u", "tests/keyword_api.py", fixture)
     run(sys.executable, "-u", "tests/context_api.py", fixture)
     run(sys.executable, "-u", "tests/grounded_api.py", fixture)
     run(sys.executable, "-u", "tests/grounded_hosted.py")

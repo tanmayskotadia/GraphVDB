@@ -52,12 +52,15 @@ void checkPostings() {
     corpus[7] = corpus[2];
     BM25 index;
     std::set<int> live;
-    for (auto& [id, text] : corpus) {
-        index.insert(id, text);
-        live.insert(id);
-    }
     int comparisons = 0;
     auto compare = [&](const std::set<int>& eligible) {
+        for (int id : eligible) {
+            const auto tokens = tokenize(corpus.at(id));
+            std::map<std::string, size_t> counts;
+            for (const auto& term : tokens) ++counts[term];
+            const auto& stored = index.chunk(id);
+            check(stored.counts == counts && stored.length == tokens.size(), "indexed term counts");
+        }
         for (auto query : {"gRaph", "123 GRAPH graph search", "query search", "missing", "", "!!"}) {
             auto want = reference(corpus, eligible, query);
             auto got = index.search(query, eligible, eligible.size());
@@ -68,10 +71,17 @@ void checkPostings() {
             ++comparisons;
         }
     };
-    compare(live);
+    for (auto& [id, text] : corpus) {
+        index.insert(id, text);
+        live.insert(id);
+        compare(live);
+    }
     compare({2,3,5,6,7});
     compare({5});
     check(index.search("graph", {2,7}, 1).at(0).id == 2, "BM25 score tie");
+    corpus[6] = "revised graph 123 123";
+    index.insert(6, corpus[6]);
+    compare(live);
     for (int id : {2,6,1,7,5,4,3}) {
         index.remove(id, corpus.at(id));
         live.erase(id);
@@ -80,6 +90,50 @@ void checkPostings() {
     index.insert(8, "graph");
     check(index.search("graph", {8}, 1).at(0).id == 8, "reinsertion after empty");
     std::cout << "PASS 12b " << comparisons << " identical postings and reference results\n";
+}
+
+void checkKeywords() {
+    KeywordIndex index;
+    const auto tfidf = KeywordMethod::Tfidf;
+    const std::set<int> all{1,2,3};
+    index.insert(1, "bluebird room");
+    index.insert(2, "room");
+    index.insert(3, "room room");
+    auto hits = index.search("Bluebird room", all, 3, tfidf);
+    const double similarity = 1 / std::hypot(1.0, 1 + std::log(2.0));
+    check(hits.size() == 3 && hits[0].id == 1 && hits[1].id == 2 && hits[2].id == 3 &&
+          std::abs(hits[0].score - 1) < 1e-14 && std::abs(hits[1].score - similarity) < 1e-14 &&
+          hits[1].score == hits[2].score, "K1 TF-IDF scores and tie");
+    std::cout << "PASS K1 TF-IDF 1,2,3 scores " << hits[0].score << " " << hits[1].score
+              << " " << hits[2].score << '\n';
+    for (auto method : {KeywordMethod::BM25, tfidf}) {
+        // Inject the K2 dense ordering to check the existing ranker with
+        // either keyword list, independent of the API's hybrid defaults.
+        const auto words = index.search("Bluebird room", all, 3, method);
+        const auto fused = rank({{0,3},{1,2},{2,1}}, words);
+        const std::vector<int> expected = method == tfidf ? std::vector<int>{1,3,2} : std::vector<int>{3,1,2};
+        check(fused.size() == expected.size(), "K2 shortlist");
+        for (size_t i = 0; i < fused.size(); ++i)
+            check(fused[i].id == expected[i], "K2 winner and ordering");
+        for (auto query : {"", "   ", "?!", "missing"})
+            check(index.search(query, all, 3, method).empty(), "empty query");
+        check(index.search("room", {}, 3, method).empty() &&
+              index.search("room", all, 0, method).empty(), "empty results");
+        check(index.search("bluebird", {2,3}, 3, method).empty(), "hidden term");
+        auto filtered = index.search("bluebird ROOM room", {2,3}, 2, method);
+        index.insert(1, "room room room");
+        auto changed = index.search("room", {2,3}, 2, method);
+        check(filtered.size() == 2 && changed.size() == 2, "filtered hits");
+        for (size_t i = 0; i < 2; ++i)
+            check(filtered[i].id == changed[i].id && filtered[i].score == changed[i].score &&
+                  filtered[i].terms == Terms{"room"}, "hidden edit changed scores");
+        index.insert(1, "bluebird room");
+    }
+    index.insert(4, "?!");  // Eligible even though its norm is zero.
+    auto single = index.search("room ROOM absent", {1,4}, 3, tfidf);
+    check(single.size() == 1 && std::abs(single[0].score - 1/std::sqrt(2.0)) < 1e-14,
+          "full passage norm and unknown query terms");
+    check(index.search("room", {4}, 1, tfidf).empty(), "zero norm");
 }
 
 void checkFusion() {
@@ -115,7 +169,7 @@ void checkFusion() {
     check(fuse().front().id == 1, "B1 deletion");
     auto b2 = rank({{0,1},{1,2}}, {{2,1,{}},{3,0.5,{}}});
     check(b2.size() == 3 && b2[0].id == 2 && b2[1].id == 1 && b2[2].id == 3 &&
-          !b2[1].bm25Rank && !b2[2].denseRank, "B2 missing branches");
+          !b2[1].lexicalRank && !b2[2].denseRank, "B2 missing branches");
     auto dup = rank({{0,1},{0,1},{1,2}}, {{2,1,{}},{2,1,{}},{3,0.5,{}}});
     check(dup.size() == b2.size(), "B2 duplicate IDs");
     for (size_t i = 0; i < dup.size(); ++i)
@@ -136,7 +190,7 @@ void checkPairScoring() {
         return PairBatch{{{7,-0.5,512,true}, {3,-2.0,13,false}}};
     }, passage);
     check(hits[0].id == 7 && hits[1].id == 3 && hits[0].denseRank == 1 &&
-          hits[0].bm25Rank == 2 && hits[0].rrfScore == fused[1].rrfScore,
+          hits[0].lexicalRank == 2 && hits[0].rrfScore == fused[1].rrfScore,
           "reverse by ID and preserve branch scores");
     check(hits[0].pair && hits[0].pair->tokens == 512 && hits[0].pair->truncated &&
           hits[1].pair && hits[1].pair->tokens == 13 && !hits[1].pair->truncated,
@@ -318,6 +372,7 @@ int main() {
     std::cout << "PASS 12a " << tokenizerVersion << " B1 scores "
               << hits[0].score << " " << hits[1].score << '\n';
     checkPostings();
+    checkKeywords();
     checkFusion();
     checkPairScoring();
 }

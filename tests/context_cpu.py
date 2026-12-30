@@ -38,7 +38,7 @@ def compare(port, model_port):
         check_cpu(model_port, status["embedModel"])
         assert calls == (len(examples) if name == "generated" else 0)
         print(name, "indexing ms", round(ms, 2), "generation calls", calls, "embeddings", len(examples))
-        for method in ("dense", "bm25", "hybrid"):
+        for method in ("dense", "bm25", "tfidf", "hybrid"):
             ranks = []
             for expected, (_, question) in zip(documents, examples):
                 response = request(port, "/doc/search", dict(question=question, retrieval=method, k=len(examples)))

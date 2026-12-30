@@ -37,54 +37,99 @@ struct LexicalHit {
     Terms terms;
 };
 
-class BM25 {
-    std::unordered_map<std::string, std::unordered_map<int, size_t>> postings;
-    std::unordered_map<int, size_t> lengths;
+enum class KeywordMethod { BM25, Tfidf };
+
+class KeywordIndex {
+    struct Chunk {
+        size_t length = 0;
+        std::map<std::string, size_t> counts;
+    };
+    std::unordered_map<int, Chunk> chunks;
+    std::unordered_map<std::string, std::unordered_set<int>> postings;
 
 public:
+    const auto& chunk(int id) const { return chunks.at(id); }
+
     void insert(int id, const std::string& text) {
-        const auto tokens = tokenize(text);
-        lengths.emplace(id, tokens.size());
-        for (const auto& term : tokens) ++postings[term][id];
+        remove(id);
+        auto& chunk = chunks[id];
+        for (const auto& term : tokenize(text)) {
+            ++chunk.length;
+            if (++chunk.counts[term] == 1) postings[term].insert(id);
+        }
     }
 
-    void remove(int id, const std::string& text) {
-        lengths.erase(id);
-        for (const auto& term : queryTerms(text)) {
+    void remove(int id) {
+        const auto it = chunks.find(id);
+        if (it == chunks.end()) return;
+        for (const auto& [term, count] : it->second.counts) {
             auto& ids = postings.at(term);
             ids.erase(id);
             if (ids.empty()) postings.erase(term);
         }
+        chunks.erase(it);
     }
 
+    void remove(int id, const std::string&) { remove(id); }
+
     std::vector<LexicalHit> search(const std::string& question, const std::set<int>& eligible,
-                                   size_t depth) const {
+                                   size_t depth, KeywordMethod method = KeywordMethod::BM25) const {
         const auto terms = queryTerms(question);
         if (!depth || terms.empty() || eligible.empty()) return {};
-        size_t total = 0;
-        for (int id : eligible) total += lengths.at(id);
-        if (!total) return {};
-        const double n = eligible.size(), mean = total / n;
+        const double n = eligible.size();
+        const bool tfidf = method == KeywordMethod::Tfidf;
+        double mean = 0;
+        if (!tfidf) {
+            for (int id : eligible) mean += chunks.at(id).length;
+            if (!mean) return {};
+            mean /= n;
+        }
+        // Weights belong to this eligible view only. A passage norm also
+        // needs the weights of words that did not occur in the query.
+        std::unordered_map<std::string, double> weights;
+        auto weight = [&](const std::string& term) {
+            auto [it, fresh] = weights.try_emplace(term, 0.0);
+            if (fresh) {
+                const auto& ids = postings.at(term);
+                const double df = std::count_if(ids.begin(), ids.end(),
+                    [&](int id) { return eligible.count(id); });
+                if (df) it->second = tfidf ? 1 + std::log((n + 1) / (df + 1))
+                                           : std::log(1 + (n - df + 0.5) / (df + 0.5));
+            }
+            return it->second;
+        };
+        double querySquared = 0;
         std::unordered_map<int, LexicalHit> matches;
         for (const auto& term : terms) {
             const auto it = postings.find(term);
             if (it == postings.end()) continue;
-            const auto& list = it->second;
-            const double df = std::count_if(list.begin(), list.end(),
-                [&](const auto& row) { return eligible.count(row.first); });
-            if (!df) continue;
-            const double idf = std::log(1 + (n - df + 0.5) / (df + 0.5));
-            for (const auto& [id, tf] : list) {
+            const double idf = weight(term);
+            if (!idf) continue;
+            if (tfidf) querySquared += idf * idf;
+            for (int id : it->second) {
                 if (!eligible.count(id)) continue;
+                const auto& chunk = chunks.at(id);
+                const double tf = chunk.counts.at(term);
                 auto& hit = matches[id];
                 hit.id = id;
-                hit.score += idf * (2.2 * tf) / (tf + 1.2 * (0.25 + 0.75 * lengths.at(id) / mean));
+                hit.score += tfidf ? tf * idf * idf
+                                   : idf * (2.2 * tf) / (tf + 1.2 * (0.25 + 0.75 * chunk.length / mean));
                 hit.terms.push_back(term);
             }
         }
         std::vector<LexicalHit> hits;
-        for (auto& [id, hit] : matches)
+        for (auto& [id, hit] : matches) {
+            if (tfidf) {
+                double passageSquared = 0;
+                for (const auto& [term, count] : chunks.at(id).counts) {
+                    const double value = count * weight(term);
+                    passageSquared += value * value;
+                }
+                if (!querySquared || !passageSquared) continue;
+                hit.score /= std::sqrt(querySquared) * std::sqrt(passageSquared);
+            }
             if (hit.score > 0) hits.push_back(std::move(hit));
+        }
         depth = std::min(depth, hits.size());
         std::partial_sort(hits.begin(), hits.begin() + depth, hits.end(), [](const auto& a, const auto& b) {
             return a.score != b.score ? a.score > b.score : a.id < b.id;
@@ -93,6 +138,8 @@ public:
         return hits;
     }
 };
+
+using BM25 = KeywordIndex;
 
 inline size_t candidateDepth(size_t eligible, size_t k) {
     return std::min(eligible, std::max<size_t>(20, 3 * k));
@@ -107,9 +154,9 @@ struct PairScore {
 
 struct Hit {
     int id = 0;
-    int denseRank = 0, bm25Rank = 0, fusedRank = 0;
+    int denseRank = 0, lexicalRank = 0, fusedRank = 0;
     Score distance = 0;
-    double bm25Score = 0, rrfScore = 0;
+    double lexicalScore = 0, rrfScore = 0;
     Terms matchedTerms;
     std::optional<PairScore> pair;
 };
@@ -118,7 +165,7 @@ struct Hit {
 // once per branch. Leave the entire shortlist available until final selection.
 inline std::vector<Hit> rank(const std::vector<Neighbor>& dense, const std::vector<LexicalHit>& lexical) {
     std::map<int, Hit> byId;
-    int denseRank = 0, bm25Rank = 0;
+    int denseRank = 0, lexicalRank = 0;
     for (const auto& [distance, id] : dense) {
         auto& hit = byId[id];
         if (hit.denseRank) continue;
@@ -129,12 +176,12 @@ inline std::vector<Hit> rank(const std::vector<Neighbor>& dense, const std::vect
     }
     for (const auto& row : lexical) {
         auto& hit = byId[row.id];
-        if (hit.bm25Rank) continue;
+        if (hit.lexicalRank) continue;
         hit.id = row.id;
-        hit.bm25Score = row.score;
+        hit.lexicalScore = row.score;
         hit.matchedTerms = row.terms;
-        hit.bm25Rank = ++bm25Rank;
-        hit.rrfScore += 1.0 / (60 + bm25Rank);
+        hit.lexicalRank = ++lexicalRank;
+        hit.rrfScore += 1.0 / (60 + lexicalRank);
     }
     std::vector<Hit> hits;
     for (auto& [id, hit] : byId) hits.push_back(std::move(hit));

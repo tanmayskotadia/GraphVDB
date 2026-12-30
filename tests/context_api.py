@@ -119,14 +119,14 @@ def generated(c):
             check(body["raw"] and not body["stream"] and not body["truncate"] and not body["shift"], True, "no truncation")
             check([body["options"][k] for k in ("num_predict", "num_gpu", "num_ctx")], [64, 0, 2048], "CPU budget")
             check("<target>\n"+text+"\n</target>" in body["prompt"], True, "complete target")
-    for method in ["bm25", "dense", "hybrid"]:
+    for method in ["bm25", "tfidf", "dense", "hybrid"]:
         query = dict(question="InventedBlue", retrieval=method, k=1)
         hit, = api("/doc/search", query)["contexts"]
         check(hit["id"], two["documentId"], "context reached both branches")
         if method == "hybrid":
             check((hit["denseRank"], hit["bm25Rank"]), (1, 1), "dense and lexical inputs agree")
     model.vectors["Rail"] = [0, 1]
-    for args in [dict(retrieval="bm25"), {}]:
+    for args in [dict(retrieval="bm25"), dict(retrieval="tfidf"), {}]:
         hit, = api("/doc/ask", dict(question="Rail", k=1, **args))["contexts"]
         check(hit["id"], two["ids"][0], "Ask selected the misleading description")
         check(hit["text"], text, "only raw quoted text")
@@ -195,7 +195,8 @@ def failures(c):
     api("/doc/insert", dict(doc, contextMode="generated"), status=503)
     api("/doc/reindex", args, status=503)
     check(listing(), before, "bad second embedding preserves indexes")
-    check(api("/doc/search", dict(question="Leaked subject", retrieval="bm25"))["contexts"], [], "no leaked postings")
+    for mode in ("bm25", "tfidf"):
+        check(api("/doc/search", dict(question="Leaked subject", retrieval=mode))["contexts"], [], "no leaked postings")
     check(api("/doc/search", dict(question="row", retrieval="dense", denseAlgorithm="ivfflat",
                                   buildId=before["ivfflat"]["buildId"]))["contexts"][0]["id"],
           source["ids"][0], "prior IVF query")

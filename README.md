@@ -330,7 +330,7 @@ Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner 
 - `tests/exact_tests.cpp` compares Brute Force and KD-Tree against an independent full scan on E1–E3 and 128 seeded datasets. It checks IDs in order and allows an absolute distance error of 0.00001. On a mismatch it prints the seed, insertion order, query, exclusions and both rankings.
 - `tests/vector_api.py` checks the starter IDs, 20 × 16 dimensions, all supported method and metric pairs, the HNSW default, graph and benchmark fields, malformed queries, stale requests and temporary writes. It never calls `/status`. To target a separate fresh disposable instance, run `python tests/vector_api.py http://127.0.0.1:18080` with its actual port.
 - `tests/rag_api.py` launches `tests/rag_server.cpp` with a loopback model double. It checks the original document responses, prompt, session isolation, quotas and model downtime. It runs the existing AI smoke test against that double. The 768D inputs and Bluebird 47 response are synthetic. This does not measure model quality.
-- `tests/document_tests.cpp` compares BM25 postings with a reference scan and checks the B1 and B2 fusion examples. `tests/hybrid_api.py` checks both routes, model call counts, index versions and failures. `tests/hybrid_browser.py` exercises all document retrieval options on the local and static pages.
+- `tests/document_tests.cpp` checks keyword counts, scores and the B1 and B2 fusion examples. `tests/keyword_api.py` compares BM25 and TF-IDF with an independent scan after filters and edits. `tests/hybrid_api.py` checks both routes, model call counts, index versions and failures. The keyword and hybrid browser tests exercise both the local and static pages.
 - `tests/reranker_api.py` uses controlled loopback scorers for ordering, truncation, timeout, invalid replies, fallback and restart checks. [Real CPU verification](#optional-local-cpu-reranking) runs separately.
 - `tests/context_api.py` checks prefix isolation, prompt limits, caching, fallback, failed writes and cancellable reindex jobs. `tests/context_browser.py` tests the controls on both pages. Run `python tests/context_cpu.py <path-to-fresh-server>` to compare the same two synthetic notes and questions on the installed local CPU models. The report includes first relevant ranks, recall at one, indexing time and calls.
 
@@ -452,8 +452,11 @@ For more control, choose a retrieval mode, then click **Search** or **Ask AI**.
 | Mode | What you see |
 | --- | --- |
 | Dense | The actual vector index, rank and cosine distance. The classic distance cutoff is off. |
-| BM25 | Matching terms, rank and keyword score. Search works on already indexed text even when the model is offline. Ask AI still needs the generator. |
-| Hybrid | The top IDs for each method and a merged list. Each passage shows the contributing ranks, reciprocal rank fusion (RRF) score and any missing contribution. |
+| BM25 | Matching terms, rank and a score that accounts for passage length and gives diminishing weight to repetitions. |
+| TF-IDF | Matching terms, rank and cosine similarity between the weighted query and passage. Higher scores indicate a closer match. |
+| Hybrid | The top IDs from dense search and BM25, plus a merged list. Each passage shows the contributing ranks, reciprocal rank fusion (RRF) score and any missing contribution. |
+
+BM25 and TF-IDF can search indexed text while the embedding service is offline. Ask AI still needs a generator. Changing the selection or deleting a passage clears the results. Search again to rank the remaining passages.
 
 The vector selector offers automatic routing, Brute Force, HNSW and IVF-Flat. For IVF-Flat choose a list count, click **Build**, then adjust probes to search more or fewer lists. Rebuild after adding or deleting passages. Ask AI can use general knowledge. Ranking scores describe retrieval and cannot establish factual support.
 
@@ -641,10 +644,12 @@ Both routes accept the same search options.
 {"question":"Where are planning meetings held?","retrieval":"hybrid","denseAlgorithm":"bruteforce","k":3}
 ```
 
-- Set `retrieval` to `dense`, `bm25` or `hybrid`. Specifying only `denseAlgorithm` selects enhanced dense search. Omitting the new options keeps the classic routing, cutoff and response format. Enhanced requests require an integer `k` from 1 to 5 and default to 3.
-- For dense and hybrid requests, set `denseAlgorithm` to `bruteforce`, `hnsw` or `ivfflat`. Automatic routing uses Brute Force below ten live chunks and HNSW otherwise. Pure BM25 rejects dense controls. The detailed list reports IVF-Flat readiness, list count, default probes and `buildId`. Pass the returned build ID to pin a build and choose `nprobe` from 1 through `nlist`. Invalid combinations return 400, unavailable or stale builds return 409, and provider failures return 503.
-- BM25 splits at every character outside ASCII letters and digits, lowercases letters and counts each query term once. Statistics use only eligible live chunks. Hybrid takes up to `min(eligibleCount, max(20, 3*k))` candidates per branch, sums `1/(60+rank)` once per branch per chunk and breaks ties by ascending chunk ID before returning the top k.
-- Enhanced contexts include `rank`, `denseRank`, `denseScore` (unrounded distance), `bm25Rank`, `bm25Score`, `matchedTerms` and `rrfScore`. Missing ranks and scores are null, as is `distance` on a keyword-only hit. Hybrid returns each branch's top IDs in `comparison`. A successful branch can have zero matches. A failed branch fails the request.
+- Set `retrieval` to `dense`, `bm25`, `tfidf` or `hybrid`. Specifying only `denseAlgorithm` selects enhanced dense search. Omitting the new options keeps the classic routing, cutoff and response format. Enhanced requests require an integer `k` from 1 to 5 and default to 3.
+- For dense and hybrid requests, set `denseAlgorithm` to `bruteforce`, `hnsw` or `ivfflat`. Automatic routing uses Brute Force below ten live chunks and HNSW otherwise. BM25 and TF-IDF reject `denseAlgorithm`, `buildId` and `nprobe`. The detailed list reports IVF-Flat readiness, list count, default probes and `buildId`. Pass the returned build ID to pin a build and choose `nprobe` from 1 through `nlist`. Invalid combinations return 400, unavailable or stale builds return 409, and provider failures return 503.
+- Both keyword methods split on non-ASCII-alphanumeric characters, lowercase ASCII letters and count each query term once. Only eligible live chunks contribute to the statistics. Equal scores favor the lower chunk ID. Unmatched queries return no keyword hits.
+- TF-IDF uses `1 + ln((N + 1) / (df + 1))` for each known query term, where N counts eligible chunks and df counts those containing the term. Passage weights multiply this value by the term count. Cosine normalization includes every term in the passage.
+- Hybrid takes up to `min(eligibleCount, max(20, 3*k))` candidates per branch, sums `1/(60+rank)` once per branch per chunk and breaks ties by ascending chunk ID before returning the top k.
+- Enhanced contexts include `rank`, `denseRank`, `denseScore` (unrounded distance), `bm25Rank`, `bm25Score`, `tfidfRank`, `tfidfScore`, `matchedTerms` and `rrfScore`. Missing ranks and scores are null, as is `distance` on a keyword-only hit. Hybrid returns each branch's top IDs in `comparison`. A successful branch can have zero matches. A failed branch fails the request.
 
 #### Answers from documents
 
@@ -685,7 +690,7 @@ curl -X POST http://localhost:8080/doc/ask `
 ```
 VectorDB/
 ├── main.cpp        ← HTTP handlers, workspaces, document store and model client
-├── document_search.h ← Tokenizer, BM25 postings and reciprocal rank fusion
+├── document_search.h ← Shared keyword index, BM25, TF-IDF and reciprocal rank fusion
 ├── demo.json       ← Starter vectors, category labels and keyword encoder settings
 ├── collection_data.h ← Shared version and record types
 ├── collections.h   ← Versioned records, immutable builds and pinned queries
@@ -711,7 +716,7 @@ HNSW                O(log N)    Approximate, multilayer small-world graph
 
 IVFFlat             Learned lists and original-vector scoring
 VectorDB            Shared demo interface for all four methods
-DocumentDB          Versioned passages, BM25, BruteForce, HNSW and cosine IVF-Flat
+DocumentDB          Versioned passages, BM25, TF-IDF, BruteForce, HNSW and cosine IVF-Flat
 ModelClient         HTTP client for local Ollama or the hosted inference gateway
 ```
 

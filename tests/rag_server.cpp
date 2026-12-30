@@ -94,7 +94,7 @@ void check_document_indexes() {
         const auto hits = built->dense(query, 1, ids, method, 3);
         if (hits != std::vector<Neighbor>{{2, id}}) throw std::runtime_error("Filtered dense cutoff");
     }
-    auto lexical = built->bm25.search("needle", ids, 1);
+    auto lexical = built->keywords.search("needle", ids, 1);
     if (lexical.size() != 1 || lexical.front().id != id ||
         std::abs(lexical.front().score - std::log(4.0/3)) > 1e-14)
         throw std::runtime_error("Wrong filtered statistics");

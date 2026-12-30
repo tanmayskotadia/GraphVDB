@@ -124,14 +124,14 @@ def pipeline(c):
     assert general["answerMode"] == "general" and general["citations"] == []
     assert general["retrieval"] == "dense" and general["status"] == "ok"
     assert "general knowledge" in model.calls[-1][1]["prompt"]
-    for mode in (None, "bm25", "hybrid"):
+    for mode in (None, "bm25", "tfidf", "hybrid"):
         body = dict(query, retrieval=mode) if mode else query
         model.calls.clear()
         answer = api("/doc/ask", body)
         assert answer["retrieval"] == (mode or "dense")
         supported(answer, a["ids"][0], a["documentId"], source, ROOM)
         assert answer["docCount"] == 2 and answer["revision"] == b["revision"]
-        assert len(model.calls) == (4 if mode == "bm25" else 5)
+        assert len(model.calls) == (4 if mode in ("bm25", "tfidf") else 5)
         measure, extract, preflight, review = prompts(model)
         assert preflight == review and ROOM in review and "label" not in review
         assert len(answer["reviews"]) == 1

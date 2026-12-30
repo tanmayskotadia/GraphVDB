@@ -72,7 +72,7 @@ def check_retrieval(port, model_port):
     version = {k: listing[k] for k in ("instanceId", "revision")}
     ready = request(port, "/doc/indexes", dict(version, type="ivfflat", nlist=2))
     question = "Which room hosts the Project Lanternbay planning meetings? Give just the room name and number."
-    for mode in (None, "dense", "bm25", "hybrid"):
+    for mode in (None, "dense", "bm25", "tfidf", "hybrid"):
         methods = ("bruteforce", "hnsw", "ivfflat") if mode in ("dense", "hybrid") else (None,)
         for method in methods:
             body = dict(question=question, k=1)
@@ -94,7 +94,7 @@ def check_retrieval(port, model_port):
                 assert answer["contexts"][0]["id"] == hit["id"]
                 assert "bluebird" in answer["answer"].lower() and "47" in answer["answer"]
                 check_cpu(model_port, status["genModel"])
-    print("PASS real local CPU provider, classic and three enhanced modes, all dense indexes")
+    print("PASS real local CPU provider, classic and four enhanced modes, all dense indexes")
 
 
 if __name__ == "__main__":

@@ -171,9 +171,10 @@ test('Context modes, templates, fallback and preview come from the active server
 test('Document controls and comparison labels use server capabilities and returned ranks',async()=>{
   const {run,element}=await page();
   run(`configureDemo({...demo,hnsw:{label:'Test graph'},documents:{...demo.documents,
-    retrievalModes:[{value:'hybrid',label:'Combined',usesDense:true},{value:'bm25',label:'Terms'}],
+    retrievalModes:[{value:'hybrid',label:'Combined',usesDense:true},{value:'bm25',label:'Terms'},
+      {value:'tfidf',label:'Word similarity'}],
     denseAlgorithms:['hnsw']}})`);
-  assert.deepEqual(element('ragRetrieval').options.map(o=>o.text),['Combined','Terms']);
+  assert.deepEqual(element('ragRetrieval').options.map(o=>o.text),['Combined','Terms','Word similarity']);
   assert.equal(element('ragDense').options.at(-1).text,'Test graph');
   element('ragRetrieval').value='hybrid';
   run('showDocumentControls()');
@@ -185,8 +186,11 @@ test('Document controls and comparison labels use server capabilities and return
   assert.equal(element('ragDense').hidden,true);
   const label=run(`passageLabel({id:41,title:'New',distance:null,denseRank:null,
     bm25Rank:6,bm25Score:1.56789,matchedTerms:['v7'],rrfScore:null})`);
-  assert.match(label,/#41 New\nBM25 rank 6 · Score 1.5679 · v7/);
+  assert.match(label,/#41 New\nTerms rank 6 · Score 1.5679 · v7/);
   assert.doesNotMatch(label,/Distance|RRF|NaN|null/);
+  assert.equal(run(`passageLabel({id:8,title:'Note',distance:null,bm25Score:null,
+    tfidfRank:2,tfidfScore:0.75,matchedTerms:['id','8']})`),
+    '#8 Note\nWord similarity rank 2 · Score 0.7500 · id, 8');
 });
 
 test('Document overlays use real chunk IDs and never mutate the demo', async()=>{

@@ -168,10 +168,17 @@ def run_local_cpu(binary, channel, info):
             unsupported(ask(TIME))
             expect(loc("#chatHistory")).to_contain_text("Insufficient evidence")
             expect(loc(".citation")).to_have_count(0)
+            for method in ("bm25", "tfidf"):
+                loc("#ragRetrieval").select_option(method)
+                result = ask(ASK["question"])
+                supported(result, doc["ids"][0], doc["documentId"], DOC["text"], DOC["text"])
+                hit, = result["contexts"]
+                assert hit["distance"] is None and hit[method+"Rank"] == 1
+                expect(loc(".ctx-chip")).to_contain_text(f"Score {hit[method+'Score']:.4f}")
             status = request(port, "/status")
             for key in ("embedModel", "genModel"):
                 check_cpu(models, status[key])
-            print("PASS real CPU browser import, filtered hybrid answer, keyboard source and abstention")
+            print("PASS real CPU browser import, filtered hybrid and keyword answers, keyboard source and abstention")
         finally:
             browser.close()
 

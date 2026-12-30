@@ -1,8 +1,48 @@
 # GraphVDB implementation tracker
 
+## Version 3 keyword search
+
+**v3/17a–17e passed on Windows.** Next is **v3/18a**. Start by verifying that a hybrid request without `lexicalMethod` keeps BM25. The existing hybrid regression checks passed. Selecting a keyword method for hybrid requests is still pending.
+
+The version 3 implementation started from `d0c94a1091a3be10c8938f077b6c4094c15d05d2` after v3/16f passed. The tracked tree was clean. Planning and interview files stayed untracked. The source and test tree before this tracker update is `e5d5bca02cdac050e295f549e489adf4ab564f93`. Local logs are under `build/evidence/keywords/`.
+
+| Task | Depends on | Verification |
+| --- | --- | --- |
+| v3/17a | v3/16f | The fresh baseline reproduced B1 scores 0.953077 and 0.693147. Fusion chose ID 2, then ID 1 after deleting 2. B2 returned 2, 1, 3 even with duplicate entries. The [native tests](../../tests/document_tests.cpp) check ASCII case folding, punctuation, digits, repeated query terms, blanks, empty corpora and ties. See `baseline.log` and `native.log`. |
+| v3/17b | v3/17a | [KeywordIndex](../../document_search.h) stores each chunk's length and counts alongside term postings in the [immutable document view](../../main.cpp). The old BM25 search entry point still works. Native tests compared stored counts and lengths against fresh tokens and passed 102 scan comparisons. Failed second embeddings during insert and reindex preserved the prior revision and both rankings. Metadata reindex kept IDs and source replacement issued a new chunk ID. |
+| v3/17c | v3/17b | [Independent Python scan](../../tests/keyword_api.py) rebuilt frequencies and norms from eligible text. Both methods matched ordered IDs, terms and scores through category and document filters, edits and deletion to empty. TF-IDF used the full passage vocabulary and ignored unknown query terms. A hidden edit left both rankings unchanged. A second hosted-style workspace saw no hits. |
+| v3/17d | v3/17c | Search and Ask returned the same passage IDs, scores, terms and one-based ranks with null distance. Neither keyword mode embedded the query. Both rejected dense controls with HTTP 400. Keyword search stayed available during provider failure while hybrid returned 503. [Context](../../tests/context_api.py) and [grounding](../../tests/grounded_api.py) tests used original passages for evidence. |
+| v3/17e | v3/17d | [The page](../../index.html) gets method choices and labels from the server. Classic semantic search remains the default. [Chrome checks](../../tests/keyword_browser.py) covered Search, Ask AI, switching modes, offline search, filters, deletion and empty results on both builds. A search for bluebird alone had no matches when ID 1 was filtered out or deleted. |
+
+### Measured keyword scores
+
+K1 used “Bluebird room” against ID 1 “bluebird room”, ID 2 “room” and ID 3 “room room”. The baseline rejected TF-IDF with HTTP 400. The new server returned the expected scores within 0.000001. BM25 scores were unchanged. See `before-api.log`, `api.log` and `browser.log`.
+
+| Method | ID 1 | ID 2 | ID 3 | Full order | Filter to 2 and 3 | Delete 1 and clear filter |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| BM25 | 1.030081 | 0.159657 | 0.173828 | 1, 3, 2 | 3, 2 | 3, 2 |
+| TF-IDF | 1.000000 | 0.508542 | 0.508542 | 1, 2, 3 | 2, 3 | 2, 3 |
+
+### Verification on 30 December 2026
+
+Windows, GCC 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159.0.8154.113. The following commands exited 0 on their final runs. The server path was `build/evidence/phase00-ntw0d1t_/graphvdb.exe`. No new dependencies, data migration or hosted inference were needed. Linux and Docker were not run locally.
+
+| Command | Evidence |
+| --- | --- |
+| `python -X utf8 -u tests/phase00.py` | `offline.log` includes 104 vector checks, 798 vector API checks, snapshots, filters and the document suites with loopback doubles. [Keyword API tests](../../tests/keyword_api.py) passed 151 requests across both configurations, including HTTP 409 after deletion during TF-IDF generation. The legacy document suite passed 444 hosted-style and 201 local checks. |
+| `g++ -std=c++17 -O2 tests/document_tests.cpp -o build/evidence/keywords/document.exe` then run the binary | `native.log` includes the final native checks. Injecting dense order 3, 2, 1 into the ranker with each K1 list also reproduced the K2 orders 3, 1, 2 and 1, 3, 2. This tests the ranker only. |
+| `python -X utf8 -u tests/phase01.py --channel chrome` | `browser.log` and screenshots in `../phase01-browser-sgifta9p/`. Local and static builds passed with loopback doubles. |
+| `npm.cmd test` and `npm.cmd run build` | `npm.log` has 21 passes and zero skipped. The production build replaced the test origin. Only the API origin differed from the local page. See `static.log`. |
+| `python -X utf8 -u tests/phase05.py` | `metrics.log` and `../phase05-tests-wq7ui6e2/` cover 22,800 numeric samples including replay, filters and all three metrics. |
+| `python tests/hybrid_cpu.py <server>` and `python tests/context_cpu.py <server>` | Local Nomic embeddings and Llama 3.2 on CPU. Both keyword modes returned Bluebird 47. Raw, metadata and generated indexing ran with the same documents. See `hybrid_cpu.log` and `context_cpu.log`. |
+| `build/reranker/venv/Scripts/python.exe tests/<test>.py <server>` for `reranker_cpu`, `reranker_eval` and `grounded_cpu` | Real CPU cross-encoder, paired retrieval, citations, abstention and outage checks. See the individual logs. Windows aborted the initial oversized-request check with error 10053. The unchanged reranker test passed on retry in `reranker-recheck.log`. |
+| `python tests/grounded_browser.py <server> --channel chrome --scorer-python build/reranker/venv/Scripts/python.exe` | `cpu-browser.log` verifies filtered hybrid, BM25 and TF-IDF with the real local models. Both keyword answers cited chunk 1, bytes [0, 84). |
+
+The initial sandbox blocked loopback with error 10013. The baseline passed with local network access. The refreshed `db.exe` matches the tested server (SHA-256 prefix `A684C9AA61C24B50`). The extra launcher check initially lacked the test provider's pause events. With those events initialized, the page, smoke test and all 96 local keyword requests passed in `launcher-final.log`. The old executable is in `previous-db.exe`. To restore it, stop the local server and use that backup. Restarting discards in-memory documents.
+
 ## Version 3 search cleanup
 
-**v3/16a–16f passed on Windows.** The next task is **v3/17a**, verifying the current BM25 scores against an independent full scan with B1 and B2. The v2 entries below are historical. Their task numbers and next steps belong to the earlier plan.
+**v3/16a–16f passed on Windows.** The v2 entries below are historical. Their task numbers and next steps belong to the earlier plan.
 
 The version 3 proposal and implementation plan start this change at `a256ed9`. The tracked tree was clean. Local planning and interview files remained untracked. The Git tree for the tested changes before this tracker update is `48e064edc6d6c3ac55256a69c63fa5710a4c394f`. Evidence is local under `build/evidence/cleanup/` unless a different directory is shown.
 

@@ -761,8 +761,11 @@ struct DocItem {
         row["denseScore"] = hit.denseRank ? Json(hit.distance) : Json(nullptr);
         if (mode.empty()) return row;
         row["rank"] = rank;
-        row["bm25Rank"] = hit.bm25Rank ? Json(hit.bm25Rank) : Json(nullptr);
-        row["bm25Score"] = hit.bm25Rank ? Json(hit.bm25Score) : Json(nullptr);
+        const bool tfidf = mode == "tfidf";
+        row["bm25Rank"] = !tfidf && hit.lexicalRank ? Json(hit.lexicalRank) : Json(nullptr);
+        row["bm25Score"] = !tfidf && hit.lexicalRank ? Json(hit.lexicalScore) : Json(nullptr);
+        row["tfidfRank"] = tfidf && hit.lexicalRank ? Json(hit.lexicalRank) : Json(nullptr);
+        row["tfidfScore"] = tfidf && hit.lexicalRank ? Json(hit.lexicalScore) : Json(nullptr);
         row["matchedTerms"] = hit.matchedTerms;
         row["rrfScore"] = mode == "hybrid" ? Json(hit.rrfScore) : Json(nullptr);
         if (hit.pair) {
@@ -824,7 +827,7 @@ public:
         std::unordered_map<int, std::shared_ptr<const DocItem>> store;
         HNSW hnsw{documentCosine};
         BruteForce bf;
-        retrieval::BM25 bm25;
+        retrieval::KeywordIndex keywords;
         std::shared_ptr<const DocumentIVF> ivf;
 
         Json version() const {
@@ -964,7 +967,7 @@ public:
             next->nextId = std::max(next->nextId, id + 1);
             next->hnsw.insert(row.vector);
             next->bf.insert(row.vector);
-            next->bm25.insert(id, row.passage.retrievalText());
+            next->keywords.insert(id, row.passage.retrievalText());
             next->store.emplace(id, std::make_shared<const DocItem>(std::move(row)));
         }
         // Cancellation and the final publication have a single winner.
@@ -974,7 +977,7 @@ public:
     }
 
     static void erase(View& next, int id) {
-        next.bm25.remove(id, next.store.at(id)->passage.retrievalText());
+        next.keywords.remove(id);
         next.store.erase(id);
         next.hnsw.remove(id);
         next.bf.remove(id);
@@ -1435,6 +1438,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                                      {{"value",""},{"label","Semantic (classic)"}},
                                      {{"value","dense"},{"label","Dense"},{"usesDense",true}},
                                      {{"value","bm25"},{"label","BM25"}},
+                                     {{"value","tfidf"},{"label","TF-IDF"}},
                                      hybrid
                                  })},
                                  {"denseAlgorithms",{"bruteforce","hnsw","ivfflat"}},
@@ -1664,14 +1668,17 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         const bool details = enhanced || body.contains("filter") ||
                              body.contains("instanceId") || body.contains("revision");
         const auto mode = body.contains("retrieval") ? stringField(body, "retrieval") : "dense";
-        const bool useDense = mode != "bm25", useBM25 = mode != "dense";
+        const bool useDense = mode == "dense" || mode == "hybrid";
+        const bool useKeywords = mode == "bm25" || mode == "tfidf" || mode == "hybrid";
         const auto rerank = body.contains("rerank") ? stringField(body, "rerank") : "off";
         const auto question = stringField(body, "question");
         const int k = documentK(body);
-        if (question.empty() || question.size() > 2000 || (ask && enhanced && contextual::trim(question).empty()))
+        const bool keywordSearch = !ask && useKeywords && !useDense;
+        if ((question.empty() && !(keywordSearch && body.contains("question") && body.at("question").is_string())) ||
+            question.size() > 2000 || (ask && enhanced && contextual::trim(question).empty()))
             return docError(res, details ? 400 : 200, "need question");
-        if ((mode != "dense" && mode != "bm25" && mode != "hybrid") ||
-            (!useDense && body.contains("denseAlgorithm")) ||
+        if ((!useDense && !useKeywords) ||
+            (!useDense && (body.contains("denseAlgorithm") || body.contains("buildId") || body.contains("nprobe"))) ||
             (body.contains("answerMode") && !grounded && (!ask || body.at("answerMode") != "general")) ||
             (rerank != "off" && (mode != "hybrid" || (rerank != "prefer" && rerank != "require"))) ||
             (details && body.contains("k") && (!body.at("k").is_number_integer() || body.at("k") != k)))
@@ -1706,7 +1713,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         if ((!ivf && method != "bruteforce" && method != "hnsw") ||
             (body.contains("nprobe") && (!ivf || !body.at("nprobe").is_number_integer() ||
                                          body.at("nprobe") < 1)) ||
-            (body.contains("buildId") && (!useDense || method == "bruteforce" ||
+            (body.contains("buildId") && (method == "bruteforce" ||
                                           stringField(body, "buildId").empty())))
             return docError(res, 400, "Invalid dense index settings.");
         if ((ivf && !view->ivf) || (body.contains("buildId") && body.at("buildId") != view->buildId(method)))
@@ -1737,7 +1744,10 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                 return docError(res, 503, e.what());
             }
         }
-        if (useBM25) lexical = view->bm25.search(question, ids, depth);
+        if (useKeywords) {
+            const auto scorer = mode == "tfidf" ? retrieval::KeywordMethod::Tfidf : retrieval::KeywordMethod::BM25;
+            lexical = view->keywords.search(question, ids, depth, scorer);
+        }
         if (details && useDense && !empty) result["denseAlgorithm"] = method;
         if (enhanced) {
             result["retrieval"] = mode;
@@ -1751,7 +1761,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                 if (dense.size() < depth)
                     result["warnings"].push_back("The vector index returned fewer candidates than requested.");
             }
-            if (useBM25) result["tokenizer"] = retrieval::tokenizerVersion;
+            if (useKeywords) result["tokenizer"] = retrieval::tokenizerVersion;
             if (mode == "hybrid") {
                 Json branches = {{"dense",Json::array()}, {"bm25",Json::array()}};
                 for (size_t i = 0; i < size_t(k) && i < dense.size(); ++i)
@@ -1811,7 +1821,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             auto row = item.context(hit, result["contexts"].size()+1, details, enhanced ? mode : "");
             if (mode == "hybrid" && !hit.denseRank)
                 row["reason"] = "Outside the dense candidate list.";
-            if (mode == "hybrid" && !hit.bm25Rank)
+            if (mode == "hybrid" && !hit.lexicalRank)
                 row["reason"] = lexical.size() < depth ? "No matching terms." : "Outside the BM25 candidate list.";
             if (grounded) row["text"] = item.original();
             else if (ask) {

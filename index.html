@@ -2021,10 +2021,10 @@ function projectDocuments() {
 }
 
 function clearDocResults() {
-  repaint();
   ++docRequest;
   el('chatHistory').replaceChildren();
   for (const id of hitIds) if (typeof id==='string') hitIds.delete(id);
+  repaint();
 }
 
 function resetDocuments() {
@@ -2217,8 +2217,12 @@ function passageLabel(match) {
   const lines=[(match.rank ? match.rank+'. ' : '')+'#'+match.id+' '+match.title];
   if (Number.isFinite(match.distance))
     lines.push('Dense rank '+match.denseRank+' · Distance '+match.distance.toFixed(3));
-  if (Number.isFinite(match.bm25Score))
-    lines.push('BM25 rank '+match.bm25Rank+' · Score '+match.bm25Score.toFixed(4)+' · '+match.matchedTerms.join(', '));
+  for (const mode of demo?.documents.retrievalModes || []) {
+    if (!mode.value || mode.usesDense) continue;
+    const score=match[mode.value+'Score'];
+    if (Number.isFinite(score))
+      lines.push(mode.label+' rank '+match[mode.value+'Rank']+' · Score '+score.toFixed(4)+' · '+match.matchedTerms.join(', '));
+  }
   if (Number.isFinite(match.rrfScore)) lines.push('RRF '+match.rrfScore.toFixed(6));
   if (Number.isFinite(match.rerankScore)) {
     lines.push(`Rank ${match.fusedRank} → ${match.rank} · Logit ${match.rerankScore.toFixed(4)}`,
