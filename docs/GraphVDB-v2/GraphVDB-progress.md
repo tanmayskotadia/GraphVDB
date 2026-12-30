@@ -1,8 +1,45 @@
 # GraphVDB implementation tracker
 
+## Version 3 vector search at scale
+
+**v3/19a–19d passed on Windows on 30 December 2026 with the measurement limits below.** The 05b and v3/16f prerequisites passed. The largest timed size was 100,000 rows. Both million-row fixtures have verified exact answers only. [Comparison and reproduction commands](../GraphVDB-v3/vector-scale-results.md) · [Local runner](../../benchmark/scale.py) · [Independent audit](../../benchmark/scale_report.py) · [Regression cases](../../tests/scale_tests.py)
+
+Next is **v3/19e**. R3 and R4 passed. Review at least three labeled questions from each of the six groups and split by parent document before tuning.
+
+The starting commit was `2288fa55fb9f1bbf46c83f9356183db39fbdf34e`. Windows 11, GCC 16.1.0, Python 3.12.5, one CPU worker at a time. The native build, source hashes, machine details and per-run build IDs are in `build/evidence/vector-scale/build.json` and each workload's `summary.json`. This is a local synthetic benchmark. It adds no service, provider, dependency, website setting or data migration. To repeat a run, use a fresh output directory so earlier evidence stays intact.
+
+| Task | Depends on | Verified behavior |
+| --- | --- | --- |
+| v3/19a | 05b, v3/16f | Seed 202605 with the v1 generator. The 10,000-row replays in 16D and 768D reproduced the training order, 100 tuning, 10 warm-up and 100 evaluation queries and every reference ID and distance. The generator rejects overlaps with the holdouts. Each preflight recorded available RAM, free disk, payload sizes and limits before allocating. |
+| v3/19b | v3/19a | Each size kept the training prefix and the same held-out queries. Three rotations measured 100 queries per k after 10 warm-ups at k = 5 and 10. Raw exports include ordered hits, distances, references, misses, diagnostics, revision and build identity. A separate calculation checked rankings, recall and nearest-rank p50 and p95 before advancing. |
+| v3/19c | v3/19b | The 4,096-row block merge matched a full sort at 10,000 in both dimensions. Tests covered boundary ties at k = 1, 5 and 10 on all three metrics, a short last block, truncated inputs, low RAM and disk, timeouts and interrupted repeats. |
+| v3/19d | v3/19c | Profiles isolate each method and record import, build, CPU, resident and peak bytes, compact disk use and effective settings. Suggestions use the 95% mean recall@10 target, the memory limit and pooled p95. Compact IVF-PQ remains experimental. |
+
+### Measurement conditions
+
+The initial 1,000-row 16D HNSW pilot failed with a disconnected graph at M = 8 and construction breadth 40. The comparison fixed M = 16, construction and search breadth 100, index seed 42, 64 IVF lists and 16 probes before measuring. Both IVF variants used the same training IDs and scanned the same lists. No timings include transport or generation.
+
+The limits were 768 MiB per worker, 4,096 MiB of scratch per workload and 240 seconds per worker or generation. The preflight estimates include staging, metadata and build scratch. They are separate from measured memory. No million-row latency or recall is inferred from smaller runs.
+
+At 10,000 rows all five engines completed both dimensions. At 100,000 rows all five completed 16D. The 768D HNSW worker timed out on its first run. It had no completed profile and was excluded. Of the four completed 768D methods, IVF-Flat had the lowest qualifying p95 at k = 10 with 99.9% mean recall and 51.7 ms p95. Compact IVF-PQ used 39.1 MiB resident after build versus 343.3 MiB for IVF-Flat, but peaked at 363.7 MiB and reached only 42.3% recall.
+
+### Verification
+
+The tested source, tests and report before this tracker edit have Git tree `2218bcdf6be74c574e4a07f23314f9033aa0e944`. Logs are under `build/evidence/`. The large comparison used the native binary and generator identified in `vector-scale/build.json`. Subsequent changes tightened the Python time checks and temporary directory handling, preserved results on a missing baseline and expanded the audit and report. The C++ worker, input sequence, limits and timing method stayed the same.
+
+| Command or fixture | Result and evidence |
+| --- | --- |
+| HNSW pilot replay | Reproduced worker exit 1 in `scale/pilot.log`. The input and settings are in `scale/failed-pilot-mvejpa7q/`. |
+| `python -X utf8 -u benchmark/scale.py --output build/evidence/vector-scale` | Exit 0 in `vector-scale.log`. The run retained the HNSW timeout and all exclusions. Both million-row inputs and exact answers completed. Every million-row engine estimate exceeded 805,306,368 bytes, so no worker was launched for those timings. |
+| `python -X utf8 -u benchmark/scale_report.py build/evidence/vector-scale` | Exit 0 in `scale/audit.log`. Verified 1,200 reference answers across six workloads and 11,400 measured searches from 57 successful workers. The published Markdown matches the regenerated report. |
+| `python -X utf8 -u tests/phase05.py` | Exit 0 in `scale/metrics.log`. Fresh build in `phase05-tests-2x7rxw1p/run/`. The 22,800 existing samples passed alongside 3,000 scale samples and the interrupted-run fixture. The audit rejected changes to latency, memory, suggested method and query bytes. |
+| `python benchmark/scale.py --output build/evidence/scale/refusal --through 10000 --budget-mib 1` | Expected exit 1 in `scale/refusal.log`. Both dimensions recorded the preflight and stopped before any float32 files were created. |
+| `python benchmark/scale.py --output build/evidence/scale/cosine --through 10000 --dims 16 --metric cosine` | Exit 0 in `scale/cosine.log`. Four methods passed the export audit. IVF-PQ was excluded for cosine. The Manhattan fixture also excluded IVF-Flat. |
+| `npm.cmd test` | Exit 0 with 21 passing tests in `scale/npm.log`. |
+
 ## Version 3 hybrid search
 
-**v3/18a–18e and R4 passed on Windows on 30 December 2026.** Next is **v3/19a**. The 05b and v3/16f prerequisites passed. Start by checking that repeated seeds reproduce query fingerprints, insertion order and exact reference IDs, with separate tuning and evaluation sets.
+**v3/18a–18e and R4 passed on Windows on 30 December 2026.** The [Linux regression and Docker build](https://github.com/tanmayskotadia/GraphVDB/actions/runs/52757705842) also passed.
 
 The starting commit was `0fdd92b6444e00296a41728a1a89d0bb71f6b946`. The tested source and test tree before this tracker edit was `f28dce4ea0d5ff2d9fcd9522da001ec52bccaff6`. Local evidence is in `build/evidence/hybrid-methods/`. The planning and interview files remain untracked.
 

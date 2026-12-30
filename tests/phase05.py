@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmark"))
 import workload
 import run as benchmark
+import scale_tests
 from ivfpq import assess
 
 
@@ -312,6 +313,7 @@ def main():
                     "--output", base], check=True)
     binary = base / ("runner.exe" if os.name == "nt" else "runner")
     fixtures(dest, binary)
+    scale_tests.check(dest, binary)
     pq_constraints()
     recommendations()
     original = base / "1000x16"

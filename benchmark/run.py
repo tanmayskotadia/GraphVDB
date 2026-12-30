@@ -26,7 +26,7 @@ def build(folder):
     subprocess.run(["g++", *flags, "benchmark/runner.cpp", "-o", binary, *libs], cwd=ROOT, check=True)
     sources = ["collections.h", "collection_data.h", "compact.h", "ivfpq.h", "vector_engine.h", "json.hpp", "demo.json",
                "benchmark/runner.cpp", "benchmark/points.h", "benchmark/reference.h", "benchmark/memory.h",
-               "benchmark/run.py", "benchmark/workload.py"]
+               "benchmark/run.py", "benchmark/workload.py", "benchmark/scale.py", "benchmark/scale_report.py"]
     try:
         revision = output("git", "rev-parse", "HEAD")
     except (OSError, subprocess.CalledProcessError):

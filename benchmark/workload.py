@@ -24,37 +24,41 @@ def save(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf8")
 
 
-def generate(folder, count, dims, seed, metric, category=None, exclude_id=None):
+def vectors(split, size, dims, seed):
     # Four clusters along the first two axes. Include bridges along their
     # edges, repeated training rows, and held-out points close to bisectors.
     centers = [(4, 4), (-4, 4), (-4, -4), (4, -4)]
     pack = struct.Struct(f"<{dims}f").pack
+    rng = random.Random(f"graphvdb-v1/{seed}/{dims}/{split}")
+    for i in range(size):
+        if split == "train.f32" and i % 97 == 96:
+            yield previous, group, "duplicate"
+            continue
+        group = rng.randrange(len(centers))
+        point = [rng.uniform(-1, 1) for _ in range(dims)]
+        boundary = i % 4 == 0
+        weight = rng.random() if split == "train.f32" else 0.5
+        for axis, x in enumerate(centers[group]):
+            y = centers[(group + 1) % len(centers)][axis]
+            if boundary:
+                point[axis] = point[axis] * 0.1 + x + weight * (y - x)
+            else:
+                point[axis] += x
+        previous = pack(*point)
+        yield previous, group, "boundary" if boundary else "cluster"
+
+
+def generate(folder, count, dims, seed, metric, category=None, exclude_id=None):
     kinds = []
     categories = []
     for split, size in zip(FILES, [count, PROTOCOL["warmups"], PROTOCOL["measured"]]):
-        rng = random.Random(f"graphvdb-v1/{seed}/{dims}/{split}")
         with (folder / split).open("wb") as output:
-            for i in range(size):
-                if split == "train.f32" and i % 97 == 96:
-                    output.write(previous)
-                    categories.append(categories[-1])
-                    continue
-                group = rng.randrange(len(centers))
+            for row, group, kind in vectors(split, size, dims, seed):
+                output.write(row)
                 if split == "train.f32":
                     categories.append(f"cluster-{group}")
-                point = [rng.uniform(-1, 1) for _ in range(dims)]
-                boundary = i % 4 == 0
-                weight = rng.random() if split == "train.f32" else 0.5
-                for axis, x in enumerate(centers[group]):
-                    y = centers[(group + 1) % len(centers)][axis]
-                    if boundary:
-                        point[axis] = point[axis] * 0.1 + x + weight * (y - x)
-                    else:
-                        point[axis] += x
-                previous = pack(*point)
-                output.write(previous)
                 if split == "queries.f32":
-                    kinds.append("boundary" if boundary else "cluster")
+                    kinds.append(kind)
     manifest = dict(generator="graphvdb-v1", synthetic=True, count=count, dimension=dims,
                     seed=seed, metric=metric, categories=categories,
                     filters={} if category is None else {"category":category},

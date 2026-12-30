@@ -289,6 +289,28 @@ Each workload directory contains the following files.
 
 Suggestions use the lowest pooled p95 at each k among methods meeting the recall target and isolated memory ceiling. Defaults are `--recall 0.95 --budget-mib 256`. The budget screens both resident and peak build bytes for recommendations. It does not limit process allocation. If no approximate configuration qualifies, the report recommends the exact scan when it fits, or shows it as a reference only. Use `--manual` with a method name or an IVF configuration such as `ivfflat@4` to keep your selection alongside the suggestion. The website's current selection is unaffected.
 
+### Vector search at scale
+
+Run the [synthetic CPU comparison](docs/GraphVDB-v3/vector-scale-results.md) locally on Windows or Linux. Start with a new directory. The first command runs both dimensions through one million input rows and can take a long time. For a shorter check, add `--through 10000 --dims 16`.
+
+```sh
+python benchmark/scale.py --output build/evidence/vector-scale
+python benchmark/scale_report.py build/evidence/vector-scale
+```
+
+The runner measures 16D and 768D separately. It generates 10,000 rows, extends the same training sequence to 100,000, then streams one million rows. Training, tuning, warm-up and evaluation splits have separate fingerprints. The first size must reproduce the same seed, insertion order and exact results. A blocked oracle merges each block's best candidates by distance and ID and must match a full sort at 10,000 rows. An independent audit checks the exported samples before the next size.
+
+Each method runs in a fresh process for each of three rotations. All methods receive the same 100 measured queries after 10 warm-ups at k = 5 and 10. The default Euclidean run includes Brute Force, KD-Tree, HNSW, IVF-Flat and experimental compact IVF-PQ. With `--metric cosine`, IVF-PQ is excluded. With `--metric manhattan`, both IVF methods are excluded. Use `--seed`, `--nlist`, `--nprobe`, `--ef-search` and `--recall` to set the workload and selection criteria before measuring.
+
+| Limit | Default | Scope |
+| --- | ---: | --- |
+| `--budget-mib` | 768 | Per native worker. Windows limits committed process memory and Linux limits address space. The preflight also reserves a quarter of available memory. |
+| `--scratch-mib` | 4096 | Per workload, including input, reports and temporary compact originals. Allow space for earlier workload directories too. |
+| `--timeout` | 240 | Seconds per generation or native worker. |
+| `--block-rows` | 4096 | Maximum training rows per block in the reference scan. |
+
+The second command rechecks saved inputs, exact references, ranks, recall, misses and latency percentiles, then regenerates `report.md`. Each size retains `preflight.json`, split manifests, `truth.jsonl`, worker profiles, `schedule.json`, `samples.jsonl` and `summary.json` as far as the budget permits. Check the report for excluded methods, failed workers and the largest measured size. A reference-only result establishes no engine performance at that size. All data goes directly to local workers. The hosted demo and its limits are unchanged.
+
 ### Experimental IVF-PQ benchmark
 
 Use a completed Euclidean workload to compare IVF-Flat and IVF-PQ with the same centers, list assignments, probes, categories and exclusions. The experiment runs locally and leaves the website and default search unchanged. Choose new output directories.
