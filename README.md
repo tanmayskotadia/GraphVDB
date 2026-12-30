@@ -263,6 +263,20 @@ Each scored context includes `rerankTokens` (including special tokens, excluding
 
 To compare against fusion alone, run `& $python tests/reranker_eval.py .\db.exe` with Ollama and `nomic-embed-text` installed. The test uses [labeled synthetic questions](tests/fixtures/reranker.json) and the pinned CPU model. It checks the same candidates and branch scores on both paths, prints each ranking and reports changed winners, recall, reciprocal rank, model calls and p95 search latency. It excludes warm-ups and makes no generation calls.
 
+## Evaluate document answers
+
+The [document evaluation](docs/VectorDB-v3/document-results.md) compares five retrieval modes on the same [synthetic questions](tests/fixtures/answers-v1.json). The offline suite uses local doubles. For real measurements, use a freshly compiled server, installed Ollama models and the [CPU reranker environment](#optional-local-cpu-reranking). The runner starts temporary local processes and requires a new output folder.
+
+```powershell
+$run = 'build/evidence/my-answers'
+& $python tests/answers_cpu.py .\db.exe $run
+python tests/answers_eval.py $run
+```
+
+The first audit checks the raw responses and creates `review.json`. Read each answer alongside its retrieved passages. Set `verdict` to `correct`, `incorrect` or `abstain`. Count supported and unsupported factual claims in `supported` and `unsupported`. Record the subset contradicted by the evidence in `incorrectClaims`. A direct answer that chooses between conflicting sources lacks support. An explicit refusal with no factual claims has zero counts. Keep every other field intact.
+
+Run `python tests/answers_eval.py $run` again to write `summary.json`. Compare held-out results separately from development results. Check the safety flags even when all requests finished. Keep the raw samples and reviews together for replay.
+
 ## Local search benchmarks
 
 Use **Compare** on the website for a single query. For repeatable CPU measurements, run the following from the repository root with Python 3.10+ and C++17 `g++`. This runs the collection engine locally without starting the server or accessing a model.

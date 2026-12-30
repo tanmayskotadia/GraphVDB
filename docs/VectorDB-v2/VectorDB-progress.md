@@ -1,10 +1,33 @@
 # VectorDB implementation tracker
 
+## Version 3 document evaluation
+
+**v3/19e–19h evaluated on Windows on 30 December 2026.** R3 and R4 prerequisites passed. [Results by method and reproduction steps](../VectorDB-v3/document-results.md) · [Questions and labels](../../tests/fixtures/answers-v1.json) · [CPU runner](../../tests/answers_cpu.py) · [Review and scoring](../../tests/answers_eval.py) · [Offline tests](../../tests/answers_tests.py)
+
+| Task | Status and evidence |
+| --- | --- |
+| v3/19e | Pass. Reviewed 25 synthetic parents, 20 questions, three examples per core group and two additional safety cases. Six development and 14 held-out questions use disjoint parents. The audit maps each full UTF-8 span to the actual workspace, parent and chunk IDs. |
+| v3/19f | Pass. At k = 3, 340 searches covered five retrieval modes, three context modes and separate CPU reranking for both hybrids. Held-out raw recall was 1.000 for dense and both hybrids and 0.750 for each keyword method. Reranking improved reciprocal rank on this set at higher p95. |
+| v3/19g | Evaluation complete. Reviewed all 50 nonempty responses from 120 Ask calls. All 30 grounded citations resolved correctly. Each grounded mode answered 4/6 held-out answerable questions and correctly abstained on 8/8 unanswerable ones. Legacy failed safety with three unsupported held-out claims, including a document instruction. No isolation leaks, timeouts, provider errors or fallbacks were observed. |
+| v3/19h | Windows release checks passed. The legacy safety result blocks a recommendation. No defaults, production code, website data, dependencies or saved collections changed. Linux and Docker are checked by the separate push workflow. |
+
+Base `9b21e51083c057d7cb52549593947c5a734c9480`. Tested Git tree before this tracker edit `771b29b617ec7902d1ad782291078da8ecd27815`. Windows 11, MinGW GCC 16.1.0 C++17 `-O2`, Python 3.12.5, Node 24.14.1, Chrome 159.0.8154.113. Logs below are relative to `build/evidence/answers/`. The measured server `$server` and test fixture `$fixture` are `vectordb.exe` and `rag_server.exe` in `build/evidence/phase01-browser-kdpaawyl/`. The server SHA-256 starts with `c79dbe4ccd1538f8`. The isolated interpreter `$cpu` is `build/reranker/venv/Scripts/python.exe`.
+
+| Command | Verification |
+| --- | --- |
+| `& $cpu tests/answers_cpu.py $server build/evidence/answers/local` | Exit 0. Real Ollama and ONNX CPU run in `local.log`. The samples in `local/samples.jsonl` have SHA-256 prefix `1fb77c1bcede270e`. |
+| `python tests/answers_eval.py build/evidence/answers/local` before and after review | Exit 0. `local/review.json` and `local/summary.json`. A separate calculation reproduced all 46 groups in `independent.log`. |
+| `python tests/phase00.py` and `python tests/answers_tests.py $fixture` | Both exited 0. Fresh build in `build/evidence/phase00-20ziqr8x/`. See `offline-local.log` for 104 vector checks, 14,748 comparisons per exact method, 798 vector API checks, 170 collection requests, storage recovery, R3/R4, quotas and expiry. The full run started before the new test entry was added. The final seven offline tests ran separately in `focus-final.log` and are now part of that suite. |
+| `npm.cmd test` and `python tests/phase05.py` | Both exited 0. `npm.log` has 22 passes. `metrics.log` covers 22,800 benchmark samples plus 3,000 scale samples, replay and tamper checks. |
+| `python tests/phase01.py --channel chrome` | Exit 0. `chrome-local.log` and `build/evidence/phase01-browser-g7bcyuhw/` cover the compiled local page and static build, numeric methods, provider downtime, edits, retry, source links and both hybrid choices. |
+| `& $cpu tests/reranker_cpu.py $server`, `& $cpu tests/grounded_cpu.py $server`, `python tests/grounded_browser.py $server --channel chrome --scorer-python $cpu` | All exited 0. Real model checks in `rerank.log`, `grounded.log` and `real-browser.log`. |
+| `python tests/context_cpu.py $server` and `python tests/hybrid_cpu.py $server` | Both exited 0. `context.log` verifies generated prefixes, excerpts, cache reuse and source spans. `hybrid.log` verifies legacy, both hybrids and all three dense indexes on CPU. |
+
+Initial sandbox runs blocked loopback and stalled at Chrome startup. The isolated local reruns used loopback access. The build inputs match the retained headers. No local Docker engine was available. To repeat, use a fresh evidence folder and preserve the raw measurements. Next, investigate missed paraphrases and the legacy instruction and conflict failures. Repeat with more held-out parents and a declared CPU latency limit before proposing a default change.
+
 ## Version 3 vector search at scale
 
 **v3/19a–19d passed on Windows on 30 December 2026 with the measurement limits below.** The 05b and v3/16f prerequisites passed. The largest timed size was 100,000 rows. Both million-row fixtures have verified exact answers only. [Comparison and reproduction commands](../VectorDB-v3/vector-scale-results.md) · [Local runner](../../benchmark/scale.py) · [Independent audit](../../benchmark/scale_report.py) · [Regression cases](../../tests/scale_tests.py)
-
-Next is **v3/19e**. R3 and R4 passed. Review at least three labeled questions from each of the six groups and split by parent document before tuning.
 
 The starting commit was `2288fa55fb9f1bbf46c83f9356183db39fbdf34e`. Windows 11, GCC 16.1.0, Python 3.12.5, one CPU worker at a time. The native build, source hashes, machine details and per-run build IDs are in `build/evidence/vector-scale/build.json` and each workload's `summary.json`. This is a local synthetic benchmark. It adds no service, provider, dependency, website setting or data migration. To repeat a run, use a fresh output directory so earlier evidence stays intact.
 

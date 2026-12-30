@@ -103,6 +103,7 @@ def main():
     run(sys.executable, "-u", "tests/context_api.py", fixture)
     run(sys.executable, "-u", "tests/grounded_api.py", fixture)
     run(sys.executable, "-u", "tests/grounded_hosted.py")
+    run(sys.executable, "-u", "tests/answers_tests.py", fixture)
     print("PASS Phase 00 offline checks")
 
 
