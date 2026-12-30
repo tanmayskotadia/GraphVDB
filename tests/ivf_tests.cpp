@@ -100,6 +100,9 @@ void probeFixture() {
     rejects([&]{index.knn({1},1,0,work);});
     rejects([&]{index.knn({1},1,3,work);});
     rejects([&]{index.knn({1,2},1,1,work);});
+    const double extreme=std::numeric_limits<double>::max();
+    rejects([&]{ IVFFlat bad(rows,{{extreme}}); });
+    rejects([&]{ IVFFlat::probeOrder({0},{{extreme}},1); });
     IVFFlat angular(records({{1,0},{0,1}}),"cosine",2,5);
     rejects([&]{angular.knn({0,0},1,1,work);});
     std::cout << "PASS I1 4.9 -> 4 at " << one.front().first << ", 5.5 at " << both.front().first

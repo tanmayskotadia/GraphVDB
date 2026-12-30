@@ -66,7 +66,7 @@ def warmup():
 
 def invoke(data):
     text = data.get("prompt")
-    if not isinstance(text, str) or not 0 < len(text) <= 32000:
+    if not isinstance(text, str) or not text.strip() or len(text) > 32000:
         raise ValueError("Invalid prompt")
     if "grounded" in data:
         if data.get("model") != "llama3.2:1b" or data["grounded"] not in ("measure", "extract"):
@@ -95,6 +95,10 @@ def invoke(data):
         generated = ollama("generate", {
             "model": "llama3.2:1b", "prompt": text, "stream": False, "options": options,
         })
+        if (generated.get("model") != "llama3.2:1b" or generated.get("done") is not True
+                or generated.get("done_reason") != "stop"
+                or not isinstance(generated.get("response"), str) or not generated["response"].strip()):
+            raise RuntimeError("Incomplete or unexpected generation")
         return {"response": generated["response"]}
     raise ValueError("Unknown model")
 

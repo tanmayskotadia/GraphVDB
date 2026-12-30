@@ -41,7 +41,7 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
     def do_GET(self):
-        self.respond("tags", {"ready": True})
+        self.respond("tags", getattr(self.server,"tags",{"ready":True}))
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -61,7 +61,7 @@ class Provider(BaseHTTPRequestHandler):
             self.respond("embeddings", result, body)
         elif body["model"] == self.server.generator and body.get("stream") is False:
             answer = "Bluebird 47" if DOC["text"] in prompt else "General answer"
-            self.respond("generate", {"response": answer}, body)
+            self.respond("generate", getattr(self.server, "generation_reply", {"response": answer}), body)
         else:
             self.send_error(400)
 
@@ -274,6 +274,7 @@ class Contract:
         expect([call[1]["prompt"] for call in model.calls[-2:]], [" ".join(words[:250]), last], "legacy windows")
         view = listing()
         rows = {row["id"]: row for row in view["documents"]}
+        expect(list(rows), left["ids"] + right["ids"], "parent and chunk reading order")
         expect([rows[id]["words"] for id in left["ids"] + right["ids"]],
                [250, 250, 31], "count words across whitespace")
         expect([rows[id]["documentTitle"] for id in right["ids"]], ["same", "same"], "parent title")
@@ -282,6 +283,9 @@ class Contract:
         expect(next(row["words"] for row in request("/doc/list") if row["id"] == left["ids"][0]),
                first.count(" ")+1, "legacy list remains compatible")
         expect(view["revision"], before["revision"]+1, "one revision for batch")
+        request(f"/doc/delete/{left['ids'][0]}?instanceId={view['instanceId']}&revision={before['revision']}",
+                method="DELETE", status=409)
+        expect(listing(), view, "stale deletion modified the document set")
         expect([row["ordinal"] for row in right["passages"]], [0, 1], "ordered chunks")
         expect(left["documentId"] != right["documentId"], True, "duplicate title parents")
         for result, text, starts in [(left, first, [0]), (right, second, [0, 220])]:
@@ -356,6 +360,35 @@ class Contract:
                     "finite cosine for large float coordinates")
         self.api(f"/doc/delete/{inserted['ids'][0]}", session=session, method="DELETE")
 
+    def provider_edges(self):
+        model, api, expect = self.model, self.api, self.expect
+        for path in ("/doc/search", "/doc/ask"):
+            api(path, dict(question=" \n\t", retrieval="dense"), status=400)
+        expect(len(model.calls), 0, "blank requests rejected before embedding")
+        model.vectors.update(zero=[0, 0], tiny=[1e-32, 0], perpendicular=[0, 1e-32])
+        api("/doc/insert", dict(title="Empty", text="zero", category="notes"), status=503)
+        expect(api("/doc/list"), [], "zero direction cannot be indexed")
+        for text in ("perpendicular", "tiny"):
+            doc = api("/doc/insert", dict(title="Tiny", text=text, category="notes"))
+        query = dict(question="tiny", retrieval="dense")
+        build = api("/doc/indexes", dict(instanceId=doc["instanceId"], revision=doc["revision"],
+                                         type="ivfflat", nlist=2))
+        for method in ("bruteforce", "hnsw", "ivfflat"):
+            options = dict(denseAlgorithm=method)
+            if method == "ivfflat":
+                options.update(buildId=build["buildId"], nprobe=2)
+            contexts = api("/doc/search", dict(query, **options))["contexts"]
+            expect([(hit["id"], hit["denseScore"]) for hit in contexts], [(2, 0), (1, 1)],
+                   "tiny vectors keep direction in "+method)
+        api("/doc/search", dict(query, question="zero"), status=503)
+        for bad in (dict(model="wrong"), dict(done=False), dict(done_reason="length"),
+                    dict(response="  \n")):
+            model.generation_reply = dict({"response": "partial"}, **bad)
+            expect(set(api("/doc/ask", query, status=503)), {"error"}, "unverified general answer")
+        model.generation_reply = dict(response="Ready", done=True, done_reason="stop", model=model.generator)
+        expect(api("/doc/ask", query)["answer"], "Ready", "complete general answer")
+        print("PASS provider validation, tiny cosine vectors, empty direction, blank questions and incomplete answers")
+
     def limits(self):
         api, expect = self.api, self.expect
         session = "c" * 32
@@ -414,6 +447,14 @@ class Contract:
 
     def outage(self):
         api, expect = self.api, self.expect
+        if not self.model.hosted:
+            self.model.tags = {"models":[{"name":EMBED+":latest"}]}
+            status = api("/status")
+            expect(status["missingModels"], [self.model.generator], "missing generator")
+            expect(status["ollamaAvailable"], False, "missing models are not ready")
+            self.model.tags["models"].append({"name":self.model.generator+":latest"})
+            expect(api("/status")["ollamaAvailable"], True, "installed tags")
+            del self.model.tags
         self.model.vectors["short"] = [1]
         expect("error" in api("/doc/insert", dict(DOC, text="short")), True, "reject 767D")
         self.model.vectors["nonfinite"] = [1, float("nan")]
@@ -433,6 +474,8 @@ class Contract:
 
 def run(binary):
     for hosted in (True, False):
+        with fixture_server(binary, hosted) as (port, model):
+            Contract(port, model).provider_edges()
         with fixture_server(binary, hosted) as (port, model):
             contract = Contract(port, model)
             contract.bluebird()

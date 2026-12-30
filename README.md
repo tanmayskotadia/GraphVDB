@@ -2,7 +2,11 @@
 
 **[Open VectorDB](https://graphvdb.vercel.app)** · [Backend health](https://graphvdb-api.onrender.com/healthz)
 
-A demo search works as soon as Render is awake. To try document Q&A, add a title and some text under **Documents**, click **Embed and insert**, then switch to **Ask AI**. The first request after an idle period can take longer while the services start.
+A demo search works as soon as Render is awake. To try document Q&A, add a title and some text under **Documents**, click **Embed and insert**, then choose **Ask with citations** on a stored passage. On desktop the library and question panel appear side by side. The first request after an idle period can take longer while the services start.
+
+**Windows quick start.** Double-click [Start-VectorDB.cmd](Start-VectorDB.cmd). It builds a missing or outdated `db.exe` with MinGW and opens the local page. It reuses an existing server to protect in-memory work. If the launcher reports newer sources, save your numeric collections and keep copies of documents before restarting the server. The launcher respects `PORT` and accepts `--no-browser`. With the default model address it tries to start Ollama from PATH if needed. Numeric search and collections work independently of Ollama.
+
+See [the local review](docs/VectorDB-v3/local-review.md) for the algorithm checks, known limits and test commands.
 
 Use non-sensitive sample text in the hosted demo. The browser sends your text to Render, which calls a server-side Vercel function to reach AWS SageMaker. Each browser tab uses a random session key. Documents and custom vectors are held in memory and can disappear when Render sleeps, restarts, or deploys. The server expires inactive sessions after 30 minutes. Keep a separate copy of your documents.
 
@@ -10,9 +14,9 @@ Use non-sensitive sample text in the hosted demo. The browser sends your text to
 
 | Component | Where it runs | Configuration |
 |---|---|---|
-| Web UI | Vercel | `npm run build` inserts the public `BACKEND_URL` into `dist/index.html` |
+| Web UI | Vercel | `npm run build` inserts the public HTTPS origin from `BACKEND_URL` into `dist/index.html`. Custom domains work. Omit credentials, paths, queries and fragments. |
 | Vector search and RAG | Render Docker web service | The root Dockerfile builds the C++17 server with OpenSSL. Set `APP_ORIGIN` and `MODEL_ORIGIN` to the HTTPS Vercel origin. Use `/healthz` for readiness. |
-| Model access | Vercel function | `api/inference.js` authenticates Render and uses Vercel OIDC with `AWS_ROLE_ARN`. Set `SAGEMAKER_ENDPOINT` to override the existing hosted endpoint. Restrict the role to describing and invoking that endpoint. |
+| Model access | Vercel function | `api/inference.js` authenticates Render and uses Vercel OIDC with `AWS_ROLE_ARN`. Set `SAGEMAKER_ENDPOINT` for a different endpoint. Set `SAGEMAKER_REGION` on Vercel and in GitHub repository variables for another region. Both default to `us-east-1`. Restrict the role to describing and invoking that endpoint. |
 | Models | SageMaker Serverless, US East (N. Virginia) | A private CPU container serves `nomic-embed-text` and `llama3.2:1b` within the 3 GB memory quota. Local Ollama still uses the default 3B model. |
 
 Set the same randomly generated `INFERENCE_KEY` of at least 32 characters in the Render service and Vercel production environment. Use the providers' secret settings. Never include it in frontend code or Git. In the cloud, the C++ API expects a random 32-character lowercase hexadecimal `X-VectorDB-Session` header for writes and document requests. The web UI generates it automatically. The local application uses Ollama directly and needs no cloud settings.
@@ -48,7 +52,7 @@ The demo compares **HNSW**, **KD-Tree**, **Brute Force** and **IVF-Flat**. Local
 | **Demo search** | Compare Brute Force, KD-Tree, HNSW and IVF-Flat on the same query and inspect recall, misses and latency |
 | **3 Distance Metrics** | Cosine distance, Euclidean distance, Manhattan distance |
 | **16D Demo Vectors** | 20 starter vectors across four categories, with deterministic keyword queries |
-| **2D PCA Scatter Plot** | Project the query and records onto the same axes and replay search decisions |
+| **Interactive 3D and 2D PCA** | Rotate the data, inspect overlapping points and replay search decisions |
 | **Local collections** | Import numeric vectors, filter by category, save snapshots and experiment with IVF-PQ |
 | **Real Document Embedding** | Paste any text → Ollama embeds it with `nomic-embed-text` (768D) |
 | **RAG Pipeline** | Search by meaning, keywords or both, optionally rerank on CPU and open cited passages |
@@ -188,7 +192,7 @@ For a local Linux build, use `g++ -std=c++17 -O2 -pthread main.cpp -o vectordb`.
 > **Troubleshooting:**
 > - `g++: command not found` → MSYS2 not in PATH, redo Step 1 point 5
 > - `undefined reference to WSA...` → missing `-lws2_32` flag, add it
-> - Takes too long? Remove `-O2` for faster (but slower executable) compile
+> - The first optimized build can take several minutes. Keep `-O2` on MinGW. Later launches can reuse the executable.
 
 ---
 
@@ -372,7 +376,7 @@ Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner 
 
 For an optional real CPU check, run `python tests/hybrid_cpu.py <path-to-fresh-server>` with Ollama, `nomic-embed-text` and `llama3.2` already installed. It starts temporary loopback servers, checks CPU use and retrieves the sample meeting room in every mode. No model download is needed during the test.
 
-The JavaScript gateway, query and static build tests run separately with `npm test` after `npm ci`. They write `dist/index.html` using a test origin. Rebuild with the intended `BACKEND_URL` before using that output. Run `node --test tests/query.test.mjs` for just the inline UI handlers, including delayed replies and errors. The Python runner retains its Phase 00 filename and runs the expanded native and HTTP regression suites.
+Run `npm test` after `npm ci` for the JavaScript gateway, query and static build checks. The tests build in a temporary directory and preserve your configured `dist/index.html`. Run `node --test tests/query.test.mjs` for just the inline UI handlers, including delayed replies and errors. The Python runner retains its Phase 00 filename and runs the expanded native and HTTP regression suites.
 
 For the browser regression suite, use Python Playwright and an installed Chrome browser. This dependency is only used for testing. The suite checks the KD-Tree traversal label in Search and Compare on both builds.
 
@@ -404,9 +408,11 @@ g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto
 
 ### Vector search and results
 
-On smaller screens, use the **Search**, **Documents** and **Ask AI** tabs at the top. Search moves to the results automatically. Tap **Search** again to return to the controls. On a keyboard, use the arrow keys, Home or End while a tab has focus.
+On smaller screens, use the **Search**, **Documents** and **Ask AI** tabs at the top. Search moves to the results automatically. **Vector space**, **Results** and **Edit query** jump between sections. On a keyboard, use the arrow keys, Home or End while a tab has focus.
 
-1. Choose **Keywords**, **16 coordinates** or **Use stored vector**. Try `binary tree`, enter 16 comma- or space-separated numbers, or choose an ID. Keywords ignore capitalization and repeated whitespace.
+Press Enter in the keyword field to search or Shift+Enter to compare. For multiline coordinates, hold Ctrl or Command as well. Click a point or choose **Similar** on a result to search with that exact stored vector and exclude its own ID. Your category filter stays active. In a comparison, select any successful method to inspect its matches and plot highlights without repeating the request. **Back to comparison** returns to the same timings.
+
+1. Choose **Keywords**, the coordinate entry option or **Use stored vector**. With the starter data, try `binary tree` or enter 16 comma- or space-separated numbers. The demo encoder uses the vocabulary, weights and dimensions in `demo.json`. Unmatched keywords give the same baseline vector and a warning. Use **Documents** for semantic search.
 2. Optionally select a category and an ID to exclude. Categories come from the current records. A stored vector can supply the query even if its ID falls outside the filter.
 3. Choose **HNSW**, **KD-Tree**, **Brute Force** or **IVF-Flat**. Set the distance metric and the number of neighbors. Lower distances are closer.
 4. Click **Search** to see the query coordinates, revision, method and ranked IDs. Changing the slider reuses the vector and reruns the active action.
@@ -418,7 +424,13 @@ Open **HNSW settings** to adjust the graph. A different metric, M, construction 
 
 Changing **efSearch** reuses the current build. Try 10, 25, 50 and 100 with the same stored ID and compare the ranked IDs with Brute Force. The method label shows the effective breadth. The graph panel reports construction time and an untimed replay with distinct visited nodes, distance evaluations and the base-layer stop reason. The search timer excludes both construction and replay.
 
-**The scatter plot** fits PCA to the current records and applies the same mean and axes to the resolved query. The white star stays put when only k changes. The plot can collapse to a line or a single location. Distances and KD-Tree splits use the original coordinates.
+### Explore vector space
+
+**3D** opens by default. Drag to rotate, Shift-drag to pan and scroll or pinch to zoom. With the plot focused, use the arrow keys, `+`, `-` and `0` to rotate, zoom and reset. Switch to **2D** for a flat view. A local collection replay has its own camera.
+
+Select a category in the legend or choose **Query** after a search to focus on its matches. For overlapping points, select an ID and click **Find similar**. **Show all** restores the full plot.
+
+PCA fits the records first, then projects the white query star onto the same axes. The percentage measures how much of the records’ variation the visible axes retain. Search recall is measured separately against Brute Force. Distances and KD-Tree splits always use the original coordinates. A line or a single point can be the correct projection for low-rank or identical records.
 
 ### Replay a search
 
@@ -446,27 +458,29 @@ Leave the shortlist blank for the server default. Compare against IVF-Flat using
 
 Click **Save snapshot** to keep the current numeric collection. Each save replaces its previous snapshot only after the new file has been written and verified. Check **Last saved revision** before stopping the server. New index settings can cause **Unsaved changes** even when the record revision stays the same. If records or settings changed during the save, save again to include them.
 
+If a different server has replaced that snapshot, Save reports a conflict and leaves the open collection intact. Preserve your edits before opening the newer snapshot. Opening it replaces the in-memory collection.
+
 After a restart, open **Collections**, choose a saved revision and click **Open snapshot**. Confirm the replacement if that collection is already open. Brute Force works immediately while the other indexes rebuild. Run **Compare all** to check recall. Opening a snapshot discards later edits to that collection. Other collections stay open. The starter demo, documents and chat are outside the snapshot.
 
 The default directory is `.vectordb/snapshots` under the server's working directory. Set `VECTORDB_SNAPSHOT_DIR` before starting the local server to choose another private directory. Use the same directory on restart. Files contain the original coordinates and text in plain binary form. The server never saves or opens them automatically. If validation fails, the current records remain available. Keep the damaged file separate and recover from a known good copy.
 
 ### Tab 2: Documents (Real Embeddings)
 
-Document markers are display-only overlays keyed by chunk ID. Opening Documents loads the current chunks. Adding or removing chunks leaves the demo vectors, revision, PCA axes and search rankings unchanged.
+On desktop the **Documents** and **Ask AI** tabs show pink markers for keyword previews of chunks. Actual semantic retrieval uses the stored embeddings. After insertion, use the new **Ask** link beside the confirmation to ask about that document immediately. Selecting a pink marker or **Ask with citations** on a passage also scopes the question to its parent document. **Clear filters** restores all documents and categories. Document changes leave demo vectors, revision, PCA axes and search rankings unchanged.
 
 The default local setup uses Ollama to generate 768-dimensional embeddings.
 
 1. Type a title (e.g., `Operating Systems Notes`)
 2. Paste any text — lecture notes, textbook paragraphs, Wikipedia articles
 3. Click **Embed and insert**
-4. Long documents are automatically split into overlapping 250-word chunks
+4. Check the live chunk estimate before submitting. The server splits long documents into 250-word chunks with a 30-word overlap. With title or generated context you can supply a section heading.
 5. The server validates every chunk's embedding before storing the batch in the document collection. A failed embedding leaves the collection unchanged.
 
 ### Tab 3: Ask AI (RAG Pipeline)
 
 1. Make sure you have inserted some documents in Tab 2 first
 2. Type a question about your documents
-3. Click **Ask AI**
+3. Click **Ask AI** or press Ctrl+Enter (Command+Enter on Mac). Hold Shift as well to retrieve passages only. Use **Edit question** to bring back your last question.
 
 **General answer** is the default and may use general knowledge. Choose **Answer from my documents** for a direct quote. Click the number after the answer or focus it and press Enter or Space to highlight the sentence in its original chunk. You can change the filters and retry the same question.
 
@@ -517,6 +531,8 @@ Search defaults to HNSW, cosine distance and five results. Lower distances are c
 | `GET` | `/benchmark?v=...&k=5&metric=cosine` | Compare compatible algorithms |
 | `GET` | `/hnsw-info` | HNSW graph structure and layer stats |
 | `GET` | `/stats` | Database statistics |
+
+For version-checked demo writes, read `instanceId` and `revision` from `/items?versioned=1`. Send both in the JSON insert body or as query parameters on deletion. The browser does this automatically. A stale write returns HTTP 409 without changing the data. Document deletes use the separate version from `/doc/list?details=1`. Legacy unversioned calls remain supported. For full float32 coordinates use the versioned list or search results. The original `/items` display still rounds to four decimal places.
 
 #### Category filters and missing results
 
@@ -785,10 +801,10 @@ As dimensions increase, the split bound can become less useful. Compare timings 
 
 | Problem | Fix |
 |---|---|
-| `Ollama: OFFLINE` in header | Run `ollama serve` in a terminal |
-| Embedding takes forever | Ollama is downloading the model on first use, wait 2 min |
+| Model connection failed | Run `ollama serve`, then select the model badge to retry. |
+| `MISSING MODEL` | Check `ollama list`. For the defaults, install missing models with `ollama pull nomic-embed-text` and `ollama pull llama3.2`. |
 | `g++: command not found` | Add `C:\msys64\ucrt64\bin` to Windows PATH |
-| Port 8080 already in use | Kill the process: `netstat -ano \| findstr 8080` then `taskkill /PID <pid> /F` |
+| Port 8080 already in use | In PowerShell set `$env:PORT='8081'` and run `.\Start-VectorDB.cmd` from the same window. |
 | LLM answer is slow | Normal — llama3.2 takes 10–30s on a laptop CPU. Use llama3.2:1b for faster answers |
 
 ### Use a Smaller/Faster LLM

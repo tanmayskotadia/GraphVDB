@@ -133,6 +133,7 @@ class Collection {
     Snapshot current;
     std::vector<Build> builds;
     std::optional<std::uint64_t> savedRevision;
+    std::optional<std::uint32_t> savedChecksum;
     std::vector<BuildSpec> savedRecipes;
     bool retired = false;
 
@@ -140,6 +141,19 @@ class Collection {
         if (retired || expected.instanceId != current->instanceId || expected.revision != current->revision)
             throw Error(409, "version_conflict", retired || expected.instanceId != current->instanceId ?
                         "instanceId" : "revision", "Collection changed. Refresh and retry.");
+    }
+
+    void invalidateBuilds() {
+        for (auto& build : builds)
+            if (build.state == State::Building || build.state == State::Ready) build.invalidate();
+    }
+
+    static std::shared_ptr<Data> nextRevision(const Snapshot& base) {
+        if (base->revision >= Version::maxRevision)
+            throw Error(409, "revision_limit", "revision", "Revision limit reached. Create a new collection.");
+        auto next = std::make_shared<Data>(*base);
+        ++next->revision;
+        return next;
     }
 
 public:
@@ -170,9 +184,15 @@ public:
         return {savedRevision,!same};
     }
 
-    void markSaved(std::uint64_t revision, std::vector<BuildSpec> recipes) {
+    std::optional<std::uint32_t> lastChecksum() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return savedChecksum;
+    }
+
+    void markSaved(std::uint64_t revision, std::uint32_t checksum, std::vector<BuildSpec> recipes) {
         std::lock_guard<std::mutex> lock(mutex);
         savedRevision=revision;
+        savedChecksum=checksum;
         savedRecipes=std::move(recipes);
     }
 
@@ -193,7 +213,7 @@ public:
     Mutation prepareInsert(const Version& expected, std::vector<VectorItem> batch) const {
         auto base = snapshot(&expected);
         if (batch.empty()) invalid("records", "Provide at least one record");
-        auto next = std::make_shared<Data>(*base);
+        auto next = nextRevision(base);
         std::set<int> reserved;
         for (const auto& row : batch) {
             validate(row.emb, metric);
@@ -213,7 +233,6 @@ public:
             next->categories[row.category].insert(row.id);
             next->rows.emplace(row.id, std::make_shared<const VectorItem>(std::move(row)));
         }
-        ++next->revision;
         return {base, next, std::move(ids)};
     }
 
@@ -221,7 +240,7 @@ public:
         auto base = snapshot(&expected);
         auto it = base->rows.find(id);
         if (it == base->rows.end()) throw Error(404, "not_found", "id", "Record not found");
-        auto next = std::make_shared<Data>(*base);
+        auto next = nextRevision(base);
         removeMembership(next->categories,*it->second);
         if (replacement) {
             if (replacement->id && replacement->id != id) invalid("id", "Record ID differs from path");
@@ -231,7 +250,6 @@ public:
             next->categories[replacement->category].insert(id);
             next->rows.at(id) = std::make_shared<const VectorItem>(std::move(*replacement));
         } else next->rows.erase(id);
-        ++next->revision;
         return {base, next, {id}};
     }
 
@@ -239,8 +257,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         check(*mutation.base);
         current = mutation.next;
-        for (auto& build : builds)
-            if (build.state == State::Building || build.state == State::Ready) build.invalidate();
+        invalidateBuilds();
         return current;
     }
 
@@ -280,6 +297,13 @@ public:
     }
 
     Build finishBuild(const BuildTask& task) {
+        // A snapshot restore can leave queued tasks for an instance that was
+        // edited, superseded or replaced before the worker reached them.
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto& pending = builds.at(task.slot);
+            if (pending.state != State::Building) return pending;
+        }
         using Clock = std::chrono::steady_clock;
         auto start = Clock::now();
         std::shared_ptr<const Index> candidate;
@@ -495,6 +519,7 @@ public:
         std::lock_guard<std::mutex> guard(old->mutex);
         old->check(*expected);
         old->retired = true;
+        old->invalidateBuilds();
         it->second = candidate;
     }
 

@@ -31,13 +31,16 @@ def run(base):
             raise AssertionError(message)
         checks += 1
 
-    def api(path, data=None, method="GET", *, invalid=False, status=None):
+    def api(path, data=None, method="GET", *, invalid=False, status=None, origin=None):
         nonlocal requests
         # A direct connection avoids proxy settings and never follows redirects.
         conn = HTTPConnection(host, url.port, timeout=5)
         try:
             body = data if isinstance(data, str) else json.dumps(data) if data is not None else None
-            conn.request(method, path, body, {"Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            if origin:
+                headers["Origin"] = origin
+            conn.request(method, path, body, headers)
             response = conn.getresponse()
             requests += 1
             accepted = (status,) if status else ((200, 400) if invalid else (200,))
@@ -133,9 +136,17 @@ def run(base):
     check(config["dimension"] == stats["dims"] and config["algorithms"] == stats["algorithms"]
           and config["metrics"] == stats["metrics"] and config["defaultK"] == 5, config)
     special = {"metadata": "Caf\u00e9 \U0001f7e6", "category":"music", "embedding":[1]*16}
+    api("/insert",special,"POST",origin="https://unrelated.invalid",status=403)
+    api("/stats",origin=f"http://127.0.0.1:{url.port}")
     for malformed in (json.dumps(special)+"bad", json.dumps(special)[:-1],
-                      dict(special,embedding=[True]*16), dict(special,embedding=[1e11]*16)):
+                      dict(special,embedding=[True]*16), dict(special,embedding=[1e11]*16),
+                      dict(special,embedding=[1e-50]*16), dict(special,metadata=" \t ")):
         api("/insert",malformed,"POST",invalid=True)
+    for coord in ("10000000001", "1e-50"):
+        api("/search?v="+coord+",1"*15, status=400)
+    stamp = f"instanceId={view['instanceId']}&revision={view['revision']}"
+    for query in ("revisio=1", stamp+"&revision=0", stamp+"&"+stamp):
+        api("/delete/1?"+query, method="DELETE", status=400)
     api("/delete/"+("9"*30),method="DELETE",status=400)
     check(api("/items?versioned=1")==view,"malformed insert modified demo")
     marker = api("/insert",special,"POST")["id"]
@@ -285,6 +296,12 @@ def query_contract(api, check):
         check(rounded == [1, 1], "expected the display coordinates to collide")
         plotted = {r["id"]: r["embedding"] for r in api("/items?versioned=1")["items"]}
         check(plotted[a] != plotted[b], "PCA inputs lost stored precision")
+        for instance, rev in ((version, revision), ("expired", revision+2)):
+            api("/insert", dict(row, instanceId=instance, revision=rev), "POST", status=409)
+            api(f"/delete/{a}?instanceId={instance}&revision={rev}", method="DELETE", status=409)
+        api("/insert", dict(row, revision=revision+2), "POST", status=400)
+        api(f"/delete/{a}?instanceId={version}", method="DELETE", status=400)
+        check(api("/stats")["revision"] == revision+2, "stale write modified the demo")
         for source in ids:
             traced = api(f"/search?sourceId={source}&algo=bruteforce&trace=1")
             check(plotted[source] == traced["vector"], "plotted record differs from resolved query")
@@ -292,6 +309,7 @@ def query_contract(api, check):
             api(path + params, status=409)
         numeric = api("/search?metric=euclidean&k=2&algo=bruteforce&v=1" + ",0" * 15)
         check([r["id"] for r in numeric["results"]] == [b, a], numeric)
+        check(all(r["embedding"] == plotted[r["id"]] for r in numeric["results"]), "lossy result coordinates")
         for excluded in (False, True):
             query = f"sourceId={a}&metric=euclidean&k=2&nprobe=4&instanceId={version}&revision={revision+2}"
             if excluded:

@@ -77,8 +77,10 @@ int main(int argc,char** argv) {
     reject([&]{registry.install(active,*next);});
     assert(registry.get(c->id)==c);
     auto late=c->prepareEdit(*newer,2,{});
+    auto queued=c->beginBuild(*newer,{"kdtree","euclidean",{}});
     registry.install(active,*newer);
     reject([&]{c->publish(late);});
+    assert(c->finishBuild(queued).state==State::Stale);
     reject([&]{active->snapshot(next.get());});
     assert(registry.get(c->id)==active);
     Read during(*active,*saved,"euclidean",2,{1});

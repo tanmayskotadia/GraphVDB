@@ -54,6 +54,9 @@ void training() {
     tampered=m.save();
     tampered["trainingIds"][0]=999;
     reject([&]{pq::Model::load(tampered,p,m.id);});
+    tampered=m.save();
+    tampered["books"][0][0]=std::numeric_limits<double>::max();
+    reject([&]{pq::Model::load(tampered,p,m.id);});
     auto wrongSample=m;
     std::swap(wrongSample.trainingIds[0],wrongSample.trainingIds[1]);
     reject([&]{wrongSample.validate(p);});

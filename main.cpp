@@ -34,6 +34,14 @@ static const std::string appOrigin = env("APP_ORIGIN", "http://localhost:" + por
 
 using collections::Json;
 
+// Refuse values which would quietly turn into a different (zero) coordinate
+// when an encoded double is stored as float32.
+static bool validCoordinate(const Json& value, float limit) {
+    if (!value.is_number()) return false;
+    const double x = value.get<double>();
+    return std::isfinite(x) && std::abs(x) <= limit && (x == 0 || float(x) != 0);
+}
+
 struct DemoConfig {
     Json encoder;
     std::vector<VectorItem> items;
@@ -49,7 +57,7 @@ struct DemoConfig {
         if (!weights.is_array() || weights.empty() || !groups.is_array() || groups.empty())
             throw std::runtime_error("Expected encoder groups and weights");
         auto check = [](const Json& value) {
-            if (!value.is_number() || std::abs(value.get<double>()) > VectorDB::coordinateLimit)
+            if (!validCoordinate(value, VectorDB::coordinateLimit))
                 throw std::runtime_error("Invalid demo coordinate");
         };
         check(encoder.at("baseline"));
@@ -62,8 +70,11 @@ struct DemoConfig {
             if (!ids.insert(id).second || !group.at("keywords").is_array())
                 throw std::runtime_error("Invalid demo group");
             for (const auto& word : group.at("keywords"))
-                if (!word.is_string() || word == "") throw std::runtime_error("Invalid demo keyword");
+                if (!word.is_string() || word.get_ref<const std::string&>().find_first_not_of(" \t\r\n")==std::string::npos)
+                    throw std::runtime_error("Invalid demo keyword");
         }
+        if (weights.size() > std::numeric_limits<int>::max()/groups.size())
+            throw std::runtime_error("Demo dimension is too large");
         dimension = int(weights.size() * groups.size());
         const auto& records = config.at("items");
         if (!records.is_array() || (hosted && records.size() > VectorDB::demoLimit))
@@ -85,6 +96,9 @@ const DemoConfig& demoConfig() {
 }
 
 constexpr int docDefaultK = 3, docMaxK = 5, chunksPerInsert = 4, chunksPerSession = 24;
+constexpr size_t passageWords = 250, passageOverlap = 30, maxQuestionBytes = 2000;
+constexpr size_t hostedTitleBytes = 300, hostedTextBytes = 16000, hostedCategoryBytes = 32;
+constexpr size_t hostedMetadataBytes = 500;
 constexpr int idleMinutes = 30;
 
 std::string jS(const std::string& s) {
@@ -130,7 +144,7 @@ std::vector<float> embeddingField(const Json& body, size_t dims, float limit) {
     std::vector<float> v;
     v.reserve(dims);
     for (const auto& value : *it) {
-        if (!value.is_number() || std::abs(value.get<double>()) > limit) return {};
+        if (!validCoordinate(value,limit)) return {};
         v.push_back(value.get<float>());
     }
     return v;
@@ -149,11 +163,11 @@ std::vector<float> demoVector(const std::string& input) {
             ++first;
             if (first == token.size() || token[first] == '-') return {};
         }
-        float value;
+        double value;
         auto parsed = std::from_chars(token.data()+first, end, value);
         if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value) ||
-            std::abs(value) > VectorDB::coordinateLimit) return {};
-        values.push_back(value);
+            std::abs(value) > VectorDB::coordinateLimit || (value != 0 && float(value)==0)) return {};
+        values.push_back(float(value));
     }
     return values;
 }
@@ -168,17 +182,30 @@ T parseNumber(const std::string& text, const char* field) {
     return number;
 }
 
-VectorDB::Query readQuery(const httplib::Request& req, bool graphOnly = false) {
+void checkQueryKeys(const httplib::Request& req) {
     // httplib collapses identical key/value pairs, so also check the raw field count.
     if (req.target.find('?') != std::string::npos &&
         req.params.size() != 1 + std::size_t(std::count(req.target.begin(), req.target.end(), '&')))
         throw std::invalid_argument("Duplicate or empty query field");
+    for (const auto& [key, value] : req.params)
+        if (req.get_param_value_count(key) != 1 || (value.empty() && key!="category"))
+            throw std::invalid_argument("Duplicate or empty query field");
+}
+
+// Unversioned deletes remain available to legacy clients. A misspelled or
+// incomplete version must never silently turn into an unconditional delete.
+void checkDeleteVersion(const httplib::Request& req) {
+    checkQueryKeys(req);
+    if (!req.params.empty() && (req.params.size()!=2 || !req.has_param("instanceId") || !req.has_param("revision")))
+        throw std::invalid_argument("Expected one dataset instance and revision.");
+}
+
+VectorDB::Query readQuery(const httplib::Request& req, bool graphOnly = false) {
+    checkQueryKeys(req);
     VectorDB::Query q;
     if (!graphOnly && req.has_param("v") == req.has_param("sourceId"))
         throw std::invalid_argument("Supply exactly one of v or sourceId");
     for (const auto& [key, value] : req.params) {
-        if (req.get_param_value_count(key) != 1 || (value.empty() && key!="category"))
-            throw std::invalid_argument("Duplicate or empty query field");
         if (key == "metric") q.metric = value;
         else if (key == "M") q.settings.M = parseNumber<int>(value, "M");
         else if (key == "efConstruction") q.settings.efConstruction = parseNumber<int>(value, "efConstruction");
@@ -265,7 +292,7 @@ void writeMethod(std::ostream& out, const VectorDB::SearchOut& method, const Vec
         if (i) out << ',';
         out << "{\"id\":" << h.id << ",\"metadata\":" << jS(h.meta)
             << ",\"category\":" << jS(h.cat) << ",\"distance\":" << h.dist
-            << ",\"embedding\":" << jVec(h.emb) << '}';
+            << ",\"embedding\":" << jVec(h.emb,true) << '}';
     }
     out << ']';
     auto report=collections::coverage(method.requestedK,method.eligibleCount,method.hits.size(),method.budget);
@@ -369,8 +396,9 @@ struct Passage {
 // Use the same stream tokenization as legacy indexing. Byte offsets refer to
 // the original string, including whitespace between words and at its edges.
 std::vector<Passage> chunkText(const std::string& text,
-                               size_t chunkWords = 250, size_t overlapWords = 30)
+                               size_t chunkWords = passageWords, size_t overlapWords = passageOverlap)
 {
+    if (overlapWords >= chunkWords) throw std::invalid_argument("Overlap must be smaller than the chunk.");
     std::istringstream stream(text);
     std::vector<size_t> starts;
     std::string word;
@@ -591,15 +619,27 @@ public:
         c.mode = "generated";
     }
 
-    bool isAvailable() {
+    bool isAvailable(std::vector<std::string>& missing) {
         httplib::Client cli(origin);
         configure(cli);
         cli.set_read_timeout(10, 0);
         auto res = cli.Get(hosted ? "/api/inference" : "/api/tags");
-        return res && res->status == 200;
+        if (!res || res->status != 200) return false;
+        const auto data = objectBody(res->body);
+        if (hosted || !data.contains("models")) return data.contains("ready") && data.at("ready")==true;
+        const auto& tags=data.at("models");
+        if (!tags.is_array()) return false;
+        for (const auto& expected : {embedModel,genModel}) {
+            if (std::none_of(tags.begin(),tags.end(),[&](const Json& tag) {
+                auto name=stringField(tag,"name");
+                return name==expected || name==expected+":latest";
+            })) missing.push_back(expected);
+        }
+        return missing.empty();
     }
 
-    // Returns empty vector if Ollama is not running or model not found
+    // Every document index uses cosine. A zero vector has no direction, and
+    // accepting it would produce arbitrary dense hits and break IVF training.
     std::vector<float> embed(const std::string& text) {
         httplib::Client cli(origin);
         configure(cli);
@@ -608,7 +648,9 @@ public:
         if (!res || res->status != 200) return {};
         auto data = objectBody(res->body);
         if (data.contains("model") && data.at("model") != embedModel) return {};
-        return embeddingField(data, embeddingDimensions, std::numeric_limits<float>::max());
+        auto vector = embeddingField(data, embeddingDimensions, std::numeric_limits<float>::max());
+        if (std::none_of(vector.begin(), vector.end(), [](float x) { return x != 0; })) return {};
+        return vector;
     }
 
     // An unavailable generator returns an empty answer.
@@ -621,13 +663,20 @@ public:
         auto body = Json{{"model",genModel},{"prompt",prompt},{"stream",false}}.dump();
         auto res = cli.Post(hosted ? "/api/inference" : "/api/generate", body, "application/json");
         if (!res || res->status != 200) return {};
-        return stringField(objectBody(res->body), "response");
+        const auto data = objectBody(res->body);
+        // Older providers return just the response string. Honor completion
+        // and identity metadata when present instead of publishing partial text.
+        if ((data.contains("model") && data.at("model") != genModel) ||
+            (data.contains("done") && data.at("done") != true) ||
+            (data.contains("done_reason") && data.at("done_reason") != "stop")) return {};
+        const auto answer = stringField(data, "response");
+        return contextual::trim(answer).empty() ? "" : answer;
     }
 
     // Ollama reports the count for the complete templated prompt. A one-token
     // preflight uses the same generator, tokenizer and template as extraction.
     // Discard its output and disable both truncation and context shifting.
-    void extract(grounding::Evidence& evidence, Json& result) {
+    void extract(grounding::Evidence& evidence, Json& result, const std::function<bool()>& current) {
         using namespace grounding;
         using contextual::GenerationError;
         if (!evidence.answerable()) return;
@@ -635,6 +684,9 @@ public:
         httplib::Client cli(origin);
         configure(cli);
         auto invoke = [&](const std::string& prompt, bool measure) {
+            // A workspace can change while this request waits for the model
+            // or between review calls. Stop sending stale source material.
+            if (!current()) throw GenerationError("Documents changed. Refresh and retry.");
             Json body = {{"model",genModel},{"prompt",prompt},{"stream",false}};
             if (hosted) body["grounded"] = measure ? "measure" : "extract";
             else {
@@ -688,7 +740,7 @@ public:
 
         // Bound total CPU work for a single request. Never drop unchecked
         // alternatives to manufacture agreement.
-        retrieval::Terms answer;
+        std::string answer;
         for (const auto& s : evidence.sources) {
             const auto review = checked(evidence.review(s),false);
             if (review.is_null()) return sourceOnly();
@@ -795,19 +847,10 @@ struct IndexProgress {
 };
 
 class DocumentDB {
-    // Preserve the existing float32 scores at the document retrieval cutoff.
+    // Preserve float32 scores at the classic cutoff, but use the same
+    // scale-independent calculation as the cosine collection indexes.
     static Score documentCosine(const std::vector<float>& a, const std::vector<float>& b) {
-        float dot = 0, na = 0, nb = 0;
-        for (size_t i = 0; i < a.size(); ++i) {
-            dot += a[i]*b[i];
-            na += a[i]*a[i];
-            nb += b[i]*b[i];
-        }
-        if (na < 1e-9f || nb < 1e-9f) return 1;
-        const float norm = std::sqrt(na) * std::sqrt(nb);
-        // Finite float inputs can overflow the legacy accumulator.
-        if (!std::isfinite(dot) || !std::isfinite(norm)) return cosine(a, b);
-        return 1.0f - dot / norm;
+        return float(collectionCosine(a, b));
     }
 
 public:
@@ -965,21 +1008,29 @@ public:
             const int id = row.id;
             validateVector(row.vector->emb, dims);
             next->nextId = std::max(next->nextId, id + 1);
-            next->hnsw.insert(row.vector);
+            if (replaced.empty()) next->hnsw.insert(row.vector);
             next->bf.insert(row.vector);
             next->keywords.insert(id, row.passage.retrievalText());
             next->store.emplace(id, std::make_shared<const DocItem>(std::move(row)));
         }
+        if (!replaced.empty()) rebuildGraph(*next);
         // Cancellation and the final publication have a single winner.
         auto running = JobState::running;
         if (progress && !progress->state.compare_exchange_strong(running, JobState::committing)) return {};
         return publish(base, next) ? next : nullptr;
     }
 
+    // Removing a bridge can strand live passages. Rebuild once per batch,
+    // in stable ID order, before publishing the new immutable view.
+    static void rebuildGraph(View& next) {
+        HNSW graph(documentCosine);
+        for (int id : next.eligibleIds({})) graph.insert(next.store.at(id)->vector);
+        next.hnsw = std::move(graph);
+    }
+
     static void erase(View& next, int id) {
         next.keywords.remove(id);
         next.store.erase(id);
-        next.hnsw.remove(id);
         next.bf.remove(id);
     }
 
@@ -987,6 +1038,7 @@ public:
         if (!base->store.count(id)) return false;
         auto next = std::make_shared<View>(*base);
         erase(*next, id);
+        rebuildGraph(*next);
         next->ivf.reset();
         ++next->revision;
         return publish(base, next);
@@ -1070,12 +1122,13 @@ struct DocumentBatch {
                 return;
             }
         }
-        if (title.empty() || (mode != "none" && contextual::trim(title).empty()) || text.empty())
+        if (contextual::trim(title).empty() || text.empty())
             throw std::invalid_argument("need title and text");
         auto chunks = chunkText(text);
         if (chunks.empty()) throw std::invalid_argument("need title and text");
         if (hosted && (chunks.size() > chunksPerInsert || base->store.size() + chunks.size() > chunksPerSession ||
-                       title.size() > 300 || heading.size() > 300 || text.size() > 16000 || category.size() > 32))
+                       title.size() > hostedTitleBytes || heading.size() > hostedTitleBytes ||
+                       text.size() > hostedTextBytes || category.size() > hostedCategoryBytes))
             throw std::invalid_argument("Use a shorter title or document. Limit " +
                 std::to_string(chunksPerInsert) + " chunks per insert and " +
                 std::to_string(chunksPerSession) + " per session.");
@@ -1328,6 +1381,23 @@ public:
 // The workspace and model client must outlive the handlers registered on svr.
 void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& models,
                      retrieval::PairScorer pairScorer = {}) {
+    if (!hosted) {
+        // CORS headers control reads. Check the browser's origin before a
+        // cross-site write can touch the local workspace or invoke a model.
+        svr.set_pre_routing_handler([](const httplib::Request& req, httplib::Response& res) {
+            using Decision=httplib::Server::HandlerResponse;
+            if (!req.has_header("Origin")) return Decision::Unhandled;
+            const auto origin=req.get_header_value("Origin");
+            const auto suffix=req.local_port==80 ? std::string{} : ":"+std::to_string(req.local_port);
+            if (req.get_header_value_count("Origin")==1 &&
+                (origin==appOrigin || origin=="http://127.0.0.1"+suffix || origin=="http://localhost"+suffix))
+                return Decision::Unhandled;
+            res.status=403;
+            res.set_content(R"({"error":"Open VectorDB from the local server or its configured app origin."})",
+                            "application/json");
+            return Decision::Handled;
+        });
+    }
     if (hosted) {
         // Render handles browser keep-alive. Use a fresh upstream connection
         // so a bodyless DELETE cannot stall the next request to this server.
@@ -1384,11 +1454,28 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         const auto body = objectBody(req.body);
         auto meta = stringField(body, "metadata"), cat = stringField(body,"category");
         auto emb = embeddingField(body, db.dims, VectorDB::coordinateLimit);
-        if (meta.empty() || emb.empty() || (body.contains("category") && !body.at("category").is_string())) {
+        if (meta.find_first_not_of(" \t\r\n")==std::string::npos || emb.empty() ||
+            (body.contains("category") && !body.at("category").is_string())) {
             res.set_content("{\"error\":\"invalid body\"}", "application/json"); return;
         }
-        const bool tooLong = hosted && (meta.size() > 500 || cat.size() > 32);
-        int id = tooLong ? 0 : db.insert(meta, cat, emb, cosine, hosted ? VectorDB::demoLimit : 0);
+        if (hosted && (meta.size()>hostedMetadataBytes || cat.size()>hostedCategoryBytes))
+            return res.set_content(R"({"error":"Description or category exceeds the hosted byte limit."})","application/json");
+        std::optional<VectorDB::Version> expected;
+        if (body.contains("instanceId") || body.contains("revision")) {
+            if (stringField(body,"instanceId").empty() || !body.contains("revision") ||
+                !body.at("revision").is_number_unsigned()) {
+                res.status = 400;
+                return res.set_content(R"({"error":"Expected a dataset instance and revision."})","application/json");
+            }
+            expected = VectorDB::Version{stringField(body,"instanceId"),body.at("revision").get<std::uint64_t>()};
+        }
+        int id;
+        try {
+            id = db.insert(meta, cat, emb, cosine, hosted ? VectorDB::demoLimit : 0, expected);
+        } catch (const VectorDB::Stale& e) {
+            res.status = 409;
+            return res.set_content(Json{{"error",e.what()}}.dump(),"application/json");
+        }
         if (!id) {
             res.set_content(R"({"error":"Demo vector limit reached"})", "application/json"); return;
         }
@@ -1397,14 +1484,23 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
 
     svr.Delete(R"(/delete/(\d+))", scoped([&](const httplib::Request& req, httplib::Response& res,
             VectorDB& db, DocumentDB&) {
-        int id;
-        try { id = parseNumber<int>(req.matches[1].str(), "id"); }
-        catch (const std::invalid_argument&) {
+        bool ok;
+        try {
+            int id = parseNumber<int>(req.matches[1].str(), "id");
+            std::optional<VectorDB::Version> expected;
+            checkDeleteVersion(req);
+            if (!req.params.empty()) {
+                expected = VectorDB::Version{req.get_param_value("instanceId"),
+                    parseNumber<std::uint64_t>(req.get_param_value("revision"),"revision")};
+            }
+            ok = db.remove(id, expected);
+        } catch (const VectorDB::Stale& e) {
+            res.status = 409;
+            return res.set_content(Json{{"error",e.what()}}.dump(),"application/json");
+        } catch (const std::invalid_argument& e) {
             res.status = 400;
-            res.set_content(R"({"error":"Invalid ID"})", "application/json");
-            return;
+            return res.set_content(Json{{"error",e.what()}}.dump(),"application/json");
         }
-        bool ok = db.remove(id);
         res.set_content("{\"ok\":" + std::string(ok ? "true" : "false") + "}",
                         "application/json");
     }));
@@ -1445,6 +1541,8 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                                  {"denseAlgorithms",{"bruteforce","hnsw","ivfflat"}},
                                  {"defaultK",docDefaultK},{"maxK",docMaxK}};
             auto& docs = demo["documents"];
+            docs.update({{"chunkWords",passageWords},{"overlapWords",passageOverlap},
+                         {"maxQuestionBytes",maxQuestionBytes}});
             docs["answerModes"] = Json::array({
                 {{"value","general"},{"label","General answer"},{"hint","Ask AI may use general knowledge."}},
                 {{"value","grounded"},{"label","Answer from my documents"},{"requiresCitation",true},
@@ -1464,8 +1562,13 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                 });
             }
             if (hosted) {
+                demo["maxMetadataBytes"]=hostedMetadataBytes;
+                demo["maxCategoryBytes"]=hostedCategoryBytes;
+                demo["maxItems"]=VectorDB::demoLimit;
                 demo["documents"]["idleMinutes"] = idleMinutes;
                 demo["documents"]["chunksPerInsert"] = chunksPerInsert;
+                docs.update({{"chunksPerSession",chunksPerSession},{"maxTitleBytes",hostedTitleBytes},
+                             {"maxTextBytes",hostedTextBytes},{"maxCategoryBytes",hostedCategoryBytes}});
             }
             auto graphDefaults=std::move(demo.at("hnswDefaults"));
             demo.erase("hnswDefaults");
@@ -1577,15 +1680,17 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     svr.Delete(R"(/doc/delete/(\d+))", scoped([docError,stale](const httplib::Request& req, httplib::Response& res,
             VectorDB&, DocumentDB& db) {
         try {
+            checkDeleteVersion(req);
             int id = parseNumber<int>(req.matches[1].str(), "id");
             auto view = db.pin();
-            if (req.has_param("instanceId") && req.get_param_value("instanceId") != view->instanceId)
+            if ((req.has_param("instanceId") && req.get_param_value("instanceId") != view->instanceId) ||
+                (req.has_param("revision") && req.get_param_value("revision") != std::to_string(view->revision)))
                 return stale(res);
             bool ok = db.remove(id, view);
             if (!ok && db.pin() != view) return stale(res);
             res.set_content(Json{{"ok", ok}}.dump(), "application/json");
-        } catch (const std::invalid_argument&) {
-            docError(res, 400, "Invalid ID");
+        } catch (const std::invalid_argument& error) {
+            docError(res, 400, error.what());
         }
     }));
 
@@ -1616,7 +1721,9 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         auto view = db.pin();
         const bool details = req.get_param_value("details") == "1";
         Json rows = Json::array();
-        for (const auto& [id, item] : view->store) {
+        // Keep multi-chunk documents in reading order across hash rebalances.
+        for (const int id : view->eligibleIds({})) {
+            const auto& item = view->store.at(id);
             const auto content = details ? item->original() : item->passage.text;
             size_t end = 0;
             for (int chars = 0; end < content.size() && chars < 120; ++chars) {
@@ -1681,8 +1788,8 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         const auto question = stringField(body, "question");
         const int k = documentK(body);
         const bool keywordSearch = !ask && useKeywords && !useDense;
-        if ((question.empty() && !(keywordSearch && body.contains("question") && body.at("question").is_string())) ||
-            question.size() > 2000 || (ask && enhanced && contextual::trim(question).empty()))
+        if (!body.contains("question") || !body.at("question").is_string() ||
+            question.size() > maxQuestionBytes || (!keywordSearch && contextual::trim(question).empty()))
             return docError(res, details ? 400 : 200, "need question");
         if ((mode != "dense" && !useKeywords) ||
             (!useDense && (body.contains("denseAlgorithm") || body.contains("buildId") || body.contains("nprobe"))) ||
@@ -1842,7 +1949,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             result.update({{"answer",""},{"model",models.genModel},{"docCount",view->store.size()},
                            {"status","insufficient_evidence"}});
             try {
-                models.extract(*evidence,result);
+                models.extract(*evidence,result, [&] { return db.pin() == view; });
             } catch (const contextual::GenerationError& e) {
                 if (db.pin() != view) return stale(res);
                 return docError(res,503,e.what());
@@ -1884,10 +1991,12 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     // GET /status
     svr.Get("/status", scoped([&](const httplib::Request&, httplib::Response& res,
             VectorDB& db, DocumentDB& docDB) {
-        bool up = models.isAvailable();
+        std::vector<std::string> missing;
+        bool up = models.isAvailable(missing);
         auto docs = docDB.pin();
         std::ostringstream ss;
         ss << "{\"ollamaAvailable\":"  << (up ? "true" : "false")
+           << (missing.empty() ? "" : ",\"missingModels\":"+Json(missing).dump())
            << R"(,"provider":)" << jS(hosted ? "SageMaker" : "Ollama")
            << ",\"embedModel\":"       << jS(models.embedModel)
            << ",\"genModel\":"         << jS(models.genModel)
@@ -1919,6 +2028,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         if (hosted) { res.set_content(R"({"service":"VectorDB"})", "application/json"); return; }
         std::ifstream f("index.html");
         if (!f.is_open()) { res.status = 404; return; }
+        res.set_header("Cache-Control", "no-store");
         res.set_content(
             std::string(std::istreambuf_iterator<char>(f),
                         std::istreambuf_iterator<char>()),

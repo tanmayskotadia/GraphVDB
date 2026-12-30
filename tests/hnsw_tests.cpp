@@ -47,6 +47,8 @@ static void deletion() {
         assert(expected.size() == graph.hits.size());
         for (size_t i = 0; i < expected.size(); ++i) assert(expected[i].second == graph.hits[i].id);
         if (alive.empty()) {
+            const auto& flat = result.methods.at(3);
+            assert(flat.error.empty() && flat.exact && flat.hits.empty() && !flat.ivf);
             assert(info.entryPoint == -1 && info.topLayer == -1 && info.components == 0);
             assert(graph.hits.empty() && graph.trace->stopReason == "empty");
             break;
@@ -102,6 +104,67 @@ static void settings() {
     try { run(); assert(false); } catch (const std::invalid_argument&) {}
     q.settings.M = 4;
     assert(run().graph->buildId == valid);
+}
+
+static void validation() {
+    HNSW graph(collectionCosine), control(collectionCosine);
+    auto reject = [&](auto work) {
+        try { work(); assert(false); } catch (const std::invalid_argument&) {}
+    };
+    reject([&]{ graph.insert({1,"","",{}}); });
+    reject([&]{ graph.insert({1,"","",{0,0}}); });
+    reject([&]{ graph.insert({1,"","",{NAN,1}}); });
+    assert(!graph.size());
+    for (int id=1; id<=48; ++id) {
+        VectorItem v{id,"","",{float(id),1}};
+        graph.insert(v);
+        control.insert(v);
+        reject([&]{ graph.insert(v); });
+        reject([&]{ graph.insert({id+1,"","",{1}}); });
+        reject([&]{ graph.insert({id+1,"","",{INFINITY,1}}); });
+        assert(graph.size()==control.size());
+    }
+    // Failed inserts must not advance the random sequence for layer selection.
+    auto observed=graph.getInfo(), expected=control.getInfo();
+    assert(observed.nodesPerLayer==expected.nodesPerLayer && observed.entryPoint==expected.entryPoint);
+    assert(observed.edgesPerLayer==expected.edgesPerLayer && observed.components==expected.components);
+    reject([&]{ graph.knn({1,2},0,10); });
+    reject([&]{ graph.knn({1,2},1,0); });
+    reject([&]{ graph.knn({1},1,10); });
+    std::cout << "PASS HNSW validation before graph or random state changes\n";
+}
+
+static void exhaustedBaseLinks() {
+    HNSW graph(euclidean);
+    // More coincident points than available backlinks. Pruning favors smaller
+    // IDs, so the only exact match may be unreachable from the base entry.
+    for (int id=1; id<=80; ++id) graph.insert({id,"","",{1,1}});
+    graph.insert({81,"","",{0,1}});
+    auto info = graph.getInfo();
+    assert(info.components==1 && info.unreachable>0);
+    HnswTrace trace;
+    SearchTrace log(1024);
+    auto full = graph.knn({0,1},81,81,&trace,&log);
+    assert(!log.truncated && trace.visited.size()==81 && trace.distanceCount>=81);
+    assert(full.size()==81 && full.front()==Neighbor(0,81));
+    for (int id=1; id<=80; ++id) assert(full[id]==Neighbor(1,id));
+    assert(std::count_if(log.events.begin(),log.events.end(),[](const auto& e){
+        return e.layer==0 && std::string(e.type)=="entry";
+    })>1);
+    assert(full==graph.knn({0,1},81,81));
+    const std::set<int> rare{78,79,80,81};
+    const Eligibility filter(rare);
+    FilterBudget budget;
+    auto bounded=graph.knn({0,1},4,4,&trace,nullptr,&filter,&budget);
+    assert(bounded.size()<4 && budget.expanded==16 && budget.limit==16);
+    auto hits=graph.knn({0,1},4,81,&trace,nullptr,&filter,&budget);
+    assert((hits==std::vector<Neighbor>{{0,81},{1,78},{1,79},{1,80}}));
+    assert(budget.expanded==81 && trace.visited.size()==81);
+    graph.remove(81);
+    graph.remove(info.entryPoint);
+    auto live=graph.knn({0,1},81,81);
+    assert(live.size()==graph.size() && live.back().second<=80);
+    std::cout << "PASS HNSW directed dead ends, restart trace, breadth limits and deletion\n";
 }
 
 static void disconnected() {
@@ -204,6 +267,8 @@ static void sweep() {
 int main() {
     deletion();
     settings();
+    validation();
+    exhaustedBaseLinks();
     disconnected();
     sweep();
     std::cout << "PASS HNSW H1, settings, explicit builds, recall sweep\n";

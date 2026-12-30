@@ -83,9 +83,14 @@ struct Model {
         require(centers==p.flat.summary().centers,"IVF-PQ centers differ from the partition");
         require(trainingIds==p.flat.summary().trainingIds,"Mismatched training sample");
         require(books.size()==settings.groups,"Wrong codebook count");
+        // A residual is the difference between a float32 coordinate and
+        // the mean of float32 coordinates. Reject out-of-range persisted
+        // values before they can overflow a squared lookup-table entry.
         for (const auto& book:books)
             require(book.size()==settings.representatives*width() &&
-                std::all_of(book.begin(),book.end(),[](double x){return std::isfinite(x);}),
+                std::all_of(book.begin(),book.end(),[](double x){
+                    return std::abs(x) <= 2.0 * std::numeric_limits<float>::max();
+                }),
                 "Invalid residual codebook");
     }
 

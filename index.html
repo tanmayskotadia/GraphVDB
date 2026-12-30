@@ -56,14 +56,32 @@ header .badge:hover { border-color:currentColor; }
 .left-panel > *, .tab-content > * { flex-shrink:0; }
 .right-panel { width:clamp(315px,26vw,410px); border-left:1px solid var(--border); }
 .center-panel { flex:1; display:flex; flex-direction:column; min-width:0; }
-.plot-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:20px 22px 0; }
+.plot-heading { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:10px; padding:20px 22px 0; }
 .plot-heading h2, .left-panel h2 { font-size:17px; font-weight:600; letter-spacing:-.35px; }
 .plot-heading p { margin-top:3px; color:var(--muted); font-size:12px; }
 .plot-heading label { flex-shrink:0; }
+.plot-tools,.plot-switch { display:flex; align-items:center; gap:10px; }
+.plot-switch { border:1px solid var(--border); background:var(--card); border-radius:8px; padding:3px; gap:2px; }
+.plot-switch button,#cameraTools button { width:auto; background:transparent; color:var(--muted); padding:5px 10px; border-radius:5px; font-size:12px; }
+.plot-switch button[aria-pressed=true] { background:#14372e; color:var(--accent); }
+.plot-switch button:hover,#cameraTools button:hover { color:white; background:#202628; }
+#cameraTools:not([hidden]) { display:flex; align-items:center; justify-content:center; gap:5px; margin:0 auto 6px; }
+#cameraTools button { min-width:32px; min-height:30px; color:var(--text); border:1px solid var(--border); background:#0a0c0e; }
+#cameraTools #zoomIn,#cameraTools #zoomOut { font:16px/1 var(--mono); }
+#zoomValue { font:12px var(--mono); color:var(--muted); min-width:44px; text-align:center; }
+canvas[data-view="3d"] { touch-action:none; cursor:grab; }
+#scatter:focus-visible { outline-offset:-3px; }
 .plot-area { flex:1; min-height:0; position:relative; }
 #scatter { position:absolute; display:block; width:100%; height:100%; }
-#legend { flex-direction:row; flex-wrap:wrap; justify-content:center; gap:9px 18px; padding:12px 16px 22px; }
-#legend .leg-row { font-size:12px; gap:7px; }
+#legend { flex-wrap:wrap; justify-content:center; gap:4px; padding:0 12px 16px; max-height:18%; overflow:auto; }
+#legend .leg-row { font:12px "Segoe UI",sans-serif; gap:7px; width:auto; padding:6px 9px; background:transparent; border:1px solid transparent; overflow-wrap:anywhere; }
+#legend button.leg-row:is(:hover,[aria-pressed=true]) { background:var(--card); border-color:var(--border); color:white; }
+#plotFocus:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:6px; padding:10px 14px 0; }
+#plotFocus select { width:auto; min-width:0; max-width:min(100%,250px); padding:5px 8px; }
+#plotFocus span { font-size:12px; color:var(--accent); overflow-wrap:anywhere; }
+#plotDetails { font:11px var(--mono); color:var(--muted); margin-top:5px; }
+#plotDetails:empty { display:none; }
+#plotLinks,#jumpToPlot { display:none; }
 #legend .dot { width:7px; height:7px; }
 #legend [hidden] { display:none; }
 #legend .star { font-size:16px; line-height:1; color:white; }
@@ -151,6 +169,8 @@ summary:hover { color:var(--text); }
 .replay [aria-current] { color:#fff; background:#15382c; border-radius:4px; }
 .replay strong { color:var(--red); }
 .replay [role=status] { max-height:10em; overflow:auto; }
+.collection-camera { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.collection-camera button { width:auto; }
 .replay canvas { width:100%; height:auto; display:block; margin:10px 0; }
 #coordinates { min-height:74px; }
 .hint, #queryMessage, #queryVector, .neighbors { font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
@@ -177,7 +197,7 @@ summary:hover { color:var(--text); }
   .layout { display:grid; grid-template-columns:minmax(0,1fr); }
   .left-panel, .right-panel { width:100%; border:none; }
   .left-panel { gap:14px; padding:16px; }
-  .center-panel { height:clamp(370px,64dvh,600px); border-block:1px solid var(--border); }
+  .center-panel { height:clamp(490px,74dvh,700px); border-block:1px solid var(--border); }
   .plot-heading { padding:16px 16px 0; }
   .right-panel { display:contents; }
   .tabs { grid-row:1; position:sticky; top:0; background:var(--bg); z-index:1; }
@@ -288,8 +308,6 @@ summary:hover { color:var(--text); }
 .thinking { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
 .spinner { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; flex-shrink: 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.typing::after { content: '▋'; animation: blink 1s step-end infinite; }
-@keyframes blink { 50% { opacity: 0; } }
 
 /* ── TOOLTIP ── */
 #tip { position: fixed; display: none; background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 7px 11px; font-size: 12px; pointer-events: none; max-width: 240px; overflow-wrap:anywhere; z-index: 200; line-height: 1.5; }
@@ -331,6 +349,75 @@ summary:hover { color:var(--text); }
   #collections .c-grid { grid-template-columns:1fr; }
   #collections .c-row { flex-wrap:wrap; }
 }
+/* Keep the library, question and passage preview together on wider screens. */
+.inline-action {
+  width:auto; padding:5px 7px; background:transparent; color:var(--accent);
+  font-size:12px; line-height:1.4; border:1px solid transparent;
+}
+.inline-action:hover { background:#10241e; border-color:#235948; }
+.rfoot,.dcard-foot { flex-wrap:wrap; gap:5px; }
+.dcard-words { margin-right:auto; }
+.dcard .del, .rcard .del { min-width:28px; min-height:28px; }
+#docMeter:empty { display:none; }
+#askInserted { max-width:100%; overflow-wrap:anywhere; text-align:left; }
+#docMeter[data-error=true] { color:var(--red); }
+#docText { min-height:132px; }
+#ragQuestion { min-height:80px; }
+#chatHistory:empty::before { content:"Your answer and source passages will appear here."; color:var(--muted); font-size:13px; }
+#chatHistory { scroll-margin-top:64px; }
+.chat-a-text,.ctx-expand { font-size:14px; }
+.ctx-chip,.rag-report { font-size:12px; }
+.document-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+.document-heading h2 { font-size:17px; font-weight:600; }
+.document-heading button { flex-shrink:0; }
+.model-info { font-size:12px; color:var(--muted); }
+.model-info summary { margin-bottom:6px; }
+#plotHelp { padding:0 16px 12px; text-align:center; }
+#scatter[data-view="2d"] { touch-action:pan-y; }
+#queryActions { background:var(--bg); }
+#methodGuide { margin-top:16px; padding:12px; border:1px solid var(--border); border-radius:8px; background:var(--card); }
+#methodGuide strong { display:block; margin-bottom:4px; color:var(--accent); }
+#benchBars .inspect { color:inherit; text-align:left; padding:4px 0; font-size:12px; background:transparent; }
+#benchBars .inspect:hover { text-decoration:underline; }
+#benchBars .inspect[aria-pressed=true]::before { content:"✓ "; }
+#benchBars .inspect::after { content:" ↘"; }
+#matches, #benchSec, #latency { scroll-margin-top:54px; }
+#matches .sec { display:flex; justify-content:space-between; align-items:center; }
+.rmeta,.rcat { overflow-wrap:anywhere; }
+@media (min-width:941px) {
+  .layout:has(#searchTab[aria-selected=false]) .left-panel { display:none; }
+  .layout:has(#searchTab[aria-selected=false]) .right-panel {
+    order:-1; width:70%; display:grid; grid-template-columns:minmax(0, 43fr) minmax(0, 57fr);
+    grid-template-rows:auto minmax(0,1fr); border-left:0; border-right:1px solid var(--border);
+  }
+  .right-panel:has(#searchTab[aria-selected=false]) .tabs { grid-column:1 / -1; }
+  .right-panel:has(#searchTab[aria-selected=false]) :is(#tab-docs,#tab-rag) {
+    display:flex; min-width:0; padding:clamp(14px,1.6vw,30px);
+  }
+  #tab-docs { border-right:1px solid var(--border); }
+  #tab-docs .doc-list { max-height:none; }
+  #tab-rag .chat-a { padding:16px; }
+  .left-panel #queryActions { position:sticky; bottom:-1px; padding:10px 0; box-shadow:0 -8px 12px #000; }
+}
+@media (max-width:940px) {
+  .layout:has(#latency:not([hidden])) .center-panel { order:2; }
+  .layout:has(#latency:not([hidden])) #tab-search { order:1; }
+  .center-panel { scroll-margin-top:56px; }
+  #plotLinks { display:flex; gap:12px; margin:0 0 -14px; }
+  #plotLinks button { padding-left:0; }
+  #jumpToPlot { display:block; float:right; padding:0; }
+  .layout:has(#latency[hidden]) :is(#plotLinks,#showResults) { display:none; }
+  .tab-content { min-width:0; }
+}
+@media (min-width:941px) { #showResults { display:none; } }
+@media (min-width:941px) and (max-height:580px) {
+  .center-panel { overflow:auto; }
+  .plot-area { min-height:290px; }
+}
+@media (max-width:510px) {
+  .rag-actions { flex-direction:row; }
+  .rag-actions button { padding-inline:6px; }
+}
 </style>
 </head>
 <body>
@@ -359,6 +446,7 @@ summary:hover { color:var(--text); }
   <!-- ══ LEFT PANEL ══ -->
   <div class="left-panel">
     <div>
+      <button class="inline-action" id="jumpToPlot">Vector space ↓</button>
       <h2>Vector search</h2><div class="sec">Demo query</div>
       <div class="query-controls">
         <select id="queryMode" aria-label="Query source">
@@ -367,6 +455,7 @@ summary:hover { color:var(--text); }
           <option value="stored">Use stored vector</option>
         </select>
         <input type="text" id="qInput" aria-label="Keywords" placeholder="Enter keywords" />
+        <div class="hint" id="keywordHint" hidden></div>
         <textarea id="coordinates" hidden aria-label="Numeric coordinates"></textarea>
         <select id="sourceId" hidden aria-label="Stored vector"></select>
         <select id="categoryFilter" aria-label="Filter by category"></select>
@@ -424,27 +513,48 @@ summary:hover { color:var(--text); }
     <div class="plot-heading">
       <div>
         <h2>Vector space</h2>
-        <p>2D PCA projection · Distances use the original dimensions</p>
+        <p><span id="plotMode">3D</span> PCA projection<span id="plotVariance"></span> · <span id="plotDimensions">Original distances</span></p>
       </div>
-      <label class="record"><input id="labels" type="checkbox" checked> Labels</label>
+      <div class="plot-tools">
+        <div class="plot-switch" role="group" aria-label="Projection">
+          <button id="view2d" aria-pressed="false">2D</button>
+          <button id="view3d" aria-pressed="true">3D</button>
+        </div>
+        <label class="record"><input id="labels" type="checkbox" checked> Labels</label>
+        <button class="inline-action" id="showResults">Results ↑</button>
+      </div>
     </div>
-    <div class="plot-area"><canvas id="scatter" aria-label="2D PCA projection of demo vectors"></canvas></div>
-    <div class="legend" id="legend"></div>
+    <div id="plotFocus" hidden>
+      <span id="focusName"></span>
+      <select id="focusPoint" aria-label="Inspect a vector in this group"></select>
+      <button class="inline-action" id="focusSearch">Find similar</button>
+      <button class="inline-action" id="showAll">Show all</button>
+    </div>
+    <div class="plot-area"><canvas id="scatter" data-view="3d" tabindex="0" aria-label="3D PCA projection of demo vectors" aria-describedby="plotHelp" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - 0"></canvas></div>
+    <div id="cameraTools" role="group" aria-label="3D camera">
+      <button id="zoomOut" aria-label="Zoom out">−</button><span id="zoomValue">100%</span>
+      <button id="zoomIn" aria-label="Zoom in">+</button>
+      <button id="resetView">Reset view</button>
+    </div>
+    <div id="plotHelp" class="hint">Drag to rotate · Scroll to zoom · Select a point to find its neighbors</div>
+    <div class="legend" id="legend" role="group" aria-label="Focus the plot on a category or matches"></div>
   </main>
 
   <!-- ══ RIGHT PANEL: TABS ══ -->
   <div class="right-panel">
     <div class="tabs" role="tablist" aria-label="Workspace">
-      <button class="tab on" role="tab" id="searchTab" aria-controls="tab-search" aria-selected="true"><span class="desktop-label">Results</span><span class="mobile-label">Search</span></button>
+      <button class="tab on" role="tab" id="searchTab" aria-controls="tab-search" aria-selected="true"><span class="desktop-label">Vector search</span><span class="mobile-label">Search</span></button>
       <button class="tab" role="tab" id="docsTab" aria-controls="tab-docs" aria-selected="false" tabindex="-1">Documents</button>
       <button class="tab" role="tab" id="ragTab" aria-controls="tab-rag" aria-selected="false" tabindex="-1">Ask AI</button>
     </div>
 
     <div class="tab-content on" id="tab-search" role="tabpanel" aria-labelledby="searchTab">
+      <nav id="plotLinks"><button class="inline-action" id="showPlot">Vector space ↓</button><button class="inline-action" id="editSearch">Edit query ↑</button></nav>
       <section id="startHere">
         <h2>Find similar vectors</h2>
         <p>Enter a query or try an example to see the nearest neighbors and search time.</p>
         <div id="examples"></div>
+        <div class="hint" id="methodGuide"></div>
       </section>
       <div id="latency" hidden>
         <div class="sec">Search latency</div>
@@ -460,7 +570,7 @@ summary:hover { color:var(--text); }
         <canvas id="vecCvs" height="76"></canvas>
       </div>
       <div id="matches" hidden>
-        <div class="sec">Top matches</div>
+        <div class="sec">Top matches<button class="inline-action" id="backToComparison" hidden>Back to comparison</button></div>
         <div class="results" id="results"></div>
       </div>
       <div id="ivfResult" hidden></div>
@@ -482,20 +592,22 @@ summary:hover { color:var(--text); }
 
     <!-- TAB: DOCUMENTS -->
     <div class="tab-content" id="tab-docs" role="tabpanel" aria-labelledby="docsTab">
-      <div>
-        <div class="sec">Model status</div>
+      <details class="model-info" id="modelDetails">
+        <summary>Model connection</summary>
         <div class="ollama-status" id="ollamaStatus">Checking…</div>
-      </div>
+      </details>
       <div>
-        <div class="sec">Document indexing</div>
+        <div class="document-heading"><h2>Document library</h2><button class="inline-action" id="refreshDocs">Refresh</button></div>
         <div id="retention" style="font-size:11px;color:var(--text);line-height:1.6"></div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <input type="text" id="docTitle" aria-label="Document title" placeholder="Document title / topic…" />
           <input type="text" id="docCategory" aria-label="Document category" placeholder="Category (optional)" />
           <textarea id="docText" aria-label="Document text" placeholder="Paste your notes, textbook excerpt, lecture content…&#10;&#10;Long text is split into overlapping chunks for embedding."></textarea>
+          <div id="docMeter" class="hint" aria-live="polite"></div>
           <div id="contextOptions" hidden>
             <label for="contextMode" class="hint">Search context</label>
             <select id="contextMode"></select>
+            <input id="docHeading" type="text" aria-label="Section heading" placeholder="Section heading (optional)" hidden>
             <div id="generationOptions" hidden>
               <select id="contextTemplate" aria-label="Description template"></select>
               <div class="hint" id="contextCost"></div>
@@ -508,6 +620,7 @@ summary:hover { color:var(--text); }
             <button class="btn-s" id="reindexBtn">Reindex</button>
           </div>
           <div id="insertStatus" class="hint" role="status"></div>
+          <button class="inline-action" id="askInserted" hidden>Ask about this document</button>
         </div>
       </div>
       <div>
@@ -521,8 +634,9 @@ summary:hover { color:var(--text); }
     <!-- TAB: ASK AI (RAG) -->
     <div class="tab-content" id="tab-rag" role="tabpanel" aria-labelledby="ragTab">
       <div>
-        <div class="sec">Ask a question</div>
+        <div class="document-heading"><h2>Ask a question</h2><button class="inline-action" id="clearScope">Clear filters</button></div>
         <div style="display:flex;flex-direction:column;gap:8px">
+          <textarea id="ragQuestion" aria-label="Question" rows="3" placeholder="Ask about your documents…"></textarea>
           <select id="ragAnswer" aria-label="Answer mode" hidden></select>
           <div class="rag-methods">
             <select id="ragRetrieval" aria-label="Retrieval mode" hidden></select>
@@ -538,7 +652,6 @@ summary:hover { color:var(--text); }
           <div class="hint" id="ragIndexStatus" role="status" hidden></div>
           <select id="ragCategory" aria-label="Document category"></select>
           <select id="ragDocument" aria-label="Documents" multiple size="3"></select>
-          <textarea id="ragQuestion" aria-label="Question" rows="3" placeholder="Ask about your documents…"></textarea>
           <div class="rag-actions">
             <select id="ragK" aria-label="Document matches" style="width:auto;flex-shrink:0"></select>
             <button class="btn-s" id="docSearchBtn" onclick="askAI(false)">Semantic search</button>
@@ -548,7 +661,7 @@ summary:hover { color:var(--text); }
         </div>
       </div>
       <div>
-        <div class="sec">Conversation</div>
+        <div class="document-heading"><h2>Answer &amp; sources</h2><button class="inline-action" id="editQuestion" hidden>Edit question</button></div>
         <div class="chat-history" id="chatHistory" aria-live="polite">
           <div style="color:var(--muted);font-size:11px">Ask a question about your inserted documents…</div>
         </div>
@@ -686,10 +799,18 @@ summary:hover { color:var(--text); }
 const API = '';
 const badge = document.getElementById('ollamaBadge');
 let demo;
-let session;
+let session, ephemeralSession;
 if (API) {
-  session = sessionStorage.getItem('vectordb') || crypto.randomUUID().replaceAll('-', '');
-  sessionStorage.setItem('vectordb', session);
+  session = workspaceSession();
+}
+function workspaceSession() {
+  let key;
+  try { key=sessionStorage.getItem('vectordb'); } catch { /* blocked storage */ }
+  if (/^[a-f0-9]{32}$/.test(key)) return key;
+  key=ephemeralSession ??= Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    n=>n.toString(16).padStart(2,'0')).join('');
+  try { sessionStorage.setItem('vectordb',key); } catch { /* keep it for this page */ }
+  return key;
 }
 function apiFetch(url, options = {}) {
   if (session) options.headers = {...options.headers, 'X-VectorDB-Session':session};
@@ -701,6 +822,12 @@ function escapeHtml(value) {
   return span.innerHTML;
 }
 const palette=['#69c3ff','#b79aff','#ffb46b','#55dfb1'];
+// Additional demo groups and categories inserted through the API get distinct colors.
+function categoryColor(i) {
+  if (palette[i]) return palette[i];
+  const channel=offset=>Math.round(173+75*Math.cos(i*2.39996+offset)).toString(16).padStart(2,'0');
+  return '#'+channel(0)+channel(2*Math.PI/3)+channel(4*Math.PI/3);
+}
 const overlayColor='#ff90bd', categoryColors=new Map();
 const colorOf=item=>item.overlay?overlayColor:categoryColors.get(item.category)||'#90a4ae';
 
@@ -710,15 +837,21 @@ const colorOf=item=>item.overlay?overlayColor:categoryColors.get(item.category)|
 let documents = [], docLoadId = 0, docVersion, docRequest = 0, docIndex;
 let allItems = [], pcaPoints = [], hitIds = new Set(), queryPt = null;
 let hoverItem = null, selAlgo, searchResults = [];
+let showingDocuments=false, documentHits=new Set();
 
 // ════════════════════════════════════════════════════════════
 //  TABS
 // ════════════════════════════════════════════════════════════
 const tabs = [...document.querySelectorAll('.tab')];
 for (const [i,tab] of tabs.entries()) {
-  tab.onclick=()=>{
+  tab.onclick=event=>{
     switchTab(tab.id.slice(0,-3));
     if (window.matchMedia('(max-width: 940px)').matches) tab.closest('.layout').scrollIntoView();
+    else if (event.detail && tab.id!=='searchTab') {
+      const input=el(tab.id==='docsTab'?'docTitle':'ragQuestion');
+      input.scrollIntoView({block:'nearest'});
+      input.focus({preventScroll:true});
+    }
   };
   tab.onkeydown=event=>{
     const next={ArrowRight:(i+1)%tabs.length,ArrowLeft:(i+tabs.length-1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
@@ -729,6 +862,15 @@ for (const [i,tab] of tabs.entries()) {
   };
 }
 function switchTab(name) {
+  if (showingDocuments!==(name!=='search')) {
+    clearFocus();
+    clearPlotHover();
+  }
+  showingDocuments=name!=='search';
+  if (el('documentKey')) el('documentKey').hidden=!showingDocuments || !documents.length;
+  hitIds=showingDocuments ? documentHits : new Set(searchResults.map(row=>row.id));
+  if (el('queryKey')) el('queryKey').hidden=showingDocuments || !queryPt;
+  repaint();
   for (const tab of tabs) {
     const active=tab.id===name+'Tab';
     tab.classList.toggle('on',active);
@@ -738,6 +880,7 @@ function switchTab(name) {
   document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('on'));
   document.getElementById('tab-' + name).classList.add('on');
   if (name === 'docs' || name === 'rag') { loadDocList(); checkModelStatus(); }
+  updatePlotHelp();
 }
 
 // ════════════════════════════════════════════════════════════
@@ -773,7 +916,7 @@ function configureDemo(config) {
     button.onclick=()=>setAlgo(button);
     el('algorithms').append(button);
   }
-  for (const group of encoder.groups.slice(0,4)) {
+  for (const group of encoder.groups) {
     const term=group.keywords[0];
     if (!term) continue;
     const example=document.createElement('button');
@@ -783,6 +926,7 @@ function configureDemo(config) {
       el('queryMode').value='keyword';
       el('queryMode').dispatchEvent(new Event('change'));
       el('qInput').value=term;
+      updateKeywordHint();
       runSearch();
     };
     el('examples').append(example);
@@ -799,28 +943,40 @@ function configureDemo(config) {
   if (encoder.groups.some(g=>g.id===category)) el('addCat').value=category;
   categoryColors.clear();
   el('legend').replaceChildren();
-  const addLegend=(label,color,id)=>{
-    const line=document.createElement('div'), dot=document.createElement('div');
+  const addLegend=(label,color,id,category)=>{
+    const selectable=id!=='documentKey';
+    const line=document.createElement(selectable?'button':'div'), dot=document.createElement('span');
     line.className='leg-row';
     if (id) line.id=id;
+    if (selectable) {
+      line.setAttribute('aria-pressed','false');
+      line.title=category===undefined?'Focus on the query and matches':'Focus on '+label;
+      line.onclick=()=>focusGroup(line,label,category);
+      if (category!==undefined) line.disabled=!present.has(category);
+    }
     dot.className='dot';
     dot.style.background=color;
     if (id==='queryKey') {
       dot.className='star';
       dot.textContent='★';
-      line.hidden=!queryPt;
+      line.hidden=showingDocuments || !queryPt;
     }
     line.append(dot,label);
     el('legend').append(line);
   };
-  encoder.groups.forEach((group,i)=>{
-    const color=palette[i%palette.length];
-    categoryColors.set(group.id,color);
-    addLegend(group.label,color);
-  });
+  const present=new Set(allItems.map(item=>item.category));
+  const groups=new Map(encoder.groups.map(group=>[group.id,group.label]));
+  for (const id of present) if (!groups.has(id)) groups.set(id,id || '(empty category)');
+  for (const [id,label] of groups) {
+    const color=categoryColor(categoryColors.size);
+    categoryColors.set(id,color);
+    addLegend(label,color,null,id);
+  }
   addLegend('Document previews',overlayColor,'documentKey');
   addLegend('Query','transparent','queryKey');
+  updateKeywordHint();
   const doc=config.documents;
+  updateDocumentMeter();
   documentOptions('contextMode',doc.contextModes);
   documentOptions('contextTemplate',doc.contextTemplates);
   documentOptions('ragAnswer',doc.answerModes);
@@ -844,12 +1000,26 @@ function configureDemo(config) {
     : 'Documents are held in memory until the server stops.';
 }
 
-function textToEmbedding(text) {
+function keywordScores(text) {
   if (!demo) throw new Error('Refresh the vectors before encoding a query.');
-  const {groups,weights,baseline,floor}=demo.encoder;
   const words=text.toLowerCase().split(/\s+/).filter(Boolean);
-  const scores=groups.map(g=>words.filter(word=>g.keywords.some(
-    keyword=>word.includes(keyword.toLowerCase())||keyword.toLowerCase().startsWith(word))).length);
+  return demo.encoder.groups.map(g=>words.filter(word=>g.keywords.some(
+    keyword=>word.includes(keyword.toLowerCase()) ||
+      (word.length>=3 && keyword.toLowerCase().startsWith(word)))).length);
+}
+function updateKeywordHint() {
+  const text=el('qInput').value.trim(), hint=el('keywordHint');
+  hint.hidden=!demo || el('queryMode').value!=='keyword' || !text || keywordScores(text).some(Boolean);
+  hint.textContent=hint.hidden?'':'No demo keywords matched. This uses the baseline vector. Try an example or use Documents for semantic search.';
+}
+function textToEmbedding(text,category) {
+  const scores=keywordScores(text);
+  const {groups,weights,baseline,floor}=demo.encoder;
+  // Group IDs are opaque. Use the selected category for a description without known words.
+  if (category!==undefined && !scores.some(Boolean)) {
+    const selected=groups.findIndex(g=>g.id===category);
+    if (selected>=0) scores[selected]=1;
+  }
   const max=Math.max(1,...scores);
   return scores.flatMap(score=>weights.map(weight=>score ? Math.max(floor,weight*score/max) : baseline));
 }
@@ -857,8 +1027,44 @@ function textToEmbedding(text) {
 // ════════════════════════════════════════════════════════════
 //  PCA
 // ════════════════════════════════════════════════════════════
+// One-sided Jacobi rotations on small matrices avoid a power-iteration seed
+// missing an orthogonal dominant direction or mixing nearly tied components.
+function principalAxes(rows,count,energy) {
+  const d=rows[0].length;
+  const basis=Array.from({length:d},(_,i)=>Array.from({length:d},(_,j)=>Number(i===j)));
+  const data=rows.map(row=>row.slice());
+  for (let sweep=0;sweep<32;sweep++) {
+    let changed=false;
+    for (let p=0;p<d;p++) for (let q=p+1;q<d;q++) {
+      let a=0,b=0,c=0;
+      for (const row of data) {
+        a+=row[p]*row[p]; b+=row[q]*row[q]; c+=row[p]*row[q];
+      }
+      if (Math.abs(c)<=Number.EPSILON*8*Math.sqrt(a*b) || Math.min(a,b)<=energy*Number.EPSILON**2) continue;
+      const tau=(b-a)/(2*c);
+      const t=(tau<0?-1:1)/(Math.abs(tau)+Math.hypot(1,tau));
+      const cos=1/Math.hypot(1,t),sin=cos*t;
+      const rotate=row=>{
+        const x=row[p],y=row[q];
+        row[p]=cos*x-sin*y; row[q]=sin*x+cos*y;
+      };
+      data.forEach(rotate);
+      basis.forEach(rotate);
+      changed=true;
+    }
+    if (!changed) break;
+  }
+  const sorted=basis.map((_,i)=>({i,weight:data.reduce((sum,r)=>sum+r[i]**2,0)}))
+    .sort((a,b)=>b.weight-a.weight);
+  return Array.from({length:count},(_,j)=>{
+    if (j>=Math.min(rows.length-1,d) || sorted[j].weight<=energy*(d*Number.EPSILON)**2)
+      return Array(d).fill(0);
+    return basis.map(row=>row[sorted[j].i]);
+  });
+}
+
 // Fit once per loaded dataset. Queries and routing centers never affect the axes.
-function pca2D(embs) {
+function fitPCA(embs,dimensions) {
   const n=embs.length, d=embs[0]?.length || 0;
   // Average offsets so repeated decimal coordinates have exactly zero variance.
   const mean=Array(d).fill(0);
@@ -867,15 +1073,20 @@ function pca2D(embs) {
   const rows=embs.map(row=>row.map((x,j)=>x-mean[j]));
   const dot=(a,b)=>a.reduce((sum,x,j)=>sum+x*b[j],0);
   const energy=rows.reduce((sum,x)=>sum+dot(x,x),0);
-  function axis(previous) {
+  const axes=[];
+  function axis() {
     const zero=Array(d).fill(0);
-    if (!energy) return zero;
-    // Remove the first direction before fitting the second. A rank-one
-    // dataset has no residual variance, even for a query off the line.
-    const residual=previous ? rows.map(row=>{
-      const weight=dot(row,previous);
-      return row.map((x,j)=>x-weight*previous[j]);
-    }) : rows;
+    if (!energy || axes.length>=Math.min(d,n-1)) return zero;
+    // Deflate all fitted directions. Missing directions stay zero, including
+    // when projecting a query outside a line or plane in the fitted data.
+    function orthogonalize(v) {
+      for (const previous of axes) {
+        const weight=dot(v,previous);
+        for (let j=0;j<d;j++) v[j]-=weight*previous[j];
+      }
+      return v;
+    }
+    const residual=axes.length ? rows.map(row=>orthogonalize(row.slice())) : rows;
     const variance=zero.slice();
     for (const row of residual) for (let j=0;j<d;j++) variance[j]+=row[j]*row[j];
     const seed=variance.reduce((best,x,j)=>x>variance[best]?j:best,0);
@@ -890,10 +1101,7 @@ function pca2D(embs) {
         const weight=dot(row,v);
         for (let j=0;j<d;j++) next[j]+=weight*row[j];
       }
-      if (previous) {
-        const overlap=dot(next,previous);
-        for (let j=0;j<d;j++) next[j]-=overlap*previous[j];
-      }
+      orthogonalize(next);
       const norm=Math.sqrt(dot(next,next));
       if (!norm) return zero;
       const old=v;
@@ -902,11 +1110,14 @@ function pca2D(embs) {
     }
     return v;
   }
-  const first=axis(), axes=[first,axis(first)];
+  if (energy && d<=48 && n*d*d<=2e6) axes.push(...principalAxes(rows,dimensions,energy));
+  else for (let i=0;i<dimensions;i++) axes.push(axis());
   const project=row=>axes.map(a=>a.reduce((sum,x,j)=>sum+x*(row[j]-mean[j]),0));
-  return {mean,axes,project};
+  const variance=axes.map(a=>energy ? rows.reduce((sum,r)=>sum+dot(r,a)**2,0)/energy : 0);
+  return {mean,axes,project,variance};
 }
-let projectQuery=pca2D([]).project;
+const pca2D=rows=>fitPCA(rows,2);
+let demoFit=fitPCA([],3),projectQuery=demoFit.project;
 
 function extent(points) {
   if (!points.length) return {minX:-1,maxX:1,minY:-1,maxY:1};
@@ -919,8 +1130,8 @@ function extent(points) {
   return {minX:minX-px,maxX:maxX+px,minY:minY-py,maxY:maxY+py};
 }
 function projected(project,row) {
-  const [x,y]=project(row);
-  return {x,y};
+  const [x,y,z=0]=project(row);
+  return {x,y,z};
 }
 
 // ════════════════════════════════════════════════════════════
@@ -946,11 +1157,103 @@ function w2c(wx,wy,canvas=sc,range=bounds) {
           height-pad-(wy-minY)/(maxY-minY||1)*(height-2*pad)];
 }
 
-let demoFrame=null;
-function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame) {
-  const ctx=canvas.getContext('2d'), pixel=pt=>w2c(pt.x,pt.y,canvas,range);
-  const {width,height,pad}=plotSize(canvas);
-  ctx.fillStyle='#000'; ctx.fillRect(0,0,width,height);
+// Camera coordinates are independent of the fitted PCA axes and server data.
+const homeCamera={yaw:-.67,pitch:.39,zoom:1,panX:0,panY:0};
+const camera={...homeCamera};
+let use3D=true, demoFrame=null, screenPoints=[], plotFocus=null;
+function scene3D(points,width,height,camera) {
+  const lo=[Infinity,Infinity,Infinity], hi=[-Infinity,-Infinity,-Infinity];
+  for (const {x,y,z} of points) {
+    [x,y,z].forEach((v,i)=>{lo[i]=Math.min(lo[i],v);hi[i]=Math.max(hi[i],v);});
+  }
+  const center=lo.map((v,i)=>(v+hi[i])/2);
+  const size=Math.max(...hi.map((v,i)=>v-lo[i])) || 1;
+  const half=hi.map((v,i)=>Math.max(.25,(v-lo[i])/size*.58));
+  const c=Math.cos(camera.yaw),s=Math.sin(camera.yaw);
+  const cp=Math.cos(camera.pitch),sp=Math.sin(camera.pitch);
+  const near=[s,c,sp].map((v,i)=>v<0 ? -half[i] : half[i]);
+  function perspective([x,y,z]) {
+    const depth=x*s+y*c;
+    const scale=3.6/(3.6-depth*cp-z*sp);
+    return [(x*c-y*s)*scale,(depth*sp-z*cp)*scale,scale];
+  }
+  // Fit the entire rotated box with one scale so angles are never stretched.
+  const corners=[];
+  for (const x of [-1,1]) for (const y of [-1,1]) for (const z of [-1,1])
+    corners.push(perspective([x*half[0],y*half[1],z*half[2]]));
+  const x=corners.map(p=>p[0]),y=corners.map(p=>p[1]);
+  const mx=(Math.max(...x)+Math.min(...x))/2,my=(Math.max(...y)+Math.min(...y))/2;
+  const pad=Math.min(50,width*.13,height*.13);
+  const scale=camera.zoom*Math.min((width-2*pad)/(Math.max(...x)-Math.min(...x)),
+    (height-2*pad)/(Math.max(...y)-Math.min(...y)));
+  function screen(p) {
+    const [x,y,depth]=perspective(p);
+    return [width*(.5+camera.panX)+(x-mx)*scale,height*(.5+camera.panY)+(y-my)*scale,depth];
+  }
+  const local=({x,y,z})=>[(x-center[0])/size,(y-center[1])/size,(z-center[2])/size];
+  return {center,size,near,screen,local,pixel:pt=>screen(local(pt))};
+}
+
+function drawSpace(ctx,scene,width,height) {
+  const {near,screen,center,size}=scene;
+  const edge=(p,q,color,weight=1)=>{
+    const a=screen(p),b=screen(q);
+    ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);
+    ctx.strokeStyle=color;ctx.lineWidth=weight;ctx.stroke();
+  };
+  ctx.save();
+  const compact=Math.min(width,height)<440;
+  const steps=compact?4:8;
+  // Only the three walls facing the camera carry grid lines.
+  for (let axis=0;axis<3;axis++) {
+    const u=(axis+1)%3,v=(axis+2)%3;
+    const point=(a,b)=>{
+      const p=near.slice();
+      p[axis]*=-1; p[u]*=a; p[v]*=b;
+      return p;
+    };
+    ctx.beginPath();
+    for (const pair of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+      const [x,y]=screen(point(...pair));ctx.lineTo(x,y);
+    }
+    ctx.closePath();ctx.fillStyle=axis===2?'#0a1012':'#05080a';ctx.fill();
+    for (let j=0;j<=steps;j++) {
+      const f=2*j/steps-1;
+      const color=j===0||j===steps?'#425159':j===steps/2?'#2b383e':'#1b252b';
+      edge(point(-1,f),point(1,f),color);
+      edge(point(f,-1),point(f,1),color);
+    }
+  }
+  const origin=screen([0,0,0]);
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  for (let axis=0;axis<3;axis++) {
+    const p=near.slice();
+    p[axis===2?0:2]*=-1;
+    const q=p.slice();q[axis]*=-1;
+    const [ax,ay]=screen(p),[bx,by]=screen(q);
+    const len=Math.hypot(bx-ax,by-ay);
+    if (len<45) continue;
+    let nx=(by-ay)/len,ny=(ax-bx)/len;
+    if ((ax-origin[0])*nx+(ay-origin[1])*ny<0) {nx=-nx;ny=-ny;}
+    const tick=(t,label,offset)=>{
+      const pt=p.slice();pt[axis]*=t;
+      const [x,y]=screen(pt);
+      ctx.fillText(label,x+offset*nx,y+offset*ny);
+    };
+    if (!compact && len>146) {
+      ctx.fillStyle='#96a7b1';ctx.font='11px Consolas,monospace';
+      for (const t of [-.65,.65]) {
+        const value=center[axis]+t*p[axis]*size;
+        tick(t,Number(value.toPrecision(2)).toString(),19);
+      }
+    }
+    ctx.font='600 12px "Segoe UI",sans-serif';ctx.fillStyle='#bdcad1';
+    tick(0,'PC'+(axis+1),compact?16:22);
+  }
+  ctx.restore();
+}
+
+function drawGrid(ctx,range,width,height,pad) {
   ctx.strokeStyle='#1c1e21'; ctx.lineWidth=1;
   ctx.fillStyle='#8b929b'; ctx.font='11px Consolas, monospace';
   const steps=width<450 || height<360 ? 4 : 8;
@@ -968,14 +1271,57 @@ function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame) {
   ctx.fillText('PC1',width/2,height-8);
   ctx.textAlign='left';
   ctx.fillText('PC2',pad-9,pad-15);
+}
+
+function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame,view=use3D?camera:null) {
+  const ctx=canvas.getContext('2d');
+  const {width,height,pad}=plotSize(canvas);
+  if (canvas===sc) screenPoints=[];
+  if (!width || !height) return;
+  ctx.fillStyle='#000'; ctx.fillRect(0,0,width,height);
+  const scene=view && pcaPoints.length ?
+    scene3D([...pcaPoints,...(queryPt?[queryPt]:[]),...(frame?.centers||[])],width,height,view) : null;
+  const pixel=scene ? scene.pixel : pt=>w2c(pt.x,pt.y,canvas,range);
+  if (scene) drawSpace(ctx,scene,width,height);
+  else if (canvas!==sc || !use3D) drawGrid(ctx,range,width,height,pad);
+  const visible=pcaPoints.map(pt=>{
+    const [cx,cy,depth=1]=pixel(pt);
+    return {item:pt.item,pt,cx,cy,depth};
+  });
+  if (scene) {
+    visible.sort((a,b)=>a.depth-b.depth);
+    ctx.save();ctx.setLineDash([3,5]);ctx.lineWidth=1;
+    for (const {pt,item,cx,cy} of visible) {
+      if (visible.length>100 && !hitIds.has(item.id) && (canvas!==sc || hoverItem?.id!==item.id)) continue;
+      const base=scene.local(pt);base[2]=-scene.near[2];
+      const [x,y]=scene.screen(base);
+      ctx.strokeStyle=colorOf(item)+(hoverItem?.id===item.id?'cc':'42');
+      ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(x,y);ctx.stroke();
+      ctx.fillStyle=colorOf(item)+'60';
+      ctx.beginPath();ctx.ellipse(x,y,3,1.5,0,0,Math.PI*2);ctx.fill();
+    }
+    ctx.restore();
+  }
+  if (canvas===sc) screenPoints=visible;
   const labels=new Map();
   const showLabels=canvas===sc && !frame && el('labels').checked;
-  for (const pt of pcaPoints) {
-    const [cx,cy]=pixel(pt);
-    const col=colorOf(pt.item);
-    const id=pt.item.id, isHit=(frame?.highlight || hitIds).has(id), r=isHit?7:5;
-    if (showLabels && !pt.item.overlay) {
-      const key=pt.item.category;
+  const focused=canvas===sc && plotFocus;
+  const selectedId=focused && Number(el('focusPoint').value);
+  if (queryPt && !frame && hitIds.size && hitIds.size<=20) {
+    const [x,y]=pixel(queryPt);
+    ctx.save();
+    ctx.setLineDash([4,4]);
+    for (const {cx,cy,item} of visible) if (hitIds.has(item.id)) {
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(cx,cy);
+      ctx.strokeStyle=colorOf(item)+'80';ctx.lineWidth=1.3;ctx.stroke();
+    }
+    ctx.restore();
+  }
+  for (const {item,cx,cy,depth} of visible) {
+    const col=colorOf(item);
+    const id=item.id, isHit=(frame?.highlight || hitIds).has(id), r=(isHit?7:5)*depth;
+    if (showLabels && !item.overlay && cx>=0 && cx<=width && cy>=0 && cy<=height) {
+      const key=focused ? id : item.category;
       const group=labels.get(key) || {x:0,y:0,top:cy,bottom:cy,count:0,col};
       group.x+=cx; group.y+=cy; group.count++;
       group.top=Math.min(group.top,cy);
@@ -986,15 +1332,21 @@ function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame) {
       ctx.beginPath();ctx.arc(cx,cy,r+6,0,2*Math.PI);
       ctx.strokeStyle=col+'aa';ctx.lineWidth=1.5;ctx.stroke();
     }
-    ctx.beginPath();ctx.arc(cx,cy,r,0,2*Math.PI);ctx.fillStyle=col;ctx.fill();
+    ctx.fillStyle=col;
+    if (scene) {
+      const sphere=ctx.createRadialGradient(cx-r*.35,cy-r*.4,0,cx,cy,r);
+      sphere.addColorStop(0,'#f6ffff');sphere.addColorStop(.4,col);sphere.addColorStop(1,col+'99');
+      ctx.fillStyle=sphere;
+    }
+    ctx.beginPath();ctx.arc(cx,cy,r,0,2*Math.PI);ctx.fill();
     ctx.strokeStyle='#000';ctx.lineWidth=1.25;ctx.stroke();
     if (frame && (frame.current===id || frame.child===id || frame.visited.has(id))) {
       ctx.strokeStyle=frame.current===id?'white':frame.child===id?'#ffb74d':'#8ca7c7';
       ctx.lineWidth=frame.current===id?3:1.5;
       ctx.beginPath();ctx.arc(cx,cy,r+5,0,2*Math.PI);ctx.stroke();
     }
-    if (canvas===sc && hoverItem&&hoverItem.id===pt.item.id) {
-      ctx.beginPath();ctx.arc(cx,cy,r+5,0,2*Math.PI);ctx.strokeStyle=col;ctx.lineWidth=1.5;ctx.stroke();
+    if (canvas===sc && (hoverItem?.id===id || selectedId===id)) {
+      ctx.beginPath();ctx.arc(cx,cy,r+9,0,2*Math.PI);ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke();
     }
   }
   // Label compact groups without moving the projected coordinates.
@@ -1004,24 +1356,22 @@ function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame) {
     const [x,y]=pixel(queryPt);
     placed.push({left:x-15,w:30,baseline:y+5});
   }
-  for (const group of demo?.encoder.groups || []) {
-    const cluster=labels.get(group.id);
-    if (!cluster) continue;
+  const names=new Map(demo?.encoder.groups.map(g=>[g.id,g.label]));
+  for (const [key,cluster] of labels) {
+    if (placed.length>60) break;
+    const label=focused?'#'+key:names.get(key) || key || '(empty category)';
     const {x,y,top,bottom,count,col}=cluster;
     if (y/count-top>height/6) continue;
-    const w=Math.min(145,ctx.measureText(group.label).width,width/3);
+    const w=Math.min(145,ctx.measureText(label).width,width/3);
     const left=Math.max(pad,Math.min(width-pad-w,x/count-w/2));
     const baseline=[top-20,bottom+28].find(b=>b>=pad && b<height-pad &&
       !placed.some(p=>Math.abs(p.baseline-b)<20 && p.left<left+w+6 && left<p.left+p.w+6) &&
-      !pcaPoints.some(point=>{
-        const [px,py]=pixel(point);
-        return px>left-12 && px<left+w+12 && py>b-22 && py<b+11;
-      }));
+      !visible.some(({cx,cy})=>cx>left-12 && cx<left+w+12 && cy>b-22 && cy<b+11));
     if (baseline===undefined) continue;
     placed.push({left,w,baseline});
     ctx.lineWidth=4;ctx.strokeStyle='#000';ctx.fillStyle=col;
-    ctx.strokeText(group.label,left,baseline,w);
-    ctx.fillText(group.label,left,baseline,w);
+    ctx.strokeText(label,left,baseline,w);
+    ctx.fillText(label,left,baseline,w);
   }
   frame?.centers.forEach((center,i)=>{
     const [x,y]=pixel(center);
@@ -1045,43 +1395,219 @@ function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame) {
   }
 }
 function drawFrame() {
-  drawPlot(sc,pcaPoints,bounds,queryPt,hitIds,demoFrame);
+  const points=showingDocuments?pcaPoints:pcaPoints.filter(p=>!p.chunkId);
+  if (plotFocus) {
+    const group=points.filter(p=>plotFocus.ids.has(p.item.id));
+    const star=plotFocus.includeQuery?queryPt:null;
+    drawPlot(sc,group,extent(star?[...group,star]:group),star,hitIds,null);
+  } else {
+    drawPlot(sc,points,showingDocuments?documentBounds:bounds,showingDocuments?null:queryPt,
+      hitIds,showingDocuments?null:demoFrame);
+  }
 }
+let repaintPending=false;
 function repaint() {
-  if (typeof requestAnimationFrame==='function') requestAnimationFrame(drawFrame);
+  if (repaintPending || typeof requestAnimationFrame!=='function') return;
+  repaintPending=true;
+  requestAnimationFrame(()=>{repaintPending=false;drawFrame();});
 }
 
-sc.addEventListener('mousemove', e => {
+function nearestPoint(e) {
   const rect=sc.getBoundingClientRect(),mx=e.clientX-rect.left,my=e.clientY-rect.top;
-  hoverItem=null; let best=18;
-  for (const pt of pcaPoints) {
-    const [cx,cy]=w2c(pt.x,pt.y),d=Math.hypot(mx-cx,my-cy);
-    if (d<best || (d===best && hitIds.has(pt.item.id))) {
+  let item=null, best=18;
+  for (const pt of screenPoints) {
+    const d=Math.hypot(mx-pt.cx,my-pt.cy);
+    if (d<=best) {
       best=d;
-      hoverItem=pt.item;
+      item=pt.item;
     }
   }
+  return item;
+}
+function updatePlotHelp() {
+  const action=plotFocus?'Select a point to find its neighbors':showingDocuments && documents.length
+    ? 'Pink previews use demo keywords. Select one to ask about the document.'
+    : 'Select a point to search or a category below to zoom in';
+  const mobile=window.matchMedia?.('(max-width: 940px)').matches;
+  el('plotHelp').textContent=(use3D?(mobile?'Drag to rotate · Pinch to zoom · ':'Drag to rotate · Shift-drag to pan · Scroll to zoom · '):'')+action;
+  const fraction=demoFit.variance.slice(0,use3D?3:2).reduce((a,b)=>a+b,0);
+  el('plotVariance').textContent=fraction?' · '+Math.min(100,100*fraction).toFixed(1)+'% variance':'';
+  el('plotDimensions').textContent=demo?'Distances in '+demo.dimension+'D':'Original distances';
+}
+function clearFocus() {
+  if (!plotFocus) return;
+  plotFocus.button.setAttribute('aria-pressed','false');
+  plotFocus=null;
+  el('plotFocus').hidden=true;
+  el('focusPoint').replaceChildren();
+  if (el('queryKey')) el('queryKey').hidden=showingDocuments || !queryPt;
+  resetCamera();
+  updatePlotHelp();
+}
+function focusGroup(button,label,category) {
+  const previous=plotFocus?.button;
+  clearFocus();
+  if (previous===button) return;
+  const includeQuery=category===undefined;
+  const items=includeQuery?searchResults:allItems.filter(row=>row.category===category);
+  if (!items.length) return;
+  plotFocus={button,includeQuery,ids:new Set(items.map(item=>item.id))};
+  if (el('queryKey')) el('queryKey').hidden=!includeQuery;
+  button.setAttribute('aria-pressed','true');
+  el('focusName').textContent=(includeQuery?'Matches':label)+' · '+items.length;
+  el('focusPoint').replaceChildren(...items.map(row=>new Option('#'+row.id+' · '+row.metadata,row.id)));
+  el('plotFocus').hidden=false;
+  resetCamera();
+  updatePlotHelp();
+  if (window.matchMedia?.('(max-width: 940px)').matches) sc.closest('main').scrollIntoView();
+}
+function clearPlotHover() {
+  hoverItem=null;
+  sc.style.cursor='';
+  el('tip').style.display='none';
+  repaint();
+}
+function changeView(three) {
+  demoControls.cancel();
+  use3D=three;
+  sc.dataset.view=three?'3d':'2d';
+  el('view2d').setAttribute('aria-pressed',String(!three));
+  el('view3d').setAttribute('aria-pressed',String(three));
+  el('cameraTools').hidden=!three;
+  el('plotMode').textContent=three?'3D':'2D';
+  sc.setAttribute('aria-label',el('plotMode').textContent+' PCA projection of demo vectors');
+  updatePlotHelp();
+  clearPlotHover();
+}
+// Each canvas owns its gesture state. Replaying a collection never changes the demo camera.
+function attachCamera(canvas,camera,enabled,zoomValue,invalidate) {
+  const pointers=new Map();
+  let dragged=false;
+  function moveCamera(dx,dy,pan=false) {
+    if (pan) {
+      camera.panX+=dx/canvas.clientWidth;
+      camera.panY+=dy/canvas.clientHeight;
+    } else {
+      camera.yaw-=dx*.008;
+      camera.pitch=Math.max(-1.5,Math.min(1.5,camera.pitch+dy*.008));
+    }
+    invalidate();
+  }
+  function zoomCamera(factor,x=.5,y=.5) {
+    const next=Math.max(.6,Math.min(12,camera.zoom*factor));
+    const ratio=next/camera.zoom;
+    camera.panX=camera.panX*ratio+(x-.5)*(1-ratio);
+    camera.panY=camera.panY*ratio+(y-.5)*(1-ratio);
+    camera.zoom=next;
+    zoomValue.textContent=Math.round(next*100)+'%';
+    invalidate();
+  }
+  function resetCamera() {
+    Object.assign(camera,homeCamera);
+    zoomCamera(1);
+  }
+
+  canvas.addEventListener('pointerdown',e=>{
+    if (e.button!==0) return;
+    if (!pointers.size) dragged=false;
+    if (!enabled()) return;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if (pointers.size>1) dragged=true;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove',e=>{
+    const p=pointers.get(e.pointerId);
+    if (!p || !enabled()) return;
+    const dx=e.clientX-p.x,dy=e.clientY-p.y;
+    if (!dragged && Math.hypot(dx,dy)<4) return;
+    dragged=true;
+    if (pointers.size===2) {
+      const other=[...pointers.values()].find(q=>q!==p);
+      const before=Math.hypot(other.x-p.x,other.y-p.y);
+      const after=Math.hypot(other.x-e.clientX,other.y-e.clientY);
+      const rect=canvas.getBoundingClientRect();
+      if (before>1 && after>1) zoomCamera(after/before,
+        ((other.x+p.x)/2-rect.left)/rect.width,((other.y+p.y)/2-rect.top)/rect.height);
+      moveCamera(dx/2,dy/2,true);
+    } else moveCamera(dx,dy,e.shiftKey);
+    p.x=e.clientX;p.y=e.clientY;
+    canvas.style.cursor='grabbing';
+  });
+  for (const event of ['pointerup','pointercancel','lostpointercapture'])
+    canvas.addEventListener(event,e=>{pointers.delete(e.pointerId);canvas.style.cursor='';});
+  canvas.addEventListener('wheel',e=>{
+    if (!enabled() || e.ctrlKey || !e.deltaY || (window.matchMedia?.('(max-width: 940px)').matches &&
+        document.activeElement!==canvas)) return;
+    e.preventDefault();
+    const rect=canvas.getBoundingClientRect();
+    const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?rect.height:1);
+    zoomCamera(Math.exp(-Math.max(-240,Math.min(240,delta))*.002),
+      (e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height);
+  },{passive:false});
+  canvas.addEventListener('keydown',e=>{
+    if (!enabled() || e.ctrlKey || e.metaKey || e.altKey) return;
+    const shift={ArrowLeft:[-20,0],ArrowRight:[20,0],ArrowUp:[0,-20],ArrowDown:[0,20]};
+    if (Object.hasOwn(shift,e.key)) moveCamera(...shift[e.key],e.shiftKey);
+    else if (e.key==='+' || e.key==='=') zoomCamera(1.25);
+    else if (e.key==='-') zoomCamera(.8);
+    else if (e.key==='0') resetCamera();
+    else return;
+    e.preventDefault();
+  });
+  return {resetCamera,zoomCamera,wasDragged:()=>dragged,active:()=>pointers.size>0,cancel(){pointers.clear();dragged=false;}};
+}
+const demoControls=attachCamera(sc,camera,()=>use3D,document.getElementById('zoomValue'),clearPlotHover);
+const {resetCamera,zoomCamera}=demoControls;
+sc.addEventListener('click',e=>{
+  if (demoControls.wasDragged()) return;
+  const item=nearestPoint(e);
+  if (!item) return;
+  if (item.overlay) {
+    const doc=documents.find(d=>'chunk-'+d.id===item.id);
+    if (doc) focusDocument(doc.documentId);
+  } else findSimilar(item.id);
+});
+sc.addEventListener('mousemove', e => {
+  if (demoControls.active()) return;
+  hoverItem=nearestPoint(e);
+  sc.style.cursor=hoverItem?'pointer':'';
   repaint();
   const tip=document.getElementById('tip');
   if (hoverItem) {
     const col=colorOf(hoverItem);
     tip.style.display='block';
     tip.innerHTML=`<span style="color:${col}">${hoverItem.overlay?'Document':'ID '+hoverItem.id} · ${escapeHtml(hoverItem.category)}</span><br>${escapeHtml(hoverItem.metadata)}`;
-    tip.style.left=Math.min(e.clientX+14,window.innerWidth-tip.offsetWidth-8)+'px';
+    const {x,y,z}=screenPoints.find(p=>p.item===hoverItem).pt;
+    const coords=document.createElement('div');
+    coords.id='plotDetails';
+    coords.textContent=(use3D?[x,y,z]:[x,y]).map((v,i)=>'PC'+(i+1)+' '+Number(v.toPrecision(4))).join(' · ');
+    tip.append(coords);
+    tip.style.left=Math.max(8,Math.min(e.clientX+14,window.innerWidth-tip.offsetWidth-8))+'px';
     tip.style.top=Math.max(8,Math.min(e.clientY-8,window.innerHeight-tip.offsetHeight-8))+'px';
   } else tip.style.display='none';
 });
-sc.addEventListener('mouseleave',()=>{hoverItem=null;repaint();document.getElementById('tip').style.display='none';});
+sc.addEventListener('mouseleave',clearPlotHover);
 
 // ════════════════════════════════════════════════════════════
 //  LOAD DEMO ITEMS
 // ════════════════════════════════════════════════════════════
 const el = id => document.getElementById(id);
+el('view2d').onclick=()=>changeView(false);
+el('view3d').onclick=()=>changeView(true);
+el('zoomIn').onclick=()=>zoomCamera(1.25);
+el('zoomOut').onclick=()=>zoomCamera(.8);
+el('resetView').onclick=resetCamera;
+el('focusPoint').onchange=repaint;
+el('focusSearch').onclick=()=>findSimilar(Number(el('focusPoint').value));
+el('showAll').onclick=clearFocus;
+el('jumpToPlot').onclick=el('showPlot').onclick=()=>sc.closest('main').scrollIntoView();
+el('showResults').onclick=()=>el('tab-search').scrollIntoView();
+el('editSearch').onclick=()=>el('searchTab').click();
 const methodName = (config,key)=>config[key]?.label ?? key;
 let graphDefaults;
 const graphFields=['M','efConstruction','efSearch'];
 let cachedInput, cachedVector, demoVersion, requestId=0, loadId=0;
-let activeAction=null, plotBounds=bounds, lastInstance;
+let activeAction=null, plotBounds=bounds, documentBounds=bounds, lastInstance;
 
 function message(text, refresh=false) {
   el('queryMessage').textContent=text;
@@ -1156,6 +1682,49 @@ async function checkReplay(row,collection) {
     throw new Error('Data or index changed. Refresh and run Search again.');
 }
 
+function collectionPlot(panel,points,range,star,hits) {
+  const camera={...homeCamera};
+  const canvas=document.createElement('canvas');
+  canvas.width=800;
+  canvas.height=420;
+  canvas.tabIndex=0;
+  const bar=document.createElement('div'), zoom=document.createElement('span');
+  bar.className='collection-camera';
+  let three=true,frame,scheduled=false;
+  const redraw=()=>drawPlot(canvas,points,range,star,hits,frame,three?camera:null);
+  const controls=attachCamera(canvas,camera,()=>three,zoom,()=>{
+    if (scheduled) return;
+    scheduled=true;
+    requestAnimationFrame(()=>{scheduled=false;if (canvas.isConnected) redraw();});
+  });
+  function button(label,action) {
+    const b=document.createElement('button');
+    b.type='button';
+    b.className='btn-s';
+    b.textContent=label;
+    b.onclick=action;
+    return b;
+  }
+  const reset=button('Reset view',controls.resetCamera);
+  const mode=button('',()=>{
+    three=!three;
+    controls.cancel();
+    sync();
+    redraw();
+  });
+  function sync() {
+    mode.textContent=three?'Switch to 2D':'Switch to 3D';
+    canvas.dataset.view=three?'3d':'2d';
+    canvas.setAttribute('aria-label',(three?'3D':'2D')+' PCA projection of collection and query');
+    zoom.hidden=reset.hidden=!three;
+  }
+  zoom.textContent='100%';
+  bar.append('PCA projection',mode,zoom,reset);
+  sync();
+  panel.prepend(bar,canvas);
+  return next=>{frame=next;redraw();};
+}
+
 function showReplay(row,collection=null) {
   const panel=el(collection?'cReplay':'replay'), method=row.algo || row.algorithm;
   const buildId=row.hnsw?.buildId ?? row.buildId ?? null;
@@ -1169,21 +1738,17 @@ function showReplay(row,collection=null) {
   if (row.excludeId) context.push('Excluded ID '+row.excludeId);
   panel.querySelector('.sec span').textContent='· '+context.join(' · ');
   const list=panel.querySelector('ol'), status=panel.querySelector('[role=status]');
-  const [back,step,finish]=panel.querySelectorAll('button');
+  const [back,step,finish]=panel.querySelectorAll('nav button');
   const finalIds=row.results.map(r=>r.id);
-  const project=collection ? (collection.projection ??= pca2D(collection.records.map(r=>r.vector)).project) : projectQuery;
+  const project=collection ? (collection.projection ??= fitPCA(collection.records.map(r=>r.vector),3).project) : projectQuery;
   const points=collection ? collection.records.map(item=>({...projected(project,item.vector),item}))
     : pcaPoints.filter(p=>!p.chunkId);
   const centers=((row.ivfflat || row).centers || []).map(c=>projected(project,c));
   const star=points.length ? projected(project,row.vector) : null;
   const range=star ? extent([...points,...centers,star]) : extent([]);
-  let canvas;
+  let plot;
   if (collection) {
-    canvas=document.createElement('canvas');
-    canvas.width=800;
-    canvas.height=320;
-    canvas.setAttribute('aria-label','2D PCA projection of collection and query');
-    panel.prepend(canvas);
+    plot=collectionPlot(panel,points,range,star,new Set(finalIds));
   } else bounds=range;
   if (trace.truncated)
     panel.querySelector('strong').textContent='Recording truncated at '+events.length+' events. Final results are complete.';
@@ -1201,6 +1766,7 @@ function showReplay(row,collection=null) {
   panel.hidden=false;
   let position=0, pending=false;
   function render(next) {
+    if (!collection) clearFocus();
     list.children[position-1]?.removeAttribute('aria-current');
     position=next;
     const event=events[next-1], active=list.children[next-1], done=next===events.length;
@@ -1219,7 +1785,7 @@ function showReplay(row,collection=null) {
     status.scrollTop=0;
     const frame={...state,centers,current:event?.id,child:event?.child,list:event?.list,
       highlight:new Set(done ? finalIds : state.best)};
-    if (collection) drawPlot(canvas,points,range,star,new Set(finalIds),frame);
+    if (collection) plot(frame);
     else demoFrame=frame;
     repaint();
   }
@@ -1252,6 +1818,7 @@ function showReplay(row,collection=null) {
 }
 
 function clearResults(note='', keepQuery=false) {
+  clearFocus();
   ++requestId;
   el('coverage').textContent='';
   repaint();
@@ -1261,7 +1828,8 @@ function clearResults(note='', keepQuery=false) {
   el('ivfResult').replaceChildren();
   el('diagnostics').textContent='';
   el('buildGraph').hidden=true;
-  searchResults=[]; hitIds.clear();
+  searchResults=[];
+  if (!showingDocuments) hitIds.clear();
   if (!keepQuery) {
     activeAction=null;
     queryPt=null;
@@ -1272,6 +1840,7 @@ function clearResults(note='', keepQuery=false) {
     canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
   }
   el('benchSec').style.display='none';
+  el('backToComparison').hidden=true;
   el('benchBars').innerHTML='';
   el('benchSummary').textContent='';
   el('startHere').hidden=keepQuery;
@@ -1345,6 +1914,8 @@ async function loadItems() {
     lastInstance=data.instanceId;
     demoVersion={instanceId:data.instanceId,revision:data.revision};
     allItems=data.items.sort((a,b)=>a.id-b.id);
+    clearFocus();
+    clearPlotHover();
     configureDemo(data.demo);
     configureIVF(replaced);
     configureGraph(data.hnswDefaults);
@@ -1353,7 +1924,9 @@ async function loadItems() {
     updateChoices(el('excludeId'),'No exclusion');
     categoryChoices(el('categoryFilter'),allItems,!replaced);
     showEligibility();
-    projectQuery=pca2D(allItems.map(v=>v.embedding)).project;
+    demoFit=fitPCA(allItems.map(v=>v.embedding),3);
+    projectQuery=demoFit.project;
+    updatePlotHelp();
     pcaPoints=allItems.map(item=>({...projected(projectQuery,item.embedding),item}));
     plotBounds=extent(pcaPoints);
     projectDocuments();
@@ -1383,7 +1956,7 @@ async function afterWrite() {
   if (demoVersion) await loadHNSW();
 }
 
-function setAlgo(button) {
+function setAlgo(button,keepComparison=false) {
   if (selAlgo===button.dataset.algo) return;
   document.querySelectorAll('.algo-btn').forEach(b=>{
     b.classList.toggle('on',b===button);
@@ -1391,7 +1964,7 @@ function setAlgo(button) {
   });
   selAlgo=button.dataset.algo;
   updateIVF();
-  clearResults();
+  if (!keepComparison) clearResults();
 }
 
 function availableMethods(config,metric) {
@@ -1399,6 +1972,17 @@ function availableMethods(config,metric) {
 }
 
 function updateIVF() {
+  const metric=el('metric').value;
+  const tips={
+    bruteforce:'Checks every eligible vector. Use this as the reference when comparing other methods.',
+    kdtree:metric==='cosine' ? 'Cosine distance requires visiting the full tree. Try Euclidean or Manhattan to see branches pruned.' :
+      'Skips branches that cannot improve the answer. Record a search to see exactly where it prunes.',
+    hnsw:'Follows graph links for an approximate answer. Raise efSearch to explore more candidates, or compare to see missed IDs.',
+    ivfflat:'Searches nearby clusters. Probe every list for exact results, or fewer lists to reduce the work.'
+  };
+  const title=document.createElement('strong');
+  title.textContent=methodName(demo,selAlgo);
+  el('methodGuide').replaceChildren(title,tips[selAlgo] || '');
   const config=demo?.ivfflat;
   const selected=selAlgo==='ivfflat';
   el('ivfSettings').hidden=!selected;
@@ -1465,16 +2049,18 @@ function coverageText(row) {
 }
 
 function offerScan(button,rows,filtered) {
-  button.hidden=!rows.some(row=>row.budgetShortfall ||
+  button.hidden=!rows.some(row=>row.budgetShortfall || row.missingIds?.length ||
     (filtered && !row.exact && row.eligibleCount && row.eligibilityShortfall));
 }
 
-function numericVector(input) {
-  const tokens=input.split(/\s*,\s*|\s+/);
+function parseCoordinates(input,dimension,limit) {
+  const tokens=input.trim().split(/\s*,\s*|\s+/);
   const values=tokens.map(Number);
-  if (tokens.length!==demo.dimension || tokens.some(t=>!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) ||
-      values.some(v=>!Number.isFinite(v) || Math.abs(v)>demo.coordinateLimit))
-    throw new Error(`Enter exactly ${demo.dimension} finite numbers with magnitude at most ${demo.coordinateLimit}.`);
+  if (tokens.length!==dimension || tokens.some(t=>!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) ||
+      values.some(v=>!Number.isFinite(Math.fround(v)) || Math.abs(v)>limit))
+    throw new Error(`Enter exactly ${dimension} finite numbers`+(limit?' with magnitude at most '+limit:' in float32 range')+'.');
+  if (values.some((v,i)=>Math.fround(v)===0 && /[1-9]/.test(tokens[i].split(/e/i)[0])))
+    throw new Error('A coordinate is too small to store as a nonzero float32 value.');
   return values;
 }
 
@@ -1494,7 +2080,7 @@ function buildRequest() {
     if (!input) throw new Error(mode==='keyword' ? 'Enter a keyword to search.' : `Enter ${demo.dimension} coordinates.`);
     const key=mode+':'+input;
     if (key!==cachedInput) {
-      cachedVector=mode==='keyword' ? textToEmbedding(input) : numericVector(input);
+      cachedVector=mode==='keyword' ? textToEmbedding(input) : parseCoordinates(input,demo.dimension,demo.coordinateLimit);
       cachedInput=key;
     }
     params.set('v',cachedVector.join(','));
@@ -1514,32 +2100,51 @@ const methodLabel = m => methodName(demo,m.algo)+' · '+(m.exact?'Exact':'Approx
 function renderComparison(data) {
   const max=Math.max(1,...data.methods.map(m=>m.latencyUs??0));
   const colors={bruteforce:'var(--red)',kdtree:'#89dceb',hnsw:'var(--math)',ivfflat:'var(--accent)'};
-  el('benchSummary').textContent=`${data.metric} · k=${data.k} · rev ${data.revision}`;
-  el('benchBars').innerHTML=data.methods.map(method=>{
+  el('benchSummary').textContent=`${data.metric} · k=${data.k} · rev ${data.revision} · Select a method to inspect its matches.`;
+  el('benchBars').innerHTML=data.methods.map((method,index)=>{
     if (method.status==='error') return '<div class="hint">'+escapeHtml(methodName(demo,method.algo)+' · '+method.message)+'</div>';
     const hits=method.results.map((r,i)=>`#${i+1} ID ${r.id} · ${formatDistance(r.distance)}`);
     const empty=method.eligibleCount===0 ? 'No eligible vectors' : 'No matches returned';
     return `<div class="brow">
-      <div class="blabel"><span style="color:${colors[method.algo]}">${escapeHtml(methodLabel(method))}</span><span>${elapsed(method.latencyUs)}</span></div>
+      <div class="blabel"><button class="inspect" data-row="${index}" aria-pressed="${method.algo===selAlgo}" style="color:${colors[method.algo]}">${escapeHtml(methodLabel(method))}</button><span>${elapsed(method.latencyUs)}</span></div>
       <div class="btrack"><div class="bfill" style="width:${method.latencyUs/max*100}%;background:${colors[method.algo]}"></div></div>
       <div class="hint">${escapeHtml(quality(method))}</div>
       <div class="hint">${escapeHtml(coverageText(method))}</div>
       <div class="neighbors">${hits.join('<br>') || empty}</div>
     </div>`;
   }).join('');
+  const buttons=document.querySelectorAll('#benchBars .inspect');
+  for (const button of buttons) button.onclick=()=>{
+    const row=data.methods[Number(button.dataset.row)];
+    const method=document.querySelector('#algorithms [data-algo="'+row.algo+'"]');
+    setAlgo(method,true);
+    for (const other of buttons) other.setAttribute('aria-pressed',String(other===button));
+    showQuery(data,row);
+    el('coverage').textContent=coverageText(row);
+    message('');
+    el('matches').scrollIntoView({block:'start'});
+    el('backToComparison').focus({preventScroll:true});
+  };
+  el('backToComparison').hidden=false;
   el('benchSec').style.display='block';
 }
+el('backToComparison').onclick=()=>{
+  el('benchSec').scrollIntoView({block:'start'});
+  document.querySelector('#benchBars .inspect[aria-pressed=true]')?.focus({preventScroll:true});
+};
 
 function showQuery(data, method) {
+  clearFocus();
   el('startHere').hidden=true;
   el('queryDetails').hidden=el('latency').hidden=el('matches').hidden=false;
   searchResults=method.results;
-  hitIds=new Set(searchResults.map(r=>r.id));
+  if (!showingDocuments) hitIds=new Set(searchResults.map(r=>r.id));
   el('latBig').textContent=elapsed(method.latencyUs);
   el('latSub').textContent=`${methodLabel(method)} · ${data.metric} · k=${data.k} · rev ${data.revision}`;
   el('queryVector').textContent=data.vector.join(', ');
   queryPt=allItems.length ? projected(projectQuery,data.vector) : null;
-  el('queryKey').hidden=!queryPt;
+  el('queryKey').hidden=showingDocuments || !queryPt;
+  el('queryKey').disabled=!searchResults.length;
   bounds=queryPt ? extent([...pcaPoints.filter(pt=>!pt.chunkId),queryPt]) : plotBounds;
   renderResults(searchResults);
   drawVecChart(data.vector);
@@ -1579,12 +2184,13 @@ async function runQuery(compare,build=false) {
     if (data?.instanceId!==q.instanceId || data.revision!==q.revision)
       throw Object.assign(new Error('Dataset version mismatch. Refresh the vectors.'),{status:409});
     const rows=compare?data.methods:[data];
+    const original=q.vector || allItems.find(item=>item.id===data.sourceId)?.embedding;
     if (data.k!==q.k || data.metric!==q.metric || data.filter?.category!==q.category ||
         (data.sourceId ?? 0)!==Number(q.params.get('sourceId')) ||
         (data.excludeId ?? 0)!==Number(q.params.get('excludeId')) ||
         !Array.isArray(data.vector) ||
         data.vector.length!==demo.dimension || !data.vector.every(Number.isFinite) ||
-        (q.vector && data.vector.some((n,i)=>Math.fround(n)!==Math.fround(q.vector[i]))) ||
+        !original || data.vector.some((n,i)=>Math.fround(n)!==Math.fround(original[i])) ||
         !Array.isArray(rows) || rows.length!==(compare?methods.length:1) ||
         new Set(rows.map(m=>m.algo)).size!==rows.length ||
         !rows.every(m=>methods.includes(m.algo) && (m.status==='error'
@@ -1598,9 +2204,6 @@ async function runQuery(compare,build=false) {
     const selected=rows.find(m=>m.algo===q.algo);
     if (!selected) throw new Error('The server returned a different algorithm.');
     if (q.params.has('trace')) {
-      const original=q.vector || allItems.find(item=>item.id===data.sourceId)?.embedding;
-      if (!original || data.vector.some((n,i)=>Math.fround(n)!==Math.fround(original[i])))
-        throw new Error('Recording does not match this query. Refresh and retry.');
       await checkReplay(data);
       if (id!==requestId) return;
     }
@@ -1617,6 +2220,10 @@ async function runQuery(compare,build=false) {
       el('buildGraph').onclick=()=>runQuery(compare,true);
     }
     if (selected.status==='error') {
+      queryPt=null;
+      bounds=plotBounds;
+      el('queryKey').hidden=true;
+      repaint();
       el('latency').hidden=false;
       el('queryDetails').hidden=true;
       el('latSub').textContent=methodName(demo,selected.algo)+' unavailable';
@@ -1635,7 +2242,7 @@ async function runQuery(compare,build=false) {
       if (!compare) box.append(quality(ivf));
     }
     el('tab-search').scrollTop=0;
-    if (window.matchMedia?.('(max-width: 940px)').matches)
+    if (!showingDocuments && window.matchMedia?.('(max-width: 940px)').matches)
       el('tab-search').scrollIntoView({block:'start'});
     message('');
   } catch (error) {
@@ -1667,6 +2274,7 @@ el('queryMode').addEventListener('change',()=>{
   el('qInput').hidden=mode!=='keyword';
   el('coordinates').hidden=mode!=='numeric';
   el('sourceId').hidden=mode!=='stored';
+  updateKeywordHint();
   showEligibility();
   clearResults();
 });
@@ -1684,10 +2292,13 @@ for (const id of [...graphFields,'metric']) {
 for (const id of ['sourceId','excludeId','categoryFilter']) {
   el(id).addEventListener('change',()=>{showEligibility();clearResults();});
 }
-for (const id of ['qInput','coordinates']) {
-  el(id).addEventListener('input',()=>clearResults());
-}
-el('qInput').addEventListener('keydown',e=>{if(e.key==='Enter')runSearch();});
+el('qInput').addEventListener('input',()=>{updateKeywordHint();clearResults();});
+el('coordinates').addEventListener('input',()=>clearResults());
+for (const id of ['qInput','coordinates']) el(id).addEventListener('keydown',e=>{
+  if(e.key!=='Enter' || e.isComposing || (id==='coordinates' && !e.ctrlKey && !e.metaKey)) return;
+  e.preventDefault();
+  if (e.shiftKey) runBenchmark(); else runSearch();
+});
 el('kSlider').addEventListener('input',()=>{
   el('kLabel').textContent=el('kSlider').value;
   clearResults(activeAction ? 'Adjusting k…' : '', !!activeAction);
@@ -1695,6 +2306,14 @@ el('kSlider').addEventListener('input',()=>{
 el('kSlider').addEventListener('change',()=>{
   if (activeAction) return runQuery(activeAction==='compare');
 });
+
+function findSimilar(id) {
+  if (!allItems.some(row=>row.id===id)) return message('Refresh the vectors before searching.',true);
+  el('sourceId').value=el('excludeId').value=String(id);
+  el('queryMode').value='stored';
+  el('queryMode').dispatchEvent(new Event('change'));
+  return runSearch();
+}
 
 function renderResults(results) {
   if (!results||!results.length){document.getElementById('results').innerHTML='<div style="color:var(--muted);font-size:11px">No results</div>';return;}
@@ -1706,6 +2325,7 @@ function renderResults(results) {
       <div class="rfoot">
         <span class="rcat" style="background:${col}18;color:${col};border:1px solid ${col}44">${escapeHtml(r.category.toUpperCase())}</span>
         <span class="rdist">dist: ${formatDistance(r.distance)}</span>
+        <button class="inline-action" aria-label="Find vectors similar to ID ${r.id}" onclick="findSimilar(${r.id})">Similar</button>
         <button class="del" aria-label="Delete vector ${r.id}" onclick="deleteItem(${r.id})">✕</button>
       </div>
     </div>`;
@@ -1804,9 +2424,10 @@ async function loadHNSW() {
 }
 
 async function insertDemoVector(metadata,category,embedding) {
+  if (!demoVersion) throw new Error('Refresh the vectors before inserting.');
   const result=await demoJSON('/insert',{
     method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({metadata,category,embedding})
+    body:JSON.stringify({metadata,category,embedding,...demoVersion})
   });
   if (!Number.isInteger(result?.id)) throw new Error('Invalid insert response.');
   await afterWrite();
@@ -1817,16 +2438,21 @@ async function addVector() {
   const input=el('addMeta'), meta=input.value.trim();
   if (!meta) return message('Enter a description to insert a vector.');
   const cat=el('addCat').value;
+  if (demo?.maxItems && allItems.length>=demo.maxItems)
+    return message('This session holds up to '+demo.maxItems+' vectors. Delete one before inserting.');
+  for (const [label,value,max] of [['Description',meta,demo?.maxMetadataBytes],['Category',cat,demo?.maxCategoryBytes]])
+    if (max && new TextEncoder().encode(value).length>max) return message(label+' exceeds '+max+' UTF-8 bytes.');
   try {
-    await insertDemoVector(meta,cat,textToEmbedding(meta+' '+cat));
+    await insertDemoVector(meta,cat,textToEmbedding(meta,cat));
     if (input.value.trim()===meta) input.value='';
   } catch(error) { message(error.message,true); }
 }
 
 async function deleteItem(id) {
+  if (!demoVersion) return message('Refresh the vectors before deleting.',true);
   try {
     // Give the local HTTP reader an explicit body length on keep-alive connections.
-    const data=await demoJSON('/delete/'+id,{method:'DELETE',body:API ? undefined : '{}'});
+    const data=await demoJSON('/delete/'+id+'?'+new URLSearchParams(demoVersion),{method:'DELETE',body:API ? undefined : '{}'});
     if (!data?.ok) {
       await loadItems();
       return message('This vector no longer exists.',true);
@@ -1846,6 +2472,7 @@ async function checkModelStatus() {
     const d=await demoJSON('/status');
     if (request!==modelRequest) return;
     const provider=d.provider || demo?.documents.provider || 'Model';
+    badge.title='Check the model connection';
     badge.className=d.ollamaAvailable?'badge ok':'badge err';
     badge.textContent=provider.toUpperCase()+(d.ollamaAvailable?' ✓':' ✗');
     box.className='ollama-status '+(d.ollamaAvailable?'ok':'err');
@@ -1853,6 +2480,10 @@ async function checkModelStatus() {
     const settings=d.embedModel && d.genModel ? d : demo?.documents;
     if (d.ollamaAvailable) {
       box.textContent=`Online\nEmbed · ${d.embedModel}\nGenerate · ${d.genModel}\nDimensions · ${d.docDims||'Awaiting insert'}\nChunks · ${d.docCount}`;
+    } else if (d.missingModels?.length) {
+      box.textContent=provider+' is online. Missing models: '+d.missingModels.join(', ')+'.';
+      badge.textContent='MISSING MODEL';
+      badge.title=box.textContent;
     } else {
       box.textContent=provider+' is offline. Vector search is available independently.';
       if (!API && settings) box.textContent+=`\nCheck that ${settings.embedModel} and ${settings.genModel} are installed.`;
@@ -1879,6 +2510,7 @@ function indexOptions() {
 
 function showContextOptions() {
   el('generationOptions').hidden=!indexOptions().templateVersion;
+  el('docHeading').hidden=!el('contextMode').value || el('contextMode').value==='none';
   el('contextCost').textContent=demo.documents.genModel+' runs once per uncached chunk. This may take a while.';
 }
 el('contextMode').onchange=showContextOptions;
@@ -1923,8 +2555,7 @@ el('reindexBtn').onclick=async()=>{
   }
   if (!docVersion || !select.value) return;
   const instance=docVersion.instanceId;
-  const sessionKey=sessionStorage.getItem('vectordb') || crypto.randomUUID().replaceAll('-','');
-  sessionStorage.setItem('vectordb',sessionKey);
+  const sessionKey=workspaceSession();
   const headers={'X-VectorDB-Session':sessionKey,'Content-Type':'application/json'};
   const controls=[el('insertDocBtn'),select,el('contextMode'),el('contextTemplate'),el('contextFallback')];
   controls.forEach(control=>control.disabled=true);
@@ -1969,6 +2600,32 @@ el('reindexBtn').onclick=async()=>{
   }
 };
 
+function updateDocumentMeter() {
+  const limits=demo?.documents, meter=el('docMeter');
+  const text=el('docText').value || '';
+  meter.textContent='';
+  if (!limits?.chunkWords || !text) return '';
+  const words=(text.match(/[^\t-\r ]+/g) || []).length;
+  const step=limits.chunkWords-limits.overlapWords;
+  const chunks=words ? 1+Math.ceil(Math.max(0,words-limits.chunkWords)/step) : 0;
+  let error='';
+  if (chunks>limits.chunksPerInsert) error='Limit '+limits.chunksPerInsert+' chunks per insert.';
+  else if (documents.length+chunks>limits.chunksPerSession)
+    error='Only '+Math.max(0,limits.chunksPerSession-documents.length)+' chunks left in this session.';
+  for (const [label,value,max] of [['Title',el('docTitle').value.trim(),limits.maxTitleBytes],
+    ['Category',el('docCategory').value.trim(),limits.maxCategoryBytes],
+    ['Heading',el('docHeading').hidden?'':el('docHeading').value.trim(),limits.maxTitleBytes],
+    ['Document',text,limits.maxTextBytes]]) {
+    if (max && new TextEncoder().encode(value).length>max) error=label+' exceeds '+max+' UTF-8 bytes.';
+  }
+  meter.dataset.error=String(!!error);
+  meter.textContent=words+' words · '+chunks+' chunk'+(chunks===1?'':'s')+(error?' · '+error:'');
+  return error;
+}
+for (const id of ['docText','docTitle','docHeading','docCategory','contextMode'])
+  el(id).addEventListener('input',updateDocumentMeter);
+el('refreshDocs').onclick=()=>{loadDocList();checkModelStatus();};
+
 async function insertDocument() {
   const title=document.getElementById('docTitle').value.trim();
   const text=el('docText').value, category=el('docCategory').value.trim();
@@ -1976,15 +2633,23 @@ async function insertDocument() {
   const status=document.getElementById('insertStatus');
   status.style.color='';
   if(!title||!text.trim()){status.textContent='⚠ Need both a title and text.';return;}
+  if (btn.disabled || updateDocumentMeter()) return;
+  const heading=el('docHeading').hidden ? undefined : el('docHeading').value.trim();
 
   const label=btn.textContent;
+  el('askInserted').hidden=true;
   btn.disabled=el('reindexBtn').disabled=true; btn.textContent='Indexing…';
-  status.textContent='Indexing document…';
-
   try {
+    if (!demo) await loadItems();
+    if (!docVersion || !demo) {
+      await loadDocList();
+      if (!docVersion || !demo) throw new Error('Refresh the document library before inserting.');
+      if (updateDocumentMeter()) return;
+    }
+    status.textContent='Indexing document…';
     const d=await demoJSON('/doc/insert',{
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({title,text,category,...indexOptions(),...docVersion})
+      body:JSON.stringify({title,text,category,heading,...indexOptions(),...docVersion})
     });
     if (!Number.isInteger(d?.chunks) || d.chunks<1 || !Number.isInteger(d.dims) || d.dims<1)
       throw new Error('Invalid insert response. Refresh documents before retrying.');
@@ -1993,22 +2658,33 @@ async function insertDocument() {
     if (el('docTitle').value.trim()===title && el('docText').value===text) {
       el('docTitle').value='';
       el('docText').value='';
+      if (el('docHeading').value.trim()===heading) el('docHeading').value='';
+      updateDocumentMeter();
     }
     await loadDocList(); checkModelStatus();
+    if (d.instanceId===docVersion?.instanceId && documents.some(doc=>doc.documentId===d.documentId)) {
+      const action=el('askInserted');
+      action.dataset.id=String(d.documentId);
+      action.textContent=citationMode()?'Ask with citations about '+title:'Ask about '+title;
+      action.onclick=()=>focusDocument(d.documentId);
+      action.hidden=false;
+    }
   } catch(error) {
     if (error.status===409) await loadDocList();
     status.style.color='var(--red)';
     status.textContent=error.message;
+  } finally {
+    btn.disabled=el('reindexBtn').disabled=false; btn.textContent=label;
   }
-  btn.disabled=el('reindexBtn').disabled=false; btn.textContent=label;
 }
 
 // Project chunks onto the demo axes only after fitting PCA to demo vectors.
 function projectDocuments() {
   repaint();
+  updatePlotHelp();
   const key=el('documentKey');
   if (key) {
-    key.hidden=!documents.length;
+    key.hidden=!showingDocuments || !documents.length;
     key.title='Preview positions use demo keywords. Document search uses a separate index.';
   }
   if (hoverItem?.overlay) {
@@ -2018,19 +2694,23 @@ function projectDocuments() {
   pcaPoints=pcaPoints.filter(pt=>!pt.chunkId);
   if (!demoVersion) return;
   for (const doc of documents) {
-    const [x,y]=projectQuery(textToEmbedding(doc.title+' '+doc.preview));
-    pcaPoints.push({x,y,chunkId:doc.id,item:{id:'chunk-'+doc.id,overlay:true,category:doc.category || 'Document',metadata:doc.title+' · #'+doc.id}});
+    const position=projected(projectQuery,textToEmbedding(doc.title+' '+doc.preview));
+    pcaPoints.push({...position,chunkId:doc.id,item:{id:'chunk-'+doc.id,overlay:true,category:doc.category || 'Document',metadata:doc.title+' · #'+doc.id}});
   }
+  documentBounds=documents.length ? extent(pcaPoints) : plotBounds;
 }
 
 function clearDocResults() {
   ++docRequest;
+  el('editQuestion').hidden=true;
+  el('editQuestion').onclick=null;
   el('chatHistory').replaceChildren();
-  for (const id of hitIds) if (typeof id==='string') hitIds.delete(id);
+  documentHits.clear();
   repaint();
 }
 
 function resetDocuments() {
+  el('askInserted').hidden=true;
   ++docLoadId;
   ++modelRequest;
   docVersion=undefined;
@@ -2044,6 +2724,27 @@ function resetDocuments() {
     el(id).replaceChildren();
 }
 
+function citationMode() {
+  return demo?.documents.answerModes?.find(mode=>mode.requiresCitation);
+}
+function focusDocument(id) {
+  if (id && !documents.some(doc=>doc.documentId===id)) return;
+  el('ragCategory').selectedIndex=0;
+  const select=el('ragDocument');
+  select.value=id ? String(id) : '';
+  select.dataset.all=String(!id);
+  clearDocResults();
+  if (id) {
+    el('reindexDoc').value=String(id);
+    const mode=citationMode();
+    if (mode) el('ragAnswer').value=mode.value;
+    showDocumentControls();
+  }
+  switchTab('rag');
+  el('ragQuestion').focus();
+  el('ragQuestion').scrollIntoView({block:'center'});
+}
+el('clearScope').onclick=()=>focusDocument();
 function documentChoices() {
   categoryChoices(el('ragCategory'),documents,true);
   const select=el('ragDocument');
@@ -2084,6 +2785,9 @@ async function loadDocList() {
     docIndex=data.ivfflat;
     docVersion={instanceId:data.instanceId,revision:data.revision};
     documents=docs;
+    if (!docs.some(doc=>String(doc.documentId)===el('askInserted').dataset.id))
+      el('askInserted').hidden=true;
+    updateDocumentMeter();
     showDocumentControls();
     documentChoices();
     projectDocuments();
@@ -2099,6 +2803,7 @@ async function loadDocList() {
         ${indexPreview(d)}
         <div class="dcard-foot">
           <span class="dcard-words">${d.words} words${d.category?' · '+escapeHtml(d.category):''}</span>
+          <button class="inline-action" aria-label="Ask about document ${d.documentId}${citationMode()?' with citations':''}" onclick="focusDocument(${d.documentId})">${citationMode()?'Ask with citations':'Ask about this'}</button>
           <button class="del" aria-label="Delete chunk ${d.id}" onclick="deleteDoc(${d.id})">✕</button>
         </div>
       </div>`).join('');
@@ -2112,7 +2817,7 @@ async function loadDocList() {
 
 async function deleteDoc(id) {
   try {
-    const result=await demoJSON('/doc/delete/'+id+'?instanceId='+encodeURIComponent(docVersion.instanceId),{method:'DELETE',body:API ? undefined : '{}'});
+    const result=await demoJSON('/doc/delete/'+id+'?'+new URLSearchParams(docVersion),{method:'DELETE',body:API ? undefined : '{}'});
     documents=documents.filter(doc=>doc.id!==id);
     clearDocResults();
     projectDocuments();
@@ -2128,7 +2833,10 @@ async function deleteDoc(id) {
 //  RAG  — Ask AI
 // ════════════════════════════════════════════════════════════
 document.getElementById('ragQuestion').addEventListener('keydown',e=>{
-  if(e.key==='Enter'&&e.ctrlKey)askAI();
+  if(e.key==='Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+    e.preventDefault();
+    askAI(!e.shiftKey);
+  }
 });
 
 el('ragDocument').addEventListener('change',event=>{
@@ -2149,7 +2857,11 @@ function showDocumentControls() {
   const retrieval=el('ragRetrieval');
   for (const option of retrieval.options) option.disabled=!!answer?.defaultRetrieval && !option.value;
   if (answer?.defaultRetrieval && !retrieval.value) retrieval.value=answer.defaultRetrieval;
-  if (demo) el('ragHint').textContent=[demo.documents.genModel,answer?.hint].filter(Boolean).join(' · ');
+  if (demo) {
+    const support=citationMode();
+    const help=support && answer!==support ? 'Choose “'+support.label+'” for quotes you can verify.' : '';
+    el('ragHint').textContent=[demo.documents.genModel,answer?.hint,help].filter(Boolean).join(' · ');
+  }
   const mode=demo?.documents.retrievalModes?.find(m=>m.value===el('ragRetrieval').value);
   const dense=el('ragDense');
   dense.hidden=!mode?.usesDense;
@@ -2283,8 +2995,16 @@ function groundedAnswer(data,answer,mode) {
 
 async function askAI(ask=true) {
   const question=el('ragQuestion').value.trim();
-  if (!question || el('askBtn').disabled) return;
+  if (el('askBtn').disabled) return;
   const history=el('chatHistory');
+  const limit=demo?.documents.maxQuestionBytes;
+  if (!question || (limit && new TextEncoder().encode(question).length>limit)) {
+    const field=el('ragQuestion');
+    field.setCustomValidity(question ? 'Shorten your question to '+limit+' UTF-8 bytes.' : 'Enter a question first.');
+    field.reportValidity();
+    field.setCustomValidity('');
+    return;
+  }
   if (!docVersion) {
     await loadDocList();
     if (!docVersion) {
@@ -2318,7 +3038,7 @@ async function askAI(ask=true) {
     options.buildId=docIndex.buildId;
   }
   clearDocResults();
-  const request=docRequest, plotRequest=requestId;
+  const request=docRequest;
   el('askBtn').disabled=el('docSearchBtn').disabled=true;
   history.textContent=ask ? 'Retrieving context & generating answer…' : 'Searching documents…';
   try {
@@ -2337,10 +3057,10 @@ async function askAI(ask=true) {
         !Array.isArray(data.contexts) || (ask && typeof data.answer!=='string') ||
         data.contexts.some(c=>!documents.some(doc=>doc.id===c.id && doc.documentId===c.documentId)))
       throw new Error('Passage unavailable. Refresh and retry.');
-    if (demoVersion && requestId===plotRequest && !activeAction) {
-      hitIds=new Set(data.contexts.map(match=>'chunk-'+match.id));
+    documentHits=new Set(data.contexts.map(match=>'chunk-'+match.id));
+    if (showingDocuments) {
+      hitIds=documentHits;
       repaint();
-      queryPt=null;
     }
     history.replaceChildren();
     const q=document.createElement('div');
@@ -2355,17 +3075,7 @@ async function askAI(ask=true) {
       label.className='chat-a-label';
       label.textContent=[mode?.label,data.model].filter(Boolean).join(' · ');
       text.className='chat-a-text';
-      text.classList.add('typing');
-      let offset=0;
-      const timer=setInterval(()=>{
-        if (request!==docRequest || offset>=data.answer.length) {
-          clearInterval(timer);
-          text.classList.remove('typing');
-          return;
-        }
-        text.textContent+=data.answer.slice(offset,offset+3);
-        offset+=3;
-      },18);
+      text.textContent=data.answer;
       answer.append(label,text);
     }
     answer.append(documentReport(data));
@@ -2381,6 +3091,12 @@ async function askAI(ask=true) {
       answer.append(button,source);
     }
     history.append(answer);
+    el('editQuestion').hidden=false;
+    el('editQuestion').onclick=()=>{
+      el('ragQuestion').value=question;
+      el('ragQuestion').focus();
+    };
+    history.scrollIntoView?.({block:'nearest'});
     if (ask && !grounded && el('ragQuestion').value.trim()===question) el('ragQuestion').value='';
   } catch(error) {
     if (request===docRequest) {
@@ -2650,7 +3366,12 @@ async function collectionAction(action) {
   clearCollectionOutput();
   try { await action(); }
   catch (error) {
-    if (error.code==='version_conflict' && currentCollection) {
+    if (error.code==='snapshot_changed') {
+      try {
+        await loadSnapshots(valueOf('snapshotPicker'));
+        collectionMessage(error.message+' The saved list has been refreshed. Your live records are unchanged.',true);
+      } catch (refreshError) { collectionMessage(error.message+' '+refreshError.message,true); }
+    } else if (error.code==='version_conflict' && currentCollection) {
       const previous=currentCollection;
       try {
         await loadCollection(previous.collectionId,true);
@@ -2669,11 +3390,7 @@ function sendCollection(path,method,body) {
 }
 
 function vectorLine(line) {
-  const tokens=line.trim().split(/\s*,\s*|\s+/);
-  if (tokens.length!==currentCollection.dimension ||
-      tokens.some(x=>!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(x) || !Number.isFinite(Number(x))))
-    throw new Error('Enter exactly '+currentCollection.dimension+' finite numbers per vector.');
-  return tokens.map(Number);
+  return parseCoordinates(line,currentCollection.dimension);
 }
 
 async function changeCollection(remove=false) {
@@ -2801,7 +3518,7 @@ async function queryCollection(compare) {
     line.append(title);
     if (row.status==='error') {
       line.className='missing';
-      line.append(' · '+row.message);
+      line.append(' · '+(row.message || row.error || 'Method unavailable'));
     } else {
       line.append(' · '+(row.exact?'Exact':'Approximate')+' · '+elapsed(row.latencyUs));
       if (row.fullTraversal) line.append(' · Full traversal');
@@ -2935,7 +3652,7 @@ async function toggleCtx(id,source,citation) {
 //  BOOT
 // ════════════════════════════════════════════════════════════
 resize(); drawFrame();
-new ResizeObserver(()=>{resize();drawFrame();}).observe(sc.parentElement);
+new ResizeObserver(()=>{resize();updatePlotHelp();drawFrame();}).observe(sc.parentElement);
 el('labels').onchange=repaint;
 refreshDemo();
 checkModelStatus();

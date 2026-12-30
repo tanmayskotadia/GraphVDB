@@ -9,7 +9,7 @@ const EndpointName = process.env.SAGEMAKER_ENDPOINT || 'graphvdb-inference';
 let client, control, readyUntil = 0;
 function options() {
   return {
-    region: 'us-east-1',
+    region: process.env.SAGEMAKER_REGION || 'us-east-1',
     credentials: awsCredentialsProvider({ roleArn: process.env.AWS_ROLE_ARN }),
     maxAttempts: 1
   };

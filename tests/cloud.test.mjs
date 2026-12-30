@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { Script } from 'node:vm';
 import { randomBytes } from 'node:crypto';
 import gateway from '../api/inference.js';
@@ -64,13 +67,25 @@ test('the configured SageMaker endpoint is independent of the app name', async t
   assert.equal(response.status, 200);
 });
 
-test('production build contains only a public API URL and valid JavaScript', async () => {
-  process.env.BACKEND_URL = 'https://example.onrender.com';
-  await import('../deploy/build.mjs');
-  const page = readFileSync('dist/index.html', 'utf8');
+test('production build contains only a public API URL and valid JavaScript', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'vectordb-build-'));
+  t.after(() => rmSync(cwd, {recursive:true, force:true}));
+  copyFileSync('index.html', join(cwd, 'index.html'));
+  execFileSync(process.execPath, [resolve('deploy/build.mjs')], {
+    cwd, env:{...process.env, BACKEND_URL:'https://example.onrender.com'}
+  });
+  const page = readFileSync(join(cwd, 'dist/index.html'), 'utf8');
   assert.ok(page.includes('const API = "https://example.onrender.com"'));
   assert.ok(!page.includes(process.env.INFERENCE_KEY));
   assert.ok(!page.includes('localhost:8080'));
   assert.doesNotMatch(page, /vamana|ivfrabitq|cWorker|cCandidates|candidateCount|searchList|VECTORDB_WORKER_/i);
   new Script(page.split('<script>')[1].split('</script>')[0]);
+  const build = url => execFileSync(process.execPath, [resolve('deploy/build.mjs')], {
+    cwd, env:{...process.env,BACKEND_URL:url}, stdio:'pipe'
+  });
+  build('https://api.example.org:8443/');
+  assert.match(readFileSync(join(cwd,'dist/index.html'),'utf8'), /const API = "https:\/\/api\.example\.org:8443";/);
+  for (const invalid of ['', 'http://api.example.org', 'https://x:y@api.example.org',
+    'https://api.example.org/path', 'https://api.example.org/?key=test', 'https://api.example.org/#hash'])
+    assert.throws(() => build(invalid), /BACKEND_URL/);
 });

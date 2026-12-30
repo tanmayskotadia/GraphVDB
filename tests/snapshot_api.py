@@ -31,20 +31,21 @@ def request(port, path, body=None, status=200, method=None):
 
 
 def fixture(handle, *, highest=3, count=2, dims=1, second=2, position=2, x=1.00004,
-            size=None, trailing=b"", fmt=1, bad_length=False, recipes=()):
+            size=None, trailing=b"", fmt=1, bad_length=False, recipes=(),
+            revision=2, inserted=3, metric="euclidean", lists=2):
     # v1 prefix = magic, version, payload bytes, IEEE CRC32. Strings are u32 + UTF-8.
     def text(s):
         b=s.encode()
         return struct.pack("<I",len(b))+b
-    payload=struct.pack("<Q",2)+text(handle)+text("independent")+text("fixture")+text("euclidean")
-    payload+=struct.pack("<IIQI",dims,highest,3,count)
+    payload=struct.pack("<Q",revision)+text(handle)+text("independent")+text("fixture")+text(metric)
+    payload+=struct.pack("<IIQI",dims,highest,inserted,count)
     for key,pos,value in [(1,1,x),(second,position,1.00001)]:
         payload+=struct.pack("<IQ",key,pos)
         payload+=text("meta") if not bad_length else struct.pack("<I",0xffffffff)
         payload+=text("cs")+struct.pack("<f",value)
     payload+=struct.pack("<I",len(recipes))
     for name, extension in recipes:
-        payload+=text(name)+text("euclidean")+struct.pack("<6I",16,200,42,2,1024,50)+extension
+        payload+=text(name)+text("euclidean")+struct.pack("<6I",16,200,42,lists,1024,50)+extension
     payload+=trailing
     return struct.pack("<4sIII",b"GVDB",fmt,len(payload) if size is None else size,zlib.crc32(payload))+payload
 
@@ -208,10 +209,13 @@ def run(server):
         corrupt.extend(fixture(handle,**kw) for kw in [
             dict(fmt=2),dict(highest=1),dict(second=1),dict(position=1),dict(count=0xffffffff),
             dict(x=float("nan")),dict(x=float("inf")),dict(dims=0),dict(dims=0xffffffff),
+            dict(revision=1),dict(revision=2**53),dict(inserted=2),dict(metric="unknown"),
+            dict(recipes=(("ivfflat",b""),),lists=3),
             dict(bad_length=True),dict(size=0xffffffff),dict(trailing=b"extra")])
         for damaged in corrupt:
             file.write_bytes(damaged)
-            call("/snapshots/open",dict(body,**version(live)),422)
+            error=call("/snapshots/open",dict(body,**version(live)),422)
+            assert error["code"]=="invalid_snapshot" and error["field"]=="snapshot"
             assert call(path+"/vectors")==before and file.read_bytes()==damaged
             for original,*_,good in cases:
                 assert (folder/(original+".gvdb")).read_bytes()==good
@@ -249,8 +253,21 @@ def run(server):
         restored=call("/snapshots/open",dict(body,**stamp,checksum=zlib.crc32(clean[16:])))
         assert "skippedIndexes" not in restored
         ready(port,path)
-        assert call(path+"/vectors",dict(version(restored),records=[dict(vector=[2])]))["ids"]==[4]
+        added=call(path+"/vectors",dict(version(restored),records=[dict(vector=[2])]))
+        assert added["ids"]==[4]
         print("PASS mixed v1 recipes, unknown lengths, unchanged active builds, clean resave and next ID")
+
+        at_limit=fixture(handle,revision=2**53-1)
+        file.write_bytes(at_limit)
+        limit=call("/snapshots/open",dict(body,**version(added),checksum=zlib.crc32(at_limit[16:])))
+        original=call(path+"/vectors")
+        for method,endpoint,fields in [("POST","/vectors",dict(records=[dict(vector=[1])])),
+                                       ("PUT","/vectors/1",dict(record=dict(vector=[2],category="",metadata=""))),
+                                       ("DELETE","/vectors/1",{})]:
+            error=call(path+endpoint,dict(version(limit),**fields),409,method)
+            assert error["code"]=="revision_limit" and call(path+"/vectors")==original
+        assert file.read_bytes()==at_limit
+        print("PASS revision ceiling preserves the last browser-safe state")
 
         # Empty and fully deleted collections differ in their ID and position history.
         wide=call("/collections",dict(name="Wide",source="numeric",dimension=768,metric="cosine"))
@@ -274,6 +291,28 @@ def run(server):
         added=call(path+"/vectors",dict(**stamp,records=[row]))
         assert added["ids"]==[51] and call(path+"/vectors")["records"][0]["position"]==3
         print("PASS empty and deleted collections, nonsequential IDs, 768D cosine and embedded text")
+
+        # Independent writers can have equal revisions for different content.
+        entry=next(s for s in call("/snapshots") if s["handle"]==handle)
+        file=folder/(handle+".gvdb")
+        with vector_server(server,snapshot_dir=folder) as other:
+            opened=request(other,"/snapshots/open",dict(handle=handle,checksum=entry["checksum"],confirm=True))
+            second=request(other,path+"/vectors",dict(version(opened),records=[dict(row,metadata="other")]))
+            assert second["revision"]==added["revision"]
+            call(path+"/save",version(added))
+            latest=file.read_bytes()
+            error=request(other,path+"/save",version(second),409)
+            assert error["code"]=="snapshot_changed" and file.read_bytes()==latest
+            assert request(other,path+"/vectors")["unsaved"]
+        # Corruption can change bytes without updating the stored checksum.
+        damaged=latest[:-1]+bytes([latest[-1]^1])
+        file.write_bytes(damaged)
+        assert call(path+"/save",version(added),409)["code"]=="snapshot_changed"
+        assert file.read_bytes()==damaged
+        file.rename(folder/"damaged.backup")
+        call(path+"/save",version(added))
+        assert file.read_bytes()==latest and not list(folder.glob("*.tmp")) and not list(folder.glob("*.lock"))
+        print("PASS competing writers, changed file protection and backup recovery")
 
 
 if __name__=="__main__":

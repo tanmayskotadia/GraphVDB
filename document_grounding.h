@@ -20,6 +20,45 @@ struct Excerpt {
     size_t overlap;
 };
 
+// Keep punctuation and signs significant when comparing two independently
+// reviewed values. The retrieval tokenizer treats "-4.5" and "4.5" alike.
+inline std::string normalizedValue(const std::string& text) {
+    std::string out;
+    bool space = false;
+    for (unsigned char c : text) {
+        if (std::isspace(c)) {
+            space = !out.empty();
+            continue;
+        }
+        if (space) out += ' ';
+        space = false;
+        out += char(c >= 'A' && c <= 'Z' ? c + ('a'-'A') : c);
+    }
+    return out;
+}
+
+// The exact occurrence must itself have word boundaries. Checking a
+// substring and the token list independently can match different locations.
+inline bool completeValue(const std::string& text, const std::string& value) {
+    if (value.empty()) return false;
+    auto word = [](unsigned char c) { return std::isalnum(c) != 0; };
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    auto separator = [](char c) { return c == '.' || c == ',' || c == ':' || c == '/'; };
+    for (auto first = text.find(value); first != std::string::npos; first = text.find(value, first+1)) {
+        const size_t end = first + value.size();
+        if (first && word(value.front()) && word(text[first-1])) continue;
+        if (end < text.size() && word(value.back()) && word(text[end])) continue;
+        if (first && digit(value.front())) {
+            if (text[first-1] == '-' || text[first-1] == '+') continue;
+            if (first >= 2 && separator(text[first-1]) && digit(text[first-2])) continue;
+        }
+        if (end + 1 < text.size() && digit(value.back()) && separator(text[end]) && digit(text[end+1]))
+            continue;
+        return true;
+    }
+    return false;
+}
+
 // Lexical overlap only selects candidates. It cannot establish support.
 inline Terms contentTerms(const std::string& text) {
     static const std::unordered_set<std::string> functionWords = {
@@ -87,7 +126,9 @@ struct Evidence {
             const size_t last = original.find_last_not_of(spaces, pos-1)+1;
             const auto line = original.substr(first, last-first);
             if (std::regex_search(line,directive) || line.find('?') != std::string::npos) continue;
-            qualified |= std::regex_search(line,qualification);
+            // Bound whitespace runs before applying regex quantifiers, while
+            // preserving the original line and byte offsets for citation.
+            qualified |= std::regex_search(normalizedValue(line),qualification);
             const size_t matches = overlap(contentTerms(line));
             if (!matches) continue;
             relevant = true;
@@ -144,19 +185,16 @@ struct Evidence {
                "\nQuestion: " + Json(question).dump() + "\nPassage: " + Json(s.text).dump();
     }
 
-    // A missing optional is a malformed review. Empty terms mean no answer.
-    std::optional<Terms> detail(const Excerpt& s, const Json& obj) const {
+    // A missing optional is a malformed review. An empty string means no answer.
+    std::optional<std::string> detail(const Excerpt& s, const Json& obj) const {
         if (!obj.is_object() || obj.size()!=3 || !obj.contains("value") ||
             !obj.contains("requested") || !obj["requested"].is_string() ||
             !obj.contains("provided") || !obj["provided"].is_string()) return std::nullopt;
-        if (obj["value"].is_null() || obj["value"]=="null") return Terms{};
+        if (obj["value"].is_null() || obj["value"]=="null") return std::string{};
         if (!obj["value"].is_string()) return std::nullopt;
         const auto value = obj["value"].get<std::string>();
         auto terms = contentTerms(value);
-        const auto passage = retrieval::tokenize(s.text);
-        const auto span = retrieval::tokenize(value);
-        if (terms.empty() || s.text.find(value)==std::string::npos || overlap(terms)==terms.size() ||
-            std::search(passage.begin(),passage.end(),span.begin(),span.end())==passage.end())
+        if (terms.empty() || overlap(terms)==terms.size() || !completeValue(s.text, value))
             return std::nullopt;
         const auto requested = retrieval::tokenize(obj["requested"].get<std::string>());
         const auto provided = retrieval::tokenize(obj["provided"].get<std::string>());
@@ -177,15 +215,16 @@ struct Evidence {
         static const std::regex clock(
             R"(\b(noon|midnight|midday|([01]?[0-9]|2[0-3]):[0-5][0-9]([ap]\.?m)?|(0?[1-9]|1[0-2])\s*([ap]\.?m|o'clock))\b)",
             std::regex::icase);
-        if (std::regex_search(question,asksTime) && !std::regex_search(value,clock)) return std::nullopt;
-        if (std::regex_search(question,asksDate) && std::regex_search(value,clock)) return std::nullopt;
+        const auto key = normalizedValue(value);
+        if (std::regex_search(question,asksTime) && !std::regex_search(key,clock)) return std::nullopt;
+        if (std::regex_search(question,asksDate) && std::regex_search(key,clock)) return std::nullopt;
         // A reviewer can restate the question or qualify the type with the
         // subject. Otherwise require agreement on the type of information.
         if (requested.empty() || provided.empty() ||
             (requested != retrieval::tokenize(question) &&
              (provided.size()>requested.size() ||
               !std::equal(provided.begin(),provided.end(),requested.begin())))) return std::nullopt;
-        return span;
+        return key;
     }
 };
 } // namespace grounding

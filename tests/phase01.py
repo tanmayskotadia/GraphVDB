@@ -34,6 +34,59 @@ def static_build(folder):
     return html
 
 
+def check_projection(page, folder, label):
+    loc = page.locator
+    plot = loc("#scatter")
+    expect(plot).to_have_attribute("data-view", "3d")
+    expect(loc("#plotVariance")).to_contain_text("variance")
+    page.wait_for_function("screenPoints.length === 20 && !repaintPending")
+    assert page.evaluate("new Set(pcaPoints.map(p=>p.z)).size>2")
+    initial = page.evaluate("JSON.stringify(camera)")
+    positions = "screenPoints.map(p=>[p.item.id,p.cx,p.cy])"
+    before = page.evaluate(positions)
+    page.screenshot(path=folder / f"{label}-3d.png")
+    plot.hover()
+    page.mouse.down()
+    box = plot.bounding_box()
+    page.mouse.move(box["x"]+box["width"]*.7,box["y"]+box["height"]*.3,steps=5)
+    page.mouse.up()
+    page.wait_for_function("!repaintPending")
+    assert page.evaluate(positions) != before
+    expect(loc("#latency")).to_be_hidden()
+    plot.press("Shift+ArrowRight")
+    assert page.evaluate("camera.panX > 0")
+    loc("#zoomIn").click()
+    expect(loc("#zoomValue")).to_have_text("125%")
+    plot.press("0")
+    assert page.evaluate("JSON.stringify(camera)") == initial
+    loc("#view2d").click()
+    expect(loc("#cameraTools")).to_be_hidden()
+    expect(plot).to_have_attribute("data-view","2d")
+    loc("#view3d").click()
+    loc("#legend button").nth(2).click()
+    expect(loc("#focusPoint option")).to_have_count(5)
+    page.wait_for_function("screenPoints.length===5 && !repaintPending")
+    loc("#focusPoint").select_option("12")
+    loc("#focusSearch").click()
+    expect(loc("#sourceId")).to_have_value("12")
+    expect(loc("#excludeId")).to_have_value("12")
+    expect(loc("#queryKey")).to_be_visible()
+    loc("#queryKey").click()
+    expect(loc("#focusName")).to_contain_text("Matches")
+    loc("#showAll").click()
+    page.wait_for_function("screenPoints.length===20 && !repaintPending")
+    plot.press("ArrowRight")
+    page.wait_for_function("!repaintPending")
+    x,y = page.evaluate("screenPoints.filter(p=>p.item.id===19).map(p=>[p.cx,p.cy])[0]")
+    plot.hover(position={"x":x,"y":y})
+    expect(loc("#plotDetails")).to_contain_text("PC3")
+    plot.click(position={"x":x,"y":y})
+    expect(loc("#sourceId")).to_have_value("19")
+    expect(loc("#excludeId")).to_have_value("19")
+    expect(loc("#queryKey")).to_be_visible()
+    print("PASS",label,"3D drag, pan, zoom, reset, 2D, focus, match inspection and picking")
+
+
 def run_page(browser, port, folder, static=None):
     label = "static" if static else "local"
     origin = f"http://127.0.0.1:{port}"
@@ -141,6 +194,15 @@ def run_page(browser, port, folder, static=None):
         common = [{k: v for k, v in q.items() if k not in ("algo","nlist","nprobe")} for q, _, _ in queries]
         assert len(common) == 3 and common[0] == common[1] == common[2]
         assert len(comparison["methods"]) == 4
+        for index in (0, 3, 2):
+            row = comparison["methods"][index]
+            loc("#benchBars .inspect").nth(index).click()
+            expect(loc(".algo-btn.on")).to_have_attribute("data-algo", row["algo"])
+            expect(ranks).to_have_count(len(row["results"]))
+            assert [int(text.split("ID ")[1]) for text in ranks.all_inner_texts()] == [r["id"] for r in row["results"]]
+            loc("#backToComparison").click()
+            expect(loc("#benchBars .inspect").nth(index)).to_be_focused()
+        assert len(queries) == 3, "Inspecting a captured comparison sent another query"
         ivf = comparison["methods"][3]
         assert ivf["algo"] == "ivfflat" and not ivf["exact"]
         assert ivf["ivfflat"]["nlist"] == 4 and ivf["ivfflat"]["nprobe"] == 1
@@ -320,6 +382,10 @@ def run_page(browser, port, folder, static=None):
         page.screenshot(path=folder / f"{label}-graph.png")
         print("PASS H1 graph controls, reuse, metric, construction, exclusion and diagnostics", label)
         run_replay(page, origin, folder, label)
+        page.reload()
+        check_projection(page,folder,label)
+        page.reload()
+        expect(stats).to_contain_text("20 vectors")
         demo_filters(page,folder,label)
 
         if static:
@@ -366,8 +432,42 @@ def run_page(browser, port, folder, static=None):
         page.context.close()
 
 
+def touch_plot(page):
+    plot = page.locator("#scatter")
+    expect(plot).to_have_css("touch-action", "none")
+    rect = plot.bounding_box()
+    x, y = (rect[pos] + rect[size]/2 for pos, size in (("x", "width"), ("y", "height")))
+    session = page.context.new_cdp_session(page)
+
+    def touch(event, *offsets):
+        session.send("Input.dispatchTouchEvent", {"type": event, "touchPoints": [
+            {"id": i, "x": x+dx, "y": y+dy} for i, (dx, dy) in enumerate(offsets)
+        ]})
+
+    try:
+        top = page.evaluate("scrollY")
+        touch("touchStart", (0, -45))
+        touch("touchMove", (0, 0))
+        touch("touchMove", (0, 45))
+        touch("touchEnd")
+        page.wait_for_function("camera.pitch > homeCamera.pitch + 0.4")
+        assert page.evaluate("scrollY") == top
+        touch("touchStart", (-30, 0), (30, 0))
+        touch("touchMove", (-60, 0), (60, 0))
+        touch("touchEnd")
+        expect(page.locator("#zoomValue")).to_have_text("200%")
+        page.locator("#resetView").tap()
+        expect(page.locator("#zoomValue")).to_have_text("100%")
+        page.locator("#view2d").tap()
+        expect(plot).to_have_css("touch-action", "pan-y")
+        page.locator("#view3d").tap()
+        print("PASS mobile vertical rotation, pinch zoom, reset and 2D page scrolling")
+    finally:
+        session.detach()
+
+
 def responsive_demo(browser, port, folder):
-    page = browser.new_page(viewport={"width": 1024, "height": 720})
+    page = browser.new_page(viewport={"width": 1024, "height": 720}, has_touch=True)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     origin = f"http://127.0.0.1:{port}"
@@ -382,11 +482,26 @@ def responsive_demo(browser, port, folder):
         expect(loc("body")).to_have_css("background-color", "rgb(0, 0, 0)")
         expect(loc('#queryActions .btn-s').first).to_be_in_viewport(ratio=1)
         page.set_viewport_size({"width": 360, "height": 740})
+        loc("#jumpToPlot").click()
+        expect(loc("#scatter")).to_be_in_viewport()
+        touch_plot(page)
         loc("#examples button").first.click()
         expect(loc("#latency")).to_be_in_viewport()
         expect(loc("#results .rcard")).to_have_count(5)
         expect(loc("#queryKey")).to_be_visible()
+        loc("#showPlot").click()
+        expect(loc("#scatter")).to_be_in_viewport()
+        loc("#showResults").click()
+        expect(loc("#latency")).to_be_in_viewport()
+        first = loc("#results .rrank").first.inner_text().split("ID ")[1]
+        loc("#results .inline-action").first.click()
+        expect(loc("#sourceId")).to_have_value(first)
+        expect(loc("#excludeId")).to_have_value(first)
+        expect(loc("#results .rcard")).to_have_count(5)
+        assert first not in [text.split("ID ")[1] for text in loc("#results .rrank").all_inner_texts()]
         loc("#returnToSearch").click()
+        expect(loc("#sourceId")).to_be_in_viewport()
+        loc("#queryMode").select_option("keyword")
         expect(loc("#qInput")).to_be_in_viewport()
         loc("#searchTab").press("ArrowRight")
         expect(loc("#docTitle")).to_be_in_viewport()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vector_engine.h"
+#include <numeric>
 #include <optional>
 
 namespace retrieval {
@@ -43,6 +44,7 @@ class KeywordIndex {
     struct Chunk {
         size_t length = 0;
         std::map<std::string, size_t> counts;
+        size_t commonFactor = 0;
     };
     std::unordered_map<int, Chunk> chunks;
     std::unordered_map<std::string, std::unordered_set<int>> postings;
@@ -56,6 +58,12 @@ public:
         for (const auto& term : tokenize(text)) {
             ++chunk.length;
             if (++chunk.counts[term] == 1) postings[term].insert(id);
+        }
+        // Cosine similarity is unchanged by a common scale. Reduce integer
+        // frequencies first so repeating an entire passage cannot break a tie.
+        for (const auto& [term, count] : chunk.counts) {
+            chunk.commonFactor = std::gcd(chunk.commonFactor, count);
+            if (chunk.commonFactor == 1) break;
         }
     }
 
@@ -109,7 +117,7 @@ public:
             for (int id : it->second) {
                 if (!eligible.count(id)) continue;
                 const auto& chunk = chunks.at(id);
-                const double tf = chunk.counts.at(term);
+                const double tf = chunk.counts.at(term) / (tfidf ? chunk.commonFactor : 1);
                 auto& hit = matches[id];
                 hit.id = id;
                 hit.score += tfidf ? tf * idf * idf
@@ -121,12 +129,13 @@ public:
         for (auto& [id, hit] : matches) {
             if (tfidf) {
                 double passageSquared = 0;
-                for (const auto& [term, count] : chunks.at(id).counts) {
-                    const double value = count * weight(term);
+                const auto& chunk = chunks.at(id);
+                for (const auto& [term, count] : chunk.counts) {
+                    const double value = (count / chunk.commonFactor) * weight(term);
                     passageSquared += value * value;
                 }
                 if (!querySquared || !passageSquared) continue;
-                hit.score /= std::sqrt(querySquared) * std::sqrt(passageSquared);
+                hit.score = std::min(1.0, hit.score / (std::sqrt(querySquared) * std::sqrt(passageSquared)));
             }
             if (hit.score > 0) hits.push_back(std::move(hit));
         }

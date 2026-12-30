@@ -11,6 +11,7 @@ from model import BATCH_SIZE, DEFAULT_DIR, MODEL, REVISION, CrossEncoder
 
 
 MAX_PAIRS = 8
+MAX_BYTES = 128 * 1024
 
 
 def score(model, request, timeout=None):
@@ -79,15 +80,34 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def reject_size(self, size):
+        self.send_error(413)
+        # Closing a Windows socket while the client is still writing can
+        # replace the 413 response with a connection reset. Discard only a
+        # bounded amount after sending the error, without parsing the body.
+        remaining = min(size, 2 * MAX_BYTES)
+        deadline = time.monotonic() + 0.25
+        try:
+            while remaining > 0:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    break
+                self.connection.settimeout(timeout)
+                part = self.rfile.read1(min(remaining, 16384))
+                if not part:
+                    break
+                remaining -= len(part)
+        except OSError:
+            pass  # Client already closed or stopped sending.
+
     def do_POST(self):
         if self.path != "/score" or self.headers.get_content_type() != "application/json" or "Origin" in self.headers:
             self.send_error(400)
             return
         try:
             size = int(self.headers["Content-Length"])
-            if not 0 < size <= 128 * 1024:
-                self.send_error(413)
-                return
+            if not 0 < size <= MAX_BYTES:
+                return self.reject_size(size)
             request = json.loads(self.rfile.read(size))
             result = score(self.server.model, request, self.timeout)
             payload = json.dumps(result, allow_nan=False).encode()

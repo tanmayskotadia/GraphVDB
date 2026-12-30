@@ -18,6 +18,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -142,9 +143,10 @@ struct Prepared {
     std::vector<std::string> skippedIndexes{};
 };
 
-inline Prepared decode(const Bytes& bytes, const std::string& handle) {
+inline Prepared decode(const Bytes& bytes, const std::string& handle) try {
     Reader r{bytes};
-    require(r.header(bytes.size())==checksum(bytes),"Snapshot checksum mismatch");
+    const auto crc=r.header(bytes.size());
+    require(crc==checksum(bytes),"Snapshot checksum mismatch");
     auto data=std::make_unique<Data>();
     data->revision=r.u64();
     auto id=r.text(), name=r.text(), source=r.text(), metric=r.text();
@@ -158,7 +160,10 @@ inline Prepared decode(const Bytes& bytes, const std::string& handle) {
     require(dims && dims<=maxDimensions,"Invalid snapshot dimensions");
     require(highest<=INT32_MAX && data->lastPosition<=highest && count<=data->lastPosition &&
             (highest==0)==(data->lastPosition==0),"Invalid snapshot high-water mark");
-    require(data->revision<=(1ULL<<53)-1 && (data->revision==0)==(highest==0),"Invalid snapshot revision");
+    // Every deleted position needs a separate mutation after at least one insert.
+    require(data->revision<=Version::maxRevision &&
+            (highest ? data->revision>data->lastPosition-count : data->revision==0),
+            "Invalid snapshot revision");
     require(count<=maxRows && count<=r.remaining()/(20+4*dims),"Invalid snapshot record count");
     data->highestId=int(highest);
     std::set<std::uint64_t> positions;
@@ -181,6 +186,8 @@ inline Prepared decode(const Bytes& bytes, const std::string& handle) {
         data->categories[row.category].insert(row.id);
         data->rows.emplace(int(key),std::make_shared<const VectorItem>(std::move(row)));
     }
+    require(!count || count!=data->lastPosition || data->rows.count(data->highestId),
+            "Missing highest issued ID without a deletion");
     Prepared out{std::make_shared<Collection>(id,name,source,metric,int(dims),std::move(data)),{}};
     auto recipes=r.u32();
     require(recipes<=maxRecipes && recipes<=r.remaining()/32,"Invalid snapshot recipe count");
@@ -217,8 +224,13 @@ inline Prepared decode(const Bytes& bytes, const std::string& handle) {
         out.tasks.push_back(out.collection->beginBuild(*revision,spec));
     }
     require(!r.remaining(),"Unexpected trailing snapshot data");
-    out.collection->markSaved(revision->revision,snapshotRecipes(out.collection->view().builds,maxRecipes));
+    out.collection->markSaved(revision->revision,crc,snapshotRecipes(out.collection->view().builds,maxRecipes));
     return out;
+} catch (const Error& error) {
+    // Metric and recipe validation are shared with the live API. Here their
+    // inputs came from the snapshot, not from the caller's open request.
+    if (error.status!=400) throw;
+    throw Error(422,"invalid_snapshot","snapshot","Invalid saved "+error.field+". "+error.what());
 }
 
 inline Bytes readFile(const fs::path& path, bool summary=false) {
@@ -272,6 +284,54 @@ struct Summary {
     std::uint32_t crc;
 };
 
+// The in-process Store mutex cannot serialize two local servers sharing a
+// directory. Hold this lock only for the on-disk identity check and rename.
+class SaveLock {
+#ifdef _WIN32
+    HANDLE handle;
+#else
+    int fd;
+#endif
+public:
+    explicit SaveLock(const fs::path& destination) {
+#ifdef _WIN32
+        auto path=destination;
+        path+=".lock";
+        handle=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,nullptr);
+        ioCheck(handle!=INVALID_HANDLE_VALUE,"Could not lock the snapshot for saving. Retry the save.");
+#else
+        fd=::open(destination.parent_path().c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        ioCheck(fd>=0,"Could not open the snapshot directory for saving");
+        if (::flock(fd,LOCK_EX)!=0) {
+            ::close(fd);
+            ioCheck(false,"Could not lock the snapshot directory for saving");
+        }
+#endif
+    }
+    SaveLock(const SaveLock&)=delete;
+    SaveLock& operator=(const SaveLock&)=delete;
+    ~SaveLock() {
+#ifdef _WIN32
+        CloseHandle(handle);
+#else
+        ::close(fd);
+#endif
+    }
+};
+
+inline void checkDestination(const fs::path& dest, std::optional<std::uint32_t> expected) {
+    // A missing destination allows a first save or recovery after the owner
+    // moved a damaged file aside. Never replace an unrecognized existing file.
+    if (!fs::exists(fs::symlink_status(dest))) return;
+    if (expected) {
+        const auto previous=readFile(dest);
+        if (Reader{previous,12}.u32()==*expected && checksum(previous)==*expected) return;
+    }
+    throw Error(409,"snapshot_changed","handle",
+                "Another process changed the saved file. Keep a backup before saving again.");
+}
+
 class Store {
     const fs::path folder;
     std::mutex mutex;
@@ -319,16 +379,20 @@ public:
         fs::create_directories(folder);
         writeFile(temp,bytes);
         try {
-            auto verified=readFile(temp);
-            require(bytes==verified,"Snapshot verification failed");
-            decode(verified,id);
+            {
+                auto verified=readFile(temp);
+                require(bytes==verified,"Snapshot verification failed");
+                decode(verified,id);
+            }
+            SaveLock guard(dest);
+            checkDestination(dest,c->lastChecksum());
             replace(temp,dest);
         } catch (...) {
             std::error_code ignored;
             fs::remove(temp,ignored);
             throw;
         }
-        c->markSaved(view.data->revision,std::move(recipes));
+        c->markSaved(view.data->revision,Reader{bytes,12}.u32(),std::move(recipes));
         return c;
     }
 

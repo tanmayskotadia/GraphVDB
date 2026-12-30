@@ -14,6 +14,7 @@
 #include <set>
 #include <memory>
 #include <limits>
+#include <numeric>
 #include <iostream>
 #include <unordered_set>
 #include <queue>
@@ -88,19 +89,32 @@ inline Score euclidean(const std::vector<float>& a, const std::vector<float>& b)
     return std::sqrt(sum);
 }
 
+// Every finite float is an integer times a power of two. Remove the common
+// odd divisor of the significands so that positive multiples differ at most
+// by a binary exponent. Unlike division by the largest coordinate, this
+// scaling is exact and cannot perturb a tie between different directions.
+inline Score cosineScale(const std::vector<float>& v) {
+    unsigned divisor = 0;
+    for (float x : v) {
+        if (!std::isfinite(x)) throw std::invalid_argument("Nonfinite coordinate");
+        if (!x) continue;
+        int exponent;
+        const unsigned significand = unsigned(std::ldexp(std::frexp(std::abs(x), &exponent),
+                                                        std::numeric_limits<float>::digits));
+        const unsigned odd = significand / (significand & -significand);
+        divisor = std::gcd(divisor, odd);
+        if (divisor == 1) break;
+    }
+    if (!divisor) throw std::invalid_argument("Cosine requires nonzero vectors");
+    return divisor;
+}
+
 inline Score cosineDistance(const std::vector<float>& a, const std::vector<float>& b, bool legacy) {
     if (a.size() != b.size()) throw std::invalid_argument("Dimension mismatch");
     // Canonicalize positive multiples for collections so roundoff in the
     // norm products cannot split a distance tie. Preserve legacy arithmetic.
-    Score sa = 1, sb = 1;
-    if (!legacy) {
-        sa = sb = 0;
-        for (size_t i = 0; i < a.size(); ++i) {
-            sa = std::max(sa, std::abs(Score(a[i])));
-            sb = std::max(sb, std::abs(Score(b[i])));
-        }
-        if (!sa || !sb) throw std::invalid_argument("Cosine requires nonzero vectors");
-    }
+    const Score sa = legacy ? 1 : cosineScale(a);
+    const Score sb = legacy ? 1 : cosineScale(b);
     Score dot = 0, na = 0, nb = 0;
     for (size_t i = 0; i < a.size(); ++i) {
         const Score x = a[i]/sa, y = b[i]/sb;
@@ -113,6 +127,19 @@ inline Score cosineDistance(const std::vector<float>& a, const std::vector<float
     if (na == 0 || nb == 0) throw std::invalid_argument("Cosine requires nonzero vectors");
     // Divide before the square root so equivalent angles keep the same score.
     const Score squared = std::min(1.L, (dot * dot) / (na * nb));
+    // 1 - cos(theta) loses the entire angle for nearly parallel directions.
+    // Half the squared chord length is equivalent and keeps exact matches
+    // ahead of nearby points. Scale positive multiples identically here too.
+    if (dot > 0 && 1 - squared < std::sqrt(std::numeric_limits<Score>::epsilon())) {
+        if (legacy) return cosineDistance(a, b, false);
+        const Score normA = std::sqrt(na), normB = std::sqrt(nb);
+        Score chord = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const Score delta = (a[i]/sa)/normA - (b[i]/sb)/normB;
+            chord += delta*delta;
+        }
+        return chord/2;
+    }
     return 1 - std::copysign(std::sqrt(squared), dot);
 }
 
@@ -275,12 +302,13 @@ class KDTree {
         delete n;
     }
 
-    KDNode* ins(KDNode* n, const Record& v, int d) {
-        if (!n) return new KDNode(v);
-        int ax = d % dims;
-        if (v->emb[ax] < n->item->emb[ax]) n->left  = ins(n->left,  v, d+1);
-        else                              n->right = ins(n->right, v, d+1);
-        return n;
+    // Bound recursion even when local inserts arrive sorted or all coincide.
+    static constexpr int maxDepth = 96;
+    static void collect(KDNode* n, std::vector<Record>& rows) {
+        if (!n) return;
+        rows.push_back(n->item);
+        collect(n->left, rows);
+        collect(n->right, rows);
     }
 
     template<bool count>
@@ -329,6 +357,8 @@ public:
         if (d < 1) throw std::invalid_argument("Dimensions must be positive");
     }
     ~KDTree() { destroy(root); }
+    KDTree(const KDTree&) = delete;
+    KDTree& operator=(const KDTree&) = delete;
 
     static bool fullTraversal(DistFn dist) {
         return dist != euclidean && dist != manhattan;
@@ -337,7 +367,19 @@ public:
     void insert(const VectorItem& v) { insert(std::make_shared<const VectorItem>(v)); }
     void insert(const Record& v) {
         validateVector(v->emb, dims);
-        root = ins(root, v, 0);
+        KDNode** link = &root;
+        for (int depth = 0; *link; ++depth) {
+            if (depth == maxDepth) {
+                std::vector<Record> rows{v};
+                collect(root, rows);
+                rebuild(rows);
+                return;
+            }
+            auto node = *link;
+            int axis = depth % dims;
+            link = v->emb[axis] < node->item->emb[axis] ? &node->left : &node->right;
+        }
+        *link = new KDNode(v);
     }
 
     std::vector<Neighbor> knn(const std::vector<float>& q, int k, DistFn dist,
@@ -356,6 +398,7 @@ public:
     // Median order keeps a sorted numeric import from forming a linear chain.
     void buildBalanced(std::vector<Record> items) {
         if (root) throw std::logic_error("Expected a new tree");
+        for (const auto& v : items) validateVector(v->emb, dims);
         auto build = [&](auto&& self, KDNode*& node, auto first, auto last, int depth) -> void {
             if (first == last) return;
             const int axis = depth % dims;
@@ -372,10 +415,9 @@ public:
     }
 
     void rebuild(const std::vector<Record>& items) {
-        for (const auto& v : items) validateVector(v->emb, dims);
-        destroy(root);
-        root = nullptr;
-        for (const auto& v : items) root = ins(root, v, 0);
+        KDTree next(dims);
+        next.buildBalanced(items);
+        std::swap(root, next.root);
     }
 };
 
@@ -414,6 +456,9 @@ class HNSW {
     };
 
     std::unordered_map<int, Node> G;
+    // A pruned backlink can leave a node unreachable from the base entry.
+    // Keep a deterministic order for restarting a query with breadth left.
+    std::vector<int> insertionOrder;
     HnswSettings settings;
     DistFn dist;
     float mL;
@@ -426,6 +471,14 @@ class HNSW {
     }
 
     int capacity(int layer) const { return layer ? settings.M : 2 * settings.M; }
+
+    int nextEntry(size_t& cursor, const std::unordered_set<int>& seen) const {
+        while (cursor) {
+            int id = insertionOrder[--cursor];
+            if (!seen.count(id)) return id;
+        }
+        throw std::logic_error("No unseen graph entry");
+    }
 
     // On the base layer a nonmatch can still be the only path to a match.
     // Bound expansions, not the eligible result heap or the number of links
@@ -446,7 +499,7 @@ class HNSW {
                 }
             }
         };
-        auto enqueue=[&](int id) {
+        auto enqueue=[&](int id, bool restart = false) {
             if (!seen.insert(id).second) return;
             if (counters) {
                 counters->visited.insert(id);
@@ -456,20 +509,23 @@ class HNSW {
             frontier.push(hit);
             const bool match=eligible.contains(id);
             if (match) matches.offer(hit);
-            record(id==ep ? "entry" : "candidate",match ? "Eligible for top k" : "Navigation only",hit);
+            if (restart) record("entry","Restart after exhausting base links",hit);
+            else record(id==ep ? "entry" : "candidate",match ? "Eligible for top k" : "Navigation only",hit);
         };
         enqueue(ep);
         const char* reason="candidates exhausted";
         Neighbor last=frontier.top();
-        while (!frontier.empty()) {
+        size_t cursor = insertionOrder.size();
+        while (!frontier.empty() || seen.size() < G.size()) {
             if (budget.expanded==budget.effective) {
                 if (matches.full() || budget.effective==budget.limit) {
                     reason=matches.full() ? "Search breadth reached" : "Filtered search limit reached";
                     break;
                 }
                 budget.effective=std::min(budget.limit,budget.effective*2);
-                record("widen","Too few eligible hits",frontier.top());
+                record("widen","Too few eligible hits",frontier.empty() ? last : frontier.top());
             }
+            if (frontier.empty()) enqueue(nextEntry(cursor, seen), true);
             last=frontier.top();
             frontier.pop();
             ++budget.expanded;
@@ -482,7 +538,8 @@ class HNSW {
     }
 
     std::vector<Neighbor> searchLayer(const std::vector<float>& q, int ep, int ef,
-                                      int layer, HnswTrace* trace = nullptr, SearchTrace* log = nullptr) const {
+                                      int layer, HnswTrace* trace = nullptr, SearchTrace* log = nullptr,
+                                      bool restartBase = false) const {
         std::unordered_set<int> seen{ep};
         std::priority_queue<Neighbor, std::vector<Neighbor>, std::greater<>> candidates;
         std::priority_queue<Neighbor> found;
@@ -505,6 +562,7 @@ class HNSW {
         candidates.push(measure(ep));
         if (log) record("entry","Start layer",candidates.top());
         found.push(candidates.top());
+        size_t cursor = insertionOrder.size();
         while (!candidates.empty()) {
             auto [score, id] = candidates.top();
             candidates.pop();
@@ -524,6 +582,16 @@ class HNSW {
                     found.push(candidate);
                     if (int(found.size()) > ef) found.pop();
                 } else if (log) record("skip","Outside search set",candidate);
+            }
+            // Never restart a construction or upper-layer walk. A completed
+            // beam keeps its normal stopping rule even if other nodes exist.
+            if (restartBase && candidates.empty() && int(found.size()) < ef && seen.size() < G.size()) {
+                const int start = nextEntry(cursor, seen);
+                seen.insert(start);
+                auto hit = measure(start);
+                if (log) record("entry","Restart after exhausting base links",hit);
+                candidates.push(hit);
+                found.push(hit);
             }
             if (log && candidates.empty()) record("stop","Candidates exhausted",{score,id});
         }
@@ -546,9 +614,14 @@ public:
     void insert(const Record& record) {
         const auto& item = *record;
         const int id = item.id;
+        // Reject bad inputs before consuming a random level or publishing a node.
+        if (id <= 0 || G.count(id)) throw std::invalid_argument("Expected a unique positive graph ID");
+        validateVector(item.emb, G.empty() ? item.emb.size() : G.at(entryPt).item->emb.size());
+        if (dist == collectionCosine && std::all_of(item.emb.begin(),item.emb.end(),[](float x){return x==0;}))
+            throw std::invalid_argument("Cosine requires nonzero vectors");
         const int level = randLevel();
-        if (!G.emplace(id, Node{record, level, std::vector<std::vector<int>>(level + 1)}).second)
-            throw std::invalid_argument("Duplicate graph ID");
+        G.emplace(id, Node{record, level, std::vector<std::vector<int>>(level + 1)});
+        insertionOrder.push_back(id);
         int ep = entryPt;
         for (int layer = topLayer; layer > level; --layer)
             ep = searchLayer(item.emb, ep, 1, layer).front().second;
@@ -580,6 +653,9 @@ public:
     std::vector<Neighbor> knn(const std::vector<float>& q, int k, int ef,
                               HnswTrace* trace = nullptr, SearchTrace* log = nullptr,
                               const Eligibility* eligible = nullptr, FilterBudget* budget = nullptr) const {
+        if (k < 1 || ef < 1 || (eligible && std::max(k,ef) > HnswSettings::maxBreadth))
+            throw std::invalid_argument("Invalid HNSW k or search breadth");
+        validateVector(q, G.empty() ? q.size() : G.at(entryPt).item->emb.size());
         if (trace) *trace = {};
         if (budget) *budget={};
         if (eligible && !eligible->count) {
@@ -605,7 +681,7 @@ public:
             if (!budget) throw std::invalid_argument("Missing filtered search budget");
             return filteredLayer(q,ep,k,std::max(ef,k),*eligible,*budget,trace,log);
         }
-        auto hits = searchLayer(q, ep, std::max(ef, k), 0, trace, log);
+        auto hits = searchLayer(q, ep, std::max(ef, k), 0, trace, log, true);
         if (int(hits.size()) > k) hits.resize(k);
         return hits;
     }
@@ -616,11 +692,12 @@ public:
             for (auto& layer : nd.nbrs)
                 layer.erase(std::remove(layer.begin(), layer.end(), id), layer.end());
         G.erase(id);
+        insertionOrder.erase(std::remove(insertionOrder.begin(),insertionOrder.end(),id),insertionOrder.end());
         if (entryPt == id) {
             entryPt = topLayer = -1;
-            for (auto& [nid, nd] : G) if (nd.maxLyr > topLayer) {
+            for (int nid : insertionOrder) if (G.at(nid).maxLyr > topLayer) {
                 entryPt = nid;
-                topLayer = nd.maxLyr;
+                topLayer = G.at(nid).maxLyr;
             }
         }
     }
@@ -700,7 +777,8 @@ public:
     // Owned payload only. Records are shared, allocator and hash table overhead
     // are captured by process measurements, not by this calculation.
     std::size_t indexBytes() const {
-        size_t bytes = sizeof(*this) + G.size() * sizeof(decltype(G)::value_type);
+        size_t bytes = sizeof(*this) + G.size() * sizeof(decltype(G)::value_type)
+                       + insertionOrder.capacity() * sizeof(int);
         for (const auto& entry : G) {
             const auto& layers = entry.second.nbrs;
             bytes += layers.capacity() * sizeof(std::vector<int>);
@@ -757,6 +835,9 @@ private:
             const double gap = a[j] - b[j];
             d += gap * gap;
         }
+        // A finite but oversized fixed center can overflow when squared.
+        // An infinite minimum would leave closest() with an invalid list ID.
+        if (!std::isfinite(d)) throw std::invalid_argument("Nonfinite IVF routing distance");
         return d;
     }
 
@@ -1071,10 +1152,25 @@ public:
     const int dims;
     explicit VectorDB(int d) : kdt(d), dims(d) {}
 
+    struct Version {
+        std::string instanceId;
+        std::uint64_t revision;
+        std::size_t count = 0;
+    };
+    struct Stale : std::runtime_error { using std::runtime_error::runtime_error; };
+
+private:
+    void checkVersion(const std::optional<Version>& expected) const {
+        if (expected && (expected->instanceId != instanceId || expected->revision != revision))
+            throw Stale("The dataset changed. Refresh the vectors before editing.");
+    }
+public:
     int insert(const std::string& meta, const std::string& cat,
-               const std::vector<float>& emb, DistFn /*legacyMetric*/, std::size_t limit = 0)
+               const std::vector<float>& emb, DistFn /*legacyMetric*/, std::size_t limit = 0,
+               const std::optional<Version>& expected = {})
     {
         std::lock_guard<std::mutex> lk(mu);
+        checkVersion(expected);
         validateDemo(emb);
         if (limit && store.size() >= limit) return 0;
         const int id = nextId++;
@@ -1088,8 +1184,9 @@ public:
         return id;
     }
 
-    bool remove(int id) {
+    bool remove(int id, const std::optional<Version>& expected = {}) {
         std::lock_guard<std::mutex> lk(mu);
+        checkVersion(expected);
         if (!store.count(id)) return false;
         removeMembership(categories,*store.at(id));
         store.erase(id); bf.remove(id);
@@ -1114,11 +1211,6 @@ public:
         int sourceId = 0, excludeId = 0, k = defaultK;
         std::string algo = "hnsw", instanceId;
         std::optional<std::uint64_t> revision;
-    };
-    struct Version {
-        std::string instanceId;
-        std::uint64_t revision;
-        std::size_t count;
     };
     struct IVFBuild {
         IVFFlat index;
@@ -1149,8 +1241,6 @@ public:
         std::vector<float> vector;
         std::vector<SearchOut> methods;
     };
-    struct Stale : std::runtime_error { using std::runtime_error::runtime_error; };
-
     Version version(std::vector<std::string>* builds = nullptr) {
         std::lock_guard<std::mutex> lk(mu);
         if (builds) {
@@ -1228,7 +1318,7 @@ public:
             out.requestedK = q.k;
             out.eligibleCount = eligible.count;
             out.fullTraversal = method == "kdtree" && KDTree::fullTraversal(dist);
-            if (empty) {
+            if (empty || (method == "ivfflat" && store.empty())) {
                 out.exact=true;
                 if (!compare && q.traceLimit)
                     out.replay.emplace(q.traceLimit).add("stop","No eligible vectors");

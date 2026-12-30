@@ -18,12 +18,65 @@ void near(float actual, float expected, const std::string& label) {
           ", got " + std::to_string(actual));
 }
 
+void test_ordered_insertions() {
+    KDTree tree(2);
+    for (int id=1; id<=4096; ++id)
+        tree.insert(VectorItem{id,"","",{float(id),0}});
+    size_t visits = 0;
+    auto hits = tree.knn({4096,0},3,euclidean,0,{},&visits);
+    check(hits == std::vector<Neighbor>{{0,4096},{1,4095},{2,4094}}, "sorted KD insert ranks");
+    check(visits < 512, "sorted KD inserts degenerated to a chain");
+    KDTree duplicates(2);
+    for (int id=1024; id>=1; --id) duplicates.insert(VectorItem{id,"","",{1,1}});
+    check(duplicates.knn({1,1},2,manhattan) == std::vector<Neighbor>{{0,1},{0,2}}, "duplicate KD ties");
+}
+
 void test_metrics() {
     near(euclidean({1, 1}, {4, 5}), 5, "3-4-5 triangle");
     near(manhattan({1, 1}, {4, 5}), 7, "Manhattan distance");
     near(cosine({1, 0}, {-1, 0}), 2, "opposite directions");
     near(cosine({0, 0}, {1, 0}), 1, "legacy zero vector");
     near(cosine({0, 0}, {0, 0}), 1, "two legacy zero vectors");
+}
+
+void test_nearly_parallel() {
+    constexpr float tilt = 1e-12f;
+    const Score expected = Score(tilt)*tilt/2;
+    for (auto distance : {cosine, collectionCosine}) {
+        const auto score = distance({1,0},{1,tilt});
+        check(std::abs(score-expected)<expected*1e-6L, "small cosine distance rounded away");
+        check(distance({3,7},{15,35})==0, "positive multiples must tie");
+    }
+    VectorDB db(2);
+    db.insert("tilted","",{1,tilt},cosine);
+    db.insert("match","",{1,0},cosine);
+    VectorDB::Query q;
+    q.vector={1,0};
+    q.nlist=q.nprobe=2;
+    q.k=2;
+    const auto result = db.execute(q,true);
+    for (const auto& row : result.methods) {
+        check(row.hits.size()==2 && row.hits[0].id==2 && row.hits[0].dist==0 &&
+              row.hits[1].id==1 && row.hits[1].dist>0,
+              row.algo + " near-parallel vector displaced exact match");
+    }
+}
+
+void test_equal_angles() {
+    // Reflect [1,0] across [x,y]. Both directions must have exactly the same
+    // score, even when normalizing by the largest coordinate would round.
+    for (int x=1; x<32; ++x) for (int y=1; y<=x; ++y) {
+        const std::vector<float> query{float(x),float(y)};
+        const std::vector<float> reflection{float(x*x-y*y),float(2*x*y)};
+        check(collectionCosine(query,{1,0})==collectionCosine(query,reflection),
+              "equally angled vectors split a tie");
+    }
+    const std::vector<float> query{5.f/7,1.f/7};
+    check(collectionCosine(query,{-6.f/7,-3.f/7})==collectionCosine(query,{-10.f/7,-5.f/7}),
+          "scaled vectors split a tie");
+    const float tiny=std::numeric_limits<float>::denorm_min();
+    const float huge=std::numeric_limits<float>::max();
+    check(collectionCosine({tiny,tiny},{huge,huge})==0,"float32 exponent range");
 }
 
 // Plan fixture E1. These answers are hand-calculated, independent of the engine.
@@ -138,6 +191,9 @@ void test_versioned_queries() {
 int main() {
     try {
         test_metrics();
+        test_nearly_parallel();
+        test_equal_angles();
+        test_ordered_insertions();
         test_neighbors();
         test_mutations();
         test_versioned_queries();

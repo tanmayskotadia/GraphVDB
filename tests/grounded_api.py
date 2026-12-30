@@ -228,6 +228,7 @@ def stale(c):
         model.pause = "review" if delete else "extract"
         model.paused.clear()
         model.resume.clear()
+        model.calls.clear()
         with ThreadPoolExecutor(1) as pool:
             pending = pool.submit(api, "/doc/ask", query, status=409)
             try:
@@ -239,13 +240,33 @@ def stale(c):
             finally:
                 model.resume.set()
             assert set(pending.result()) == {"error"}
+            if not delete:
+                assert len(prompts(model)) == 2, "continued reviewing an obsolete source"
     print("PASS revision change and deletion during extraction")
+
+
+def signed_conflict(c):
+    api, model = c.api, c.model
+    texts = ["The freezer temperature is -4.5 degrees.", "The freezer temperature is 4.5 degrees."]
+    for text in texts:
+        api("/doc/insert", dict(title="Log", text=text))
+    query = dict(question="What is the freezer temperature?", k=1, answerMode="grounded", retrieval="bm25")
+    model.claim = dict(label=1, quote=texts[0])
+    model.reviews = {text: dict(requested="temperature", provided="temperature", value=value)
+                     for text, value in zip(texts, ["-4.5", "4.5"])}
+    unsupported(api("/doc/ask", query))
+    scoped = dict(query, filter=dict(documentIds=[1]))
+    supported(api("/doc/ask", scoped), 1, 1, texts[0], texts[0])
+    model.reviews[texts[0]]["value"] = "4.5"
+    unsupported(api("/doc/ask", scoped))
+    print("PASS conflicting signed quantities and incomplete numeric extraction")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run with assertions enabled")
-    for test, hosted in [(enhanced, True), (pipeline, True), (pipeline, False), (claims, False), (windows, False), (stale, True)]:
+    for test, hosted in [(enhanced, True), (pipeline, True), (pipeline, False), (claims, False),
+                         (windows, False), (stale, True), (signed_conflict, True)]:
         with fixture_server(Path(sys.argv[1]).resolve(), hosted, provider=GroundedProvider,
                             context_window=4096) as (port, model):
             test(Contract(port, model, timeout=15))

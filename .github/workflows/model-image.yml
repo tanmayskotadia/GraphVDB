@@ -23,13 +23,13 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
         with:
           role-to-assume: ${{ vars.VECTORDB_BUILD_ROLE }}
-          aws-region: us-east-1
+          aws-region: ${{ vars.SAGEMAKER_REGION || 'us-east-1' }}
           mask-aws-account-id: true
       - name: Publish immutable image
         env:
           MODEL_REPOSITORY: ${{ vars.VECTORDB_MODEL_REPOSITORY || 'vectordb-models' }}
         run: |
-          registry=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com
+          registry=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
           image="$registry/$MODEL_REPOSITORY:$GITHUB_SHA"
           docker tag vectordb-models "$image"

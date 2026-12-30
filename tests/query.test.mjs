@@ -133,6 +133,48 @@ test('PCA reuses the fitted directions, including empty and rank-deficient datas
   assert.ok(Math.abs(Math.abs(full.project([4,3])[1])-2)<1e-9);
 });
 
+test('3D PCA sorts the true axes, preserves full-rank distances and reports retained variance',async()=>{
+  const {run}=await page();
+  const fit=run('fitPCA');
+  const rows=[[2,2,0],[-2,-2,0],[1,-1,0],[-1,1,0],[0,0,1],[0,0,-1]];
+  const model=fit(rows,3);
+  assert.equal(model.axes.length,3);
+  for (const [i,energy] of [16,4,2].entries()) assert.ok(Math.abs(model.variance[i]-energy/22)<1e-12);
+  const distance=(a,b)=>Math.hypot(...a.map((x,i)=>x-b[i]));
+  for (const a of rows) for (const b of rows) {
+    assert.ok(Math.abs(distance(a,b)-distance(model.project(a),model.project(b)))<1e-12);
+    assert.deepEqual(model.project(a),fit(rows,3).project(a));
+  }
+  const plane=fit([[0,0,0],[0,1,2],[1,0,2],[1,1,4]],3);
+  assert.equal(plane.project([3,3,-1])[2],0);
+  const near=fit([[1,0],[-1,0],[0,1.000001],[0,-1.000001]],3);
+  assert.ok(Math.abs(near.project([0,1])[0])>.999999);
+  assert.deepEqual([...fit([],3).project([1,2])],[0,0,0]);
+});
+
+test('Demo roles, keyword fallback and extra category colors follow the current configuration', async()=>{
+  const {run,element}=await page();
+  assert.ok(run("textToEmbedding('a').every(x=>x===demo.encoder.baseline)"));
+  assert.deepEqual(run("textToEmbedding('zzz','math')"),run("textToEmbedding('calculus')"));
+  assert.equal(run("new Set(Array.from({length:12},(_,i)=>categoryColor(i))).size"),12);
+  element('qInput').value='zzz';
+  element('qInput').input();
+  assert.equal(element('keywordHint').hidden,false);
+  element('qInput').value='sushi';
+  element('qInput').input();
+  assert.equal(element('keywordHint').hidden,true);
+});
+
+test('Both numeric inputs reject float32 overflow and silent underflow, including exponent extremes',async()=>{
+  const {run}=await page();
+  const parse=run('parseCoordinates');
+  for (const value of ['1e-49','1e-490','-1e-300','4e38','-Infinity','3,,4']) {
+    assert.throws(()=>parse(value,1));
+  }
+  assert.deepEqual([...parse('0e-999,1e-42, 2',3)],[0,1e-42,2]);
+  assert.throws(()=>parse('10000000001',1,1e10));
+});
+
 test('Document settings follow the active provider and deployment',async()=>{
   const {run,element}=await page();
   run("configureDemo({...demo,documents:{...demo.documents,provider:'TestCloud',idleMinutes:9,chunksPerInsert:7}})");
@@ -211,7 +253,7 @@ test('Document overlays use real chunk IDs and never mutate the demo', async()=>
   ctx.fetch=url=>{
     if(url==='/insert' || url.startsWith('/delete/')) assert.fail('unexpected demo write');
     if(url==='/doc/list?details=1') return json({...version,documents:docs.map(d=>({...d,documentId:d.id,category:''}))});
-    if(url==='/doc/delete/1?instanceId='+version.instanceId) {docs=docs.slice(1); return json({ok:true});}
+    if(url==='/doc/delete/1?'+new URLSearchParams(version)) {docs=docs.slice(1); return json({ok:true});}
     if(url==='/status') return json({ollamaAvailable:false});
     return normal(url);
   };

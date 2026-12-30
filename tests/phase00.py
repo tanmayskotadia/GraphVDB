@@ -59,7 +59,7 @@ def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None,
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=1):
                         break
-                except ConnectionRefusedError:
+                except (ConnectionRefusedError, TimeoutError):
                     if time.monotonic() >= deadline:
                         raise
                     time.sleep(0.05)

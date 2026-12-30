@@ -57,7 +57,8 @@ def run(port):
     rows = [dict(id=1, vector=[1, 0], category="cs", metadata="first"),
             dict(id=2, vector=[3, 0], category="math", metadata="second")]
     for bad in ([], rows + [dict(vector=[2])], [rows[0]]*2, [dict(vector=[0, "1"])],
-                [dict(vector=[True, 0])], [dict(vector=[1e100, 0])], [dict(id=0, vector=[1, 2])]):
+                [dict(vector=[True, 0])], [dict(vector=[1e100, 0])], [dict(id=0, vector=[1, 2])],
+                rows + [dict(vector=[1, -1e-90])]):
         call("POST", vectors, dict(start, records=bad), 400)
     assert call("GET", vectors)["highestId"] == 0
     first = call("POST", vectors, dict(start, records=rows))
@@ -189,10 +190,13 @@ def run(port):
         assert search(stamp,algorithm,filter=dict(category="math"))["results"][0]["id"] == 2
     call("POST", vectors, dict(stamp, records=[dict(vector=[7,8]),dict(vector=[2])]),400)
     assert search(stamp,"kdtree")["buildId"] == tree
+    search(stamp, status=400, vector=[1e-90,1])
+    assert search(stamp, vector=[2**-149,1])["results"]  # smallest float32 subnormal
     print("PASS page 40 search/compare, method identity, validation, exclusion and ready indexes")
     updated = dict(rows[0], vector=[4, 0])
     call("PUT", vectors+"/1", dict(start, record=updated), 409)
     call("PUT", vectors+"/1", dict(version(first), record=rows[1]), 400)
+    call("PUT", vectors+"/1", dict(version(first), record=dict(updated,vector=[1,1e-80])), 400)
     call("PUT", vectors+"/1", dict(version(first), record=dict(vector=[1, 2])), 400)
     call("DELETE", vectors+"/1", dict(version(first), instanceId=ok["instanceId"]), 409)
     second = call("PUT", vectors+"/1", dict(version(first), record=updated))

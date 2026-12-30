@@ -2,6 +2,7 @@
 import json
 import sys
 from contextlib import contextmanager
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -254,6 +255,14 @@ def main(binary):
     with serving(Handler) as server:
         server.model = fake
         settings = dict(port=server.server_port, timeoutMs=2000)
+        for size in (128 * 1024 + 1, 192 * 1024):
+            client = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            try:
+                client.request("POST", "/score", b"x" * size, {"Content-Type": "application/json"})
+                response = client.getresponse()
+                assert response.status == 413 and response.read() and not fake.calls
+            finally:
+                client.close()
         with application(binary, settings) as c:
             exercise(c, fake)
     for config in (None, dict(port="invalid", timeoutMs=1), settings):

@@ -31,6 +31,13 @@ def main():
                 continue
             raise AssertionError("invalid hosted input accepted")
         assert call.call_count == 3
+        for invalid in (dict(done=False), dict(done_reason="length"), dict(model="other"), dict(response=" ")):
+            call.return_value = dict(reply, **invalid)
+            try:
+                serve.invoke(request)
+            except RuntimeError:
+                continue
+            raise AssertionError("incomplete general response accepted")
         call.side_effect = HTTPError("", 400, "over budget", {}, None)
         assert serve.invoke(dict(request, grounded="measure")) == {"status": "source_only"}
     print("PASS hosted CPU template, output reservation, character cap and legacy response")

@@ -44,7 +44,7 @@ def run_replay(page, origin, folder, label):
         expect(panel.locator("li")).to_have_count(len(row["trace"]["events"]))
         final = playback(panel)
         assert "Final IDs "+", ".join(str(hit["id"]) for hit in row["results"]) in final
-        assert page.evaluate("queryPt.x===pcaPoints[0].x && queryPt.y===pcaPoints[0].y")
+        assert page.evaluate("['x','y','z'].every(axis=>queryPt[axis]===pcaPoints[0][axis])")
         if method == "ivfflat":
             assert "Skipped" in final
             for miss in row["trace"].get("misses", []):
@@ -52,10 +52,12 @@ def run_replay(page, origin, folder, label):
         if method == "hnsw":
             assert "Visited" in final and "Queued" in final
         page.screenshot(path=folder / f"{label}-{method}-replay.png")
-    position = "w2c(queryPt.x,queryPt.y)"
+    position = "screenPoints.filter(p=>p.item.id===1).map(p=>[p.cx,p.cy,p.depth])"
+    page.wait_for_function("!repaintPending")
     before = page.evaluate(position)
     loc("#kSlider").press("ArrowRight")
     expect(panel.get_by_role("status")).to_have_text(re.compile("^1 /"))
+    page.wait_for_function("!repaintPending")
     assert before == page.evaluate(position)
     loc('button[onclick="runBenchmark()"]').click()
     expect(panel).to_be_hidden()

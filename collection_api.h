@@ -15,7 +15,10 @@ inline std::vector<float> coordinates(const Json& j) {
     for (const auto& x : values) {
         if (!x.is_number() || std::abs(x.get<double>()) > std::numeric_limits<float>::max())
             invalid("vector", "Expected finite float32 coordinates");
-        v.push_back(x.get<float>());
+        const float value = x.get<float>();
+        if (value == 0 && x.get<double>() != 0)
+            invalid("vector", "Coordinate is too small for a nonzero float32 value");
+        v.push_back(value);
     }
     return v;
 }

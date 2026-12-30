@@ -14,4 +14,7 @@ tests/
 tools/
 __pycache__/
 INTERVIEW_GUIDE.md
+docs/
+*.cmd
+*.ps1
 .github/

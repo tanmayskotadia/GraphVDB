@@ -23,6 +23,8 @@ inline void validateMetric(const std::string& metric) {
 }
 
 struct Version {
+    // Revisions round-trip through JavaScript numbers in write preconditions.
+    static constexpr std::uint64_t maxRevision = (1ULL << 53) - 1;
     std::string instanceId;
     std::uint64_t revision = 0;
 };

@@ -55,6 +55,12 @@ def run_collections(page, origin, folder):
     expect(results).to_contain_text("ID 1 (1) · ID 2 (3)")
     loc("#cRecord").check()
     click("cSearch")
+    expect(loc("#cReplay canvas")).to_have_attribute("data-view","3d")
+    loc("#cReplay canvas").press("+")
+    expect(loc("#cReplay .collection-camera")).to_contain_text("125%")
+    loc("#cReplay").get_by_text("Switch to 2D").click()
+    expect(loc("#cReplay canvas")).to_have_attribute("data-view","2d")
+    expect(loc("#zoomValue")).to_have_text("100%")
     playback(loc("#cReplay"))
     click("cCompare")
     expect(loc("#cReplay")).to_be_hidden()
@@ -195,7 +201,7 @@ def run_collections(page, origin, folder):
     click("cSearch")
     expect(results).to_contain_text("ID 1 (0)")
     playback(loc("#cReplay"))
-    assert page.evaluate("currentCollection.projection(currentCollection.records[0].vector)") == [0,0]
+    assert page.evaluate("currentCollection.projection(currentCollection.records[0].vector)") == [0,0,0]
     loc("#cRecord").uncheck()
     page.route(f"**/collections/{first}/vectors", lambda route: route.fulfill(
         status=503, json={"error":"Temporarily unavailable"}), times=1)
@@ -233,8 +239,10 @@ def run_overlay(browser, port, folder):
         assert marker["id"] in [r["id"] for r in initial[0]["items"]]
         page.goto(origin)
         loc(".tab").nth(1).click()
+        expect(loc("#ragQuestion")).to_be_visible()
         loc("#docTitle").fill("same")
         loc("#docText").fill("A numeric test note.")
+        expect(loc("#docMeter")).to_contain_text("4 words · 1 chunk")
         def fail_once(path):
             page.route(origin+path, lambda route: route.fulfill(
                 status=503, json={"error":"Provider unavailable"}), times=1)
@@ -245,7 +253,14 @@ def run_overlay(browser, port, folder):
         loc("#insertDocBtn").click()
         expect(loc("#docCountLabel")).to_have_text("1")
         assert state() == initial
-        loc(".tab").nth(2).click()
+        expect(loc("#docList .inline-action").first).to_be_visible()
+        loc("#askInserted").click()
+        expect(loc("#ragDocument")).to_have_values(["1"])
+        expect(loc("#ragQuestion")).to_be_focused()
+        expect(loc("#ragAnswer")).to_have_value("grounded")
+        expect(loc("#ragRetrieval")).to_have_value("dense")
+        loc("#ragAnswer").select_option("general")
+        loc("#ragRetrieval").select_option("")
         loc("#ragQuestion").fill("What does the note say?")
         fail_once("/doc/ask")
         loc("#askBtn").click()
@@ -253,9 +268,14 @@ def run_overlay(browser, port, folder):
         expect(loc("#ragQuestion")).to_have_value("What does the note say?")
         loc("#askBtn").click()
         expect(loc("#chatHistory")).to_contain_text("General answer")
+        loc("#editQuestion").click()
+        expect(loc("#ragQuestion")).to_have_value("What does the note say?")
+        loc("#clearScope").click()
+        expect(loc("#ragDocument")).to_have_values([""])
         loc(".tab").nth(1).click()
         loc("#docList .del").first.click()
         expect(loc("#docCountLabel")).to_have_text("0")
+        expect(loc("#askInserted")).to_be_hidden()
         assert state() == initial and not errors, errors
         print("PASS failed requests retain inputs, real insert, ask and delete with local model double, unchanged demo and user doc record")
     except Exception:
