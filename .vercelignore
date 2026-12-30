@@ -10,6 +10,7 @@ demo.json
 sagemaker/
 reranker/
 tests/
+tools/
+__pycache__/
 INTERVIEW_GUIDE.md
 .github/
-workers/

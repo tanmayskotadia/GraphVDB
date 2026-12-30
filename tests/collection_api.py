@@ -39,6 +39,11 @@ def run(port):
 
     demo = call("GET", "/items?versioned=1")
     assert demo["localCollections"]
+    catalog = call("GET", "/collections")
+    supported = ["bruteforce", "kdtree", "hnsw", "ivfflat", "ivfpq"]
+    assert catalog["algorithms"] == supported and catalog["indexTypes"] == supported[1:]
+    assert demo["demo"]["algorithms"] == supported[:-1]
+    assert demo["demo"]["defaultAlgorithm"] == "hnsw" and "worker" not in catalog
     for bad in ('null', '{}x', '{"dimension":2.}', '{"a":1,"a":2}', '{}'+chr(0),
                 '{"nested":{"a":1,"\\u0061":2}}', '{"dimension":1e999}', '[]', '{"name":NaN}'):
         call("POST", "/collections", bad, 400)
@@ -57,6 +62,30 @@ def run(port):
     assert call("GET", vectors)["highestId"] == 0
     first = call("POST", vectors, dict(start, records=rows))
     assert first["ids"] == [1, 2] and first["revision"] == 1
+    query = dict(version(first), sourceId=1, k=1)
+    for name in ("vamana", "ivfrabitq", "fixture", "cpu-custom"):
+        build = dict(version(first), type=name, metric="euclidean")
+        for extra in ({}, {"R": 8} if name == "vamana" else {"op": "open"}):
+            error = call("POST", base+"/indexes", build | extra, 400)
+            assert error["field"] == "type" and name in error["message"]
+        method = dict(algorithm=name)
+        settings = {"searchList": 8} if name == "vamana" else {"candidateCount": 8}
+        for extra in ({}, settings):
+            for trace in (False, True):
+                error = call("POST", base+"/search", dict(query, trace=trace) | method | extra, 400)
+                assert error["field"] == "algorithm" and name in error["message"]
+            methods = [dict(algorithm="bruteforce"), method | extra]
+            error = call("POST", base+"/compare", dict(query, methods=methods), 400)
+            assert error["field"] == "algorithm" and name in error["message"]
+    for field in ("R", "constructionList", "alpha", "op"):
+        body = dict(version(first), type="hnsw", metric="euclidean")
+        assert call("POST", base+"/indexes", body | {field: 1}, 400)["field"] == field
+    for field in ("searchList", "candidateCount"):
+        method = {"algorithm": "bruteforce", field: 1}
+        assert call("POST", base+"/search", query | method, 400)["field"] == field
+        assert call("POST", base+"/compare", dict(query, methods=[method]), 400)["field"] == field
+    assert call("GET", base+"/indexes")["indexes"] == []
+    print("PASS server catalogs, retired builds, queries, traces, comparisons and settings")
     call("POST", vectors, dict(start, records=rows), 409)
     assert call("GET", vectors)["records"] == [dict(row, position=i) for i, row in enumerate(rows, 1)]
     wide, stamp = create("wide", 768, "cosine")

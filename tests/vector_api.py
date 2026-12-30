@@ -253,6 +253,9 @@ def query_contract(api, check):
     check(api(f"/search?v={coords}&k=1")["vector"] == first["vector"], "k changed vector")
 
     for path in ("/search?", "/benchmark?"):
+        for removed in ("vamana", "ivfrabitq", "fixture", "cpu-custom"):
+            rejected = api(path + "sourceId=1&algo=" + removed, status=400)
+            check(removed in rejected["error"], rejected)
         for invalid in ("", "sourceId=", "sourceId=0", "sourceId=-2", "sourceId=1.5",
                         "sourceId=1&sourceId=1", "sourceId=1&sourceId=2",
                         "sourceId=1&v=", "sourceId=1&v=" + coords, "v=" + coords + ",",

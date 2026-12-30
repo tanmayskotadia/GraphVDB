@@ -620,7 +620,7 @@ summary:hover { color:var(--text); }
           <label>Top K<input type="number" min="1" id="cK"></label>
         </div>
         <div class="c-row">
-          <label>Algorithm<select id="cMethod"></select></label>
+          <label>Algorithm<select id="cMethod" autocomplete="off"></select></label>
           <label id="cBreadth">efSearch<input type="number" min="1" id="cEf"></label>
         </div>
         <div id="cIvfOptions" hidden>
@@ -648,26 +648,6 @@ summary:hover { color:var(--text); }
           </div>
           <label>Seed<input type="number" id="cSeed" min="0"></label>
         </details>
-        <div id="cVamana" hidden>
-          <label>Query list size<input id="cSearchList" type="number" min="1" required></label>
-          <details>
-            <summary>Build settings</summary>
-            <div class="c-row">
-              <label>Degree (R)<input id="cDegree" type="number" min="1" required></label>
-              <label>Construction list<input id="cBuildList" type="number" min="1" required></label>
-            </div>
-            <div class="c-row">
-              <label>Pruning factor (α)<input id="cAlpha" type="number" min="1" step="any" required></label>
-              <label>Seed<input id="cVamanaSeed" type="number" min="0" required></label>
-            </div>
-          </details>
-          <div class="hint">In-memory graph. Change the query list size without rebuilding.</div>
-        </div>
-        <div id="cWorker" hidden>
-          <div class="hint" id="cWorkerState" role="status"></div>
-          <details id="cWorkerDetails"><summary>CPU worker details</summary><div class="hint" id="cWorkerInfo"></div></details>
-          <label id="cCandidateBox">Candidates<input type="number" id="cCandidates"></label>
-        </div>
         <button class="btn-s" id="cBuild" hidden>Build index</button>
         <label class="record" id="cRecordOption" hidden><input type="checkbox" id="cRecord"> Record search for replay</label>
         <div class="c-row">
@@ -677,7 +657,6 @@ summary:hover { color:var(--text); }
       </section>
     </div>
     <section class="replay" id="cReplay" hidden></section>
-    <div id="cClientTime" class="hint"></div>
     <div id="cResults" aria-live="polite"></div>
     <button class="btn-s" id="cExactScan" hidden>Run exact scan</button>
     <h3>Index builds</h3>
@@ -987,20 +966,6 @@ function drawPlot(canvas,pcaPoints,range,queryPt,hitIds,frame) {
   ctx.textAlign='left';
   ctx.fillText('PC2',pad-9,pad-15);
   const labels=new Map();
-  if (frame?.edges?.length) {
-    const coords=new Map(pcaPoints.map(pt=>[pt.item.id,pixel(pt)]));
-    for (const edge of frame.edges) {
-      const a=coords.get(edge.id), b=coords.get(edge.child);
-      if (!a || !b) continue;
-      const active=edge===frame.edges.at(-1);
-      ctx.strokeStyle=active?'#ffb74d':'rgba(140,167,199,.25)';
-      ctx.lineWidth=active?2:1;
-      ctx.beginPath();
-      ctx.moveTo(...a);
-      ctx.lineTo(...b);
-      ctx.stroke();
-    }
-  }
   const showLabels=canvas===sc && !frame && el('labels').checked;
   for (const pt of pcaPoints) {
     const [cx,cy]=pixel(pt);
@@ -1145,9 +1110,9 @@ function clearReplay(panel) {
 function decisionText(e) {
   const parts=[e.type];
   if (e.layer!=null) parts.push('layer '+e.layer);
-  if (e.breadth && e.type!=='edge') parts.push('breadth '+e.breadth);
+  if (e.breadth) parts.push('breadth '+e.breadth);
   if (e.list!=null) parts.push('list '+e.list);
-  if (e.id) parts.push('ID '+e.id+(e.type==='edge'?' \u2192 ID '+e.child:''));
+  if (e.id) parts.push('ID '+e.id);
   if (e.axis!=null) parts.push('axis '+e.axis, e.side+(e.child?' to ID '+e.child:''));
   if (e.distance!=null) parts.push((e.list!=null && !e.id?'routing distance ':'distance ')+formatDistance(e.distance));
   if (e.bound!=null) parts.push('bound '+formatDistance(e.bound));
@@ -1159,7 +1124,6 @@ function decisionText(e) {
 // Fold a bounded prefix, so moving backwards cannot leave a later candidate behind.
 function replayState(events,position) {
   const best=[], visited=new Set(), selected=new Set(), skipped=new Set(), queue=new Set();
-  const edges=[];
   let scored=0;
   for (let i=0;i<position;i++) {
     const e=events[i];
@@ -1167,8 +1131,6 @@ function replayState(events,position) {
     if (e.displaced) best.pop();
     if (e.rank) best.splice(e.rank-1,0,e.id);
     if (e.type==='select') selected.add(e.list);
-    if (e.type==='edge') edges.push(e);
-    if (e.type==='expand' && e.layer==null) visited.add(e.id);
     if (e.type==='skip' && e.list!=null) skipped.add(e.list);
     if (e.layer!=null) {
       if (e.type==='entry') queue.clear();
@@ -1178,7 +1140,7 @@ function replayState(events,position) {
       if (e.type==='stop') queue.clear();
     }
   }
-  return {best,visited,selected,skipped,queue,scored,edges};
+  return {best,visited,selected,skipped,queue,scored};
 }
 
 async function checkReplay(row,collection) {
@@ -1225,7 +1187,6 @@ function showReplay(row,collection=null) {
   const hint=panel.querySelector('.hint');
   hint.textContent='White ring · current ID';
   if (method==='hnsw') hint.append('   /   Blue rings · visited');
-  if (row.vamana) hint.append('   /   Blue rings · expanded   /   Orange line · latest edge');
   if (method==='kdtree') hint.append('   /   Orange ring · branch root. Axes refer to original coordinates.');
   if (centers.length) hint.append('   /   Squares · routing centers. Green · selected.');
   for (const miss of trace.misses || []) hint.append(' Missed ID '+miss.id+' in list '+miss.list+'.');
@@ -1248,7 +1209,6 @@ function showReplay(row,collection=null) {
     const ids=values=>Array.from(values).join(', ') || '—';
     const summary=[next+' / '+events.length, active?.textContent || 'Ready'];
     if (method==='hnsw') summary.push('Visited '+ids(state.visited),'Queued '+ids(state.queue));
-    else if (row.vamana) summary.push('Expanded '+ids(state.visited),'Best IDs '+ids(state.best));
     else summary.push(state.scored+' scored','Best IDs '+ids(state.best));
     if (centers.length) summary.push('Selected '+ids(state.selected),'Skipped '+ids(state.skipped));
     if (done) summary.splice(2,0,'Final IDs '+ids(finalIds));
@@ -2436,7 +2396,6 @@ function collectionMessage(message='',error=false) {
   el('cStatus').dataset.error=String(error);
 }
 function clearCollectionOutput() {
-  el('cClientTime').textContent='';
   el('cExactScan').hidden=true;
   clearReplay(el('cReplay'));
   el('cResults').replaceChildren();
@@ -2464,63 +2423,6 @@ function sourceMode() {
   el('cEligibility').textContent=stored ? sourceEligibility(valueOf('cQuerySource'),currentCollection.records,
     selectedCategory(el('cFilter')),collectionExclusion()===valueOf('cQuerySource')) : '';
 }
-function workerRestriction(worker) {
-  if (worker.state!=='Available') return worker.lastError || worker.state;
-  if (!worker.metrics.includes(valueOf('cMetric'))) return 'Requires '+worker.metrics.join(' or ')+'.';
-  if (!worker.filters && (selectedCategory(el('cFilter'))!==undefined || collectionExclusion()))
-    return 'Clear the category and ID exclusion to use this worker.';
-  return worker.restriction || '';
-}
-
-function workerCandidateError(limits) {
-  if (!limits) return '';
-  const k=el('cK');
-  if (!k.value || !k.validity.valid || Number(k.value)>limits.maxCandidates)
-    return 'Top K must be between 1 and '+Math.min(catalog.maxK,limits.maxCandidates)+'.';
-  return el('cCandidates').validity.valid ? '' :
-    'Candidates must be between '+k.value+' and '+limits.maxCandidates+'.';
-}
-
-function workerMode(method) {
-  const worker=catalog.worker;
-  el('cWorker').hidden=!worker?.configured;
-  if (!worker?.configured) {
-    el('cBuild').disabled=el('cSearch').disabled=false;
-    return;
-  }
-  const selected=method===worker.engine;
-  const reason=workerRestriction(worker);
-  const option=[...el('cMethod').options].find(o=>o.value===worker.engine);
-  option.textContent=worker.label;
-  option.disabled=!!reason;
-  option.title=reason;
-  const ready=currentCollection.indexes?.some(b=>b.type===worker.engine && b.metric===valueOf('cMetric') && b.state==='Ready');
-  const limits=worker.limits;
-  el('cWorkerDetails').hidden=!limits;
-  if (limits) {
-    const settings=Object.entries(worker.settings).map(([key,value])=>key+' '+value).join(' · ');
-    el('cWorkerInfo').textContent=[
-      worker.device.toUpperCase()+' '+worker.architecture,worker.features,worker.runtime,'v'+worker.version,
-      worker.metrics.join(', '),worker.filters?'Filters supported':'No filters or exclusions',settings,
-      limits.maxRows.toLocaleString()+' rows',limits.maxDimension+' dimensions',limits.maxCandidates+' candidates',
-      limits.memoryBytes.toLocaleString()+' memory bytes',limits.scratchBytes.toLocaleString()+' scratch bytes',
-      Math.min(worker.timeoutMs,limits.runtimeMs)+' ms timeout',worker.lastError && 'Last error — '+worker.lastError
-    ].filter(Boolean).join(' · ');
-    const input=el('cCandidates');
-    input.min=valueOf('cK');
-    input.placeholder=Math.min(Number(input.min)*(worker.shortlistFactor ?? 1),limits.maxCandidates);
-    input.max=limits.maxCandidates;
-  }
-  const candidateError=selected && workerCandidateError(limits);
-  el('cWorkerState').textContent=[worker.label,worker.state,reason || candidateError ||
-    worker.buildRestriction || (selected && !ready?'Build or reopen an index.':'')]
-    .filter(Boolean).join(' · ');
-  el('cCandidateBox').hidden=!selected || !limits;
-  el('cRecordOption').hidden=selected || !catalog.maxTraceEvents;
-  el('cBuild').disabled=selected && !!(reason || worker.buildRestriction);
-  el('cSearch').disabled=selected && (!!reason || !!candidateError || !ready);
-}
-
 function methodMode() {
   const method=valueOf('cMethod');
   const ivf=catalog.ivfflat;
@@ -2529,18 +2431,12 @@ function methodMode() {
   for (const option of el('cMetric').options)
     option.disabled=!!catalog[method]?.metrics && !catalog[method].metrics.includes(option.value);
   const pq=method==='ivfpq';
-  const workerIvf=!!catalog[method]?.ivf;
-  el('cIvfOptions').hidden=method!=='ivfflat' && !pq && !workerIvf;
-  const limits=workerIvf ? catalog[method].limits : null;
-  el('cLists').max=Math.min(currentCollection.count,limits?.maxLists ?? currentCollection.count);
-  el('cIvfSeed').max=limits?.maxSeed ?? catalog.maxSeed;
+  el('cIvfOptions').hidden=method!=='ivfflat' && !pq;
   el('cPqOptions').hidden=!pq;
   el('cIvfHint').hidden=!ivf || supported.includes('ivfflat');
   el('cIvfHint').textContent=ivf?.unsupported || '';
   el('cBuild').hidden=!catalog.indexTypes.includes(method);
   el('cBreadth').hidden=el('cGraphOptions').hidden=method!=='hnsw';
-  el('cVamana').hidden=method!=='vamana';
-  workerMode(method);
 }
 function resetEditor() {
   el('cEdit').value='';
@@ -2554,26 +2450,13 @@ function loadGraphSettings(indexes,metric) {
   el('cM').value=graph?.M ?? defaults.M;
   el('cConstruction').value=graph?.efConstruction ?? defaults.efConstruction;
   el('cSeed').value=graph?.seed ?? catalog.defaultSeed;
-  const config=catalog.vamana;
-  if (config) {
-    const active=indexes.findLast(b=>b.type==='vamana' && b.metric===metric && b.state==='Ready');
-    el('cDegree').max=config.maxDegree;
-    el('cBuildList').max=el('cSearchList').max=config.maxList;
-    el('cVamanaSeed').max=catalog.maxSeed;
-    el('cDegree').value=active?.R ?? config.R;
-    el('cBuildList').value=active?.constructionList ?? config.constructionList;
-    el('cAlpha').value=active?.alpha ?? config.alpha;
-    el('cVamanaSeed').value=active?.seed ?? catalog.defaultSeed;
-    el('cSearchList').value=config.searchList;
-  }
 }
 
 function loadIvfSettings(view,state,metric) {
   const active=state.indexes.filter(b=>b.metric===metric && ['Ready','Building'].includes(b.state));
   // Default to a comparable pair even if an unrelated flat index was built later.
   const pq=active.findLast(b=>b.type==='ivfpq');
-  const ready=pq ?? active.findLast(b=>b.type==='ivfflat') ??
-    active.findLast(b=>b.type===state.worker?.engine && b.nlist);
+  const ready=pq ?? active.findLast(b=>b.type==='ivfflat');
   const lists=el('cLists'), probes=el('cProbes');
   lists.value=ready?.nlist ?? (view.count ? Math.min(view.count,catalog.ivfflat.nlist) : '');
   el('cIvfSeed').value=ready?.seed ?? catalog.defaultSeed;
@@ -2635,7 +2518,7 @@ async function loadCollection(id,preserve=false) {
   }
   if (!preserve) {
     resetEditor();
-    el('cQuery').value=el('cCandidates').value='';
+    el('cQuery').value='';
     el('cExclude').checked=false;
     el('cMetric').value=view.metric;
     el('cMethod').value=catalog.defaultAlgorithm;
@@ -2651,7 +2534,7 @@ async function loadCollection(id,preserve=false) {
     loadGraphSettings(state.indexes,view.metric);
   }
   el('cQuery').placeholder='Enter '+view.dimension+' coordinates';
-  editorMode(); sourceMode();
+  editorMode(); sourceMode(); methodMode();
   el('cResults').replaceChildren();
   showIndexes(view,state);
 }
@@ -2662,53 +2545,25 @@ function showIndexes(view,state) {
     +(state.unsaved?' · Unsaved changes':' · Up to date');
   if (state.unsaved && state.savedRevision===state.revision) el('cSaved').append(' (index settings)');
   view.indexes=state.indexes;
-  if (state.worker?.configured) catalog[state.worker.engine]=catalog.worker=state.worker;
-  methodMode();
   const list=el('cIndexes');
   list.replaceChildren();
   if (!state.indexes.length) list.textContent='No indexes yet. Brute Force is available.';
   for (const b of [...state.indexes].reverse()) {
     const line=document.createElement('div');
-    line.textContent=`${methodName(catalog,b.type)} · ${b.metric} · ${b.state} · rev ${b.revision}${b.buildUs==null?'':' · '+elapsed(b.buildUs)}`
+    line.textContent=`${methodName(catalog,b.type)} · ${b.metric} · ${b.state} · rev ${b.revision} · ${elapsed(b.buildUs)}`
       +(b.type==='hnsw'?` \u00b7 M ${b.M} \u00b7 efConstruction ${b.efConstruction} \u00b7 seed ${b.seed}`:'')
       +(b.type==='ivfflat'?` · ${b.nlist} lists · seed ${b.seed}`:'')
       +(b.message?' \u00b7 '+b.message:'')+' \u00b7 '+b.buildId;
     if (b.listSizes) line.append(' · sizes '+b.listSizes.join(', ')+' · '+b.stopReason);
-    if (b.type==='vamana') {
-      line.append(' · R '+b.R+' · construction list '+b.constructionList+' · α '+b.alpha+' · seed '+b.seed);
-      if (b.entryId) line.append(' · entry ID '+b.entryId+' · max degree '+b.passes.at(-1).maxDegree+
-        ' · '+b.passes.at(-1).edges+' directed edges');
-    }
     if (b.type==='ivfpq') {
       line.append(' · '+b.groups+' groups · '+b.nlist+' lists · seed '+b.seed+(b.compact?' · Disk':' · Memory'));
       if (b.codeBytes!=null) line.append(' · '+b.codeBytes.toLocaleString()+' code bytes');
       if (b.readFailures) line.append(' · '+b.readFailures+' failed reads');
     }
-    if (b.type===catalog.worker?.engine) {
-      if (b.nlist) line.append(' · '+b.nlist+' lists · seed '+b.seed);
-      if (b.reloadUs!=null) line.append(' · Reload '+elapsed(b.reloadUs));
-      if (b.indexBytes!=null) line.append(' · '+b.indexBytes.toLocaleString()+' bytes');
-      const op=b.loaded?'close':{Closed:'open',Building:'cancel'}[b.state];
-      if (op && (op==='cancel' || catalog.worker.state==='Available')) {
-        const button=document.createElement('button');
-        button.className='btn-s';
-        if (op==='open' && catalog.worker.restriction) {
-          button.disabled=true;
-          button.title=catalog.worker.restriction;
-        }
-        button.textContent={open:'Reopen',close:'Close index',cancel:'Cancel build'}[op];
-        button.onclick=()=>collectionAction(async()=>{
-          await sendCollection(collectionPath()+'/indexes','POST',{...collectionVersion(),type:b.type,op,buildId:b.buildId});
-          await loadCollection(view.collectionId,true);
-        });
-        line.append(button);
-      }
-    }
     list.append(line);
   }
-  const building=state.indexes.some(b=>b.state==='Building');
-  if (building || state.worker?.state==='Busy') {
-    if (building) list.prepend('Rebuilding indexes. Brute Force is available.');
+  if (state.indexes.some(b=>b.state==='Building')) {
+    list.prepend('Rebuilding indexes. Brute Force is available.');
     setTimeout(async()=>{
       if (currentCollection!==view || !collectionPanel.open) return;
       try {
@@ -2754,25 +2609,17 @@ async function openSnapshot() {
   if (!window.confirm(prompt)) return;
   const opened=await sendCollection('/snapshots/open','POST',body);
   await loadCatalog(opened.collectionId);
-  collectionMessage('Opened revision '+opened.revision+'.');
+  const skipped=opened.skippedIndexes;
+  collectionMessage('Opened revision '+opened.revision+'.'+
+    (skipped?.length?' Skipped unsupported index settings for '+skipped.join(', ')+'.':''));
 }
 
-async function refreshWorker() {
-  const state=await demoJSON(collectionPath()+'/indexes');
-  if (state.instanceId!==currentCollection.instanceId || state.revision!==currentCollection.revision)
-    throw Object.assign(new Error('Collection changed.'),{code:'version_conflict'});
-  showIndexes(currentCollection,state);
-}
-
-async function loadCatalog(selected,refresh=false) {
-  const keepWorker=refresh && currentCollection && valueOf('cMethod')===catalog?.worker?.engine;
+async function loadCatalog(selected) {
   catalog=await demoJSON('/collections');
   el('cRecordOption').hidden=!catalog.maxTraceEvents;
   optionsFor('cDefaultMetric',catalog.metrics);
-  const preserve=keepWorker && catalog.worker?.configured && catalog.collections.some(c=>
-    c.collectionId===selected && c.instanceId===currentCollection.instanceId);
-  if (!preserve) optionsFor('cMetric',catalog.metrics);
-  if (!preserve) optionsFor('cMethod',catalog.algorithms,key=>methodName(catalog,key));
+  optionsFor('cMetric',catalog.metrics);
+  optionsFor('cMethod',catalog.algorithms,key=>methodName(catalog,key));
   el('cSource').value=catalog.defaultSource;
   const picker=el('collectionPicker');
   picker.replaceChildren(...catalog.collections.map(c=>new Option(c.name,c.collectionId)));
@@ -2781,7 +2628,7 @@ async function loadCatalog(selected,refresh=false) {
   if (selected && catalog.collections.some(c=>c.collectionId===selected)) picker.value=selected;
   try { await loadSnapshots(selected); }
   catch (error) { collectionMessage(error.message,true); }
-  if (picker.value) await loadCollection(picker.value,preserve);
+  if (picker.value) await loadCollection(picker.value);
   else {
     currentCollection=null;
     el('createCollection').hidden=false;
@@ -2805,12 +2652,7 @@ async function collectionAction(action) {
           el('cRetry').onclick=()=>collectionAction(action);
         }
       } catch (refreshError) { collectionMessage(refreshError.message,true); }
-    } else {
-      if (currentCollection && catalog?.worker?.configured &&
-          (error.code?.startsWith('worker_') || ['build_unavailable','stale_build','cancelled'].includes(error.code)))
-        await refreshWorker().catch(()=>{});
-      collectionMessage(error.message,true);
-    }
+    } else collectionMessage(error.message,true);
   } finally { collectionPanel.inert=false; }
 }
 
@@ -2851,22 +2693,14 @@ function graphSettings() {
   return {M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),seed:Number(valueOf('cSeed'))};
 }
 
-function vamanaSettings() {
-  if (!['cDegree','cBuildList','cAlpha','cVamanaSeed'].every(id=>el(id).checkValidity()))
-    throw new Error('Check the graph degree, construction list, pruning factor and seed.');
-  return {R:Number(valueOf('cDegree')),constructionList:Number(valueOf('cBuildList')),
-    alpha:Number(valueOf('cAlpha')),seed:Number(valueOf('cVamanaSeed'))};
-}
-
 async function buildIndex() {
   const type=valueOf('cMethod');
   collectionMessage('Building '+methodName(catalog,type)+'…');
   const body={...collectionVersion(),type,metric:valueOf('cMetric')};
-  if (type==='vamana') Object.assign(body,vamanaSettings());
   if (type==='hnsw') {
     Object.assign(body,graphSettings());
   }
-  if (type==='ivfflat' || type==='ivfpq' || catalog[type]?.ivf) {
+  if (type==='ivfflat' || type==='ivfpq') {
     if (!el('cLists').checkValidity() || !el('cIvfSeed').checkValidity())
       throw new Error('Enter a valid list count and seed.');
     Object.assign(body,{nlist:Number(valueOf('cLists')),seed:Number(valueOf('cIvfSeed'))});
@@ -2897,29 +2731,6 @@ async function queryCollection(compare) {
       const stale=currentCollection.indexes.some(b=>b.type===algorithm && b.metric===body.metric && b.state==='Stale');
       throw new Error((stale?'Index is stale. ':'')+'Build '+methodName(catalog,algorithm)+' with these settings or refresh the collection.');
     };
-    if (algorithm===catalog.worker?.engine) {
-      const reason=workerRestriction(catalog.worker) || workerCandidateError(catalog.worker.limits);
-      if (reason) throw new Error(reason);
-      const ready=currentCollection.indexes.find(b=>b.type===algorithm && b.metric===body.metric && b.state==='Ready');
-      const request={algorithm,buildId:requireBuild(ready)};
-      if (catalog.worker.ivf) {
-        if (valueOf('cMethod')===algorithm && (ready.nlist!==Number(valueOf('cLists')) ||
-            ready.seed!==Number(valueOf('cIvfSeed'))))
-          throw new Error('Rebuild the index to change the list count or training seed.');
-        request.nprobe=Number(valueOf('cProbes'));
-        if (!Number.isInteger(request.nprobe) || request.nprobe<1 || request.nprobe>ready.nlist)
-          throw new Error('Enter a probe count between 1 and '+ready.nlist+'.');
-      }
-      if (valueOf('cCandidates')) request.candidateCount=Number(valueOf('cCandidates'));
-      return request;
-    }
-    if (algorithm==='vamana') {
-      if (!el('cSearchList').checkValidity()) throw new Error('Enter a valid query list size.');
-      const settings=vamanaSettings();
-      const match=currentCollection.indexes.findLast(b=>b.type===algorithm && b.metric===body.metric &&
-        b.state==='Ready' && Object.entries(settings).every(([key,value])=>b[key]===value));
-      return {algorithm,buildId:requireBuild(match),searchList:Number(valueOf('cSearchList'))};
-    }
     if (algorithm==='hnsw') {
       if (!valueOf('cEf') || !el('cEf').checkValidity()) throw new Error('Enter a valid efSearch.');
       const settings=graphSettings();
@@ -2954,10 +2765,8 @@ async function queryCollection(compare) {
       catch (error) { unavailable.push({algorithm,status:'error',message:error.message}); }
     }
   } else Object.assign(body,method(valueOf('cMethod')));
-  if (!compare && el('cRecord').checked && body.algorithm!==catalog.worker?.engine) body.trace=true;
-  const started=performance.now();
+  if (!compare && el('cRecord').checked) body.trace=true;
   const response=await sendCollection(collectionPath()+(compare?'/compare':'/search'),'POST',body);
-  const clientUs=Math.round((performance.now()-started)*1000);
   if (response.instanceId!==body.instanceId || response.revision!==body.revision)
     throw Object.assign(new Error('Collection version changed.'),{code:'version_conflict'});
   const results=el('cResults');
@@ -2966,19 +2775,6 @@ async function queryCollection(compare) {
       rows.some(row=>row.status!=='error' && row.results.some(hit=>hit.id===body.excludeId ||
         (category!==undefined && hit.category!==category))))
     throw new Error('Results do not match this selection. Refresh and retry.');
-  const workerRow=rows.find(row=>row.algorithm===catalog.worker?.engine);
-  if (workerRow) {
-    try {
-      await refreshWorker();
-      if (workerRow.status!=='error' && !currentCollection.indexes.some(b=>b.state==='Ready' &&
-          b.type===workerRow.algorithm && b.buildId===workerRow.buildId))
-        throw new Error('Worker index changed. Refresh and retry.');
-    } catch (error) {
-      if (!compare || error.code==='version_conflict') throw error;
-      rows[rows.indexOf(workerRow)]={algorithm:workerRow.algorithm,status:'error',message:error.message};
-    }
-    el('cClientTime').textContent='Client request · '+elapsed(clientUs);
-  }
   offerScan(el('cExactScan'),rows,category!==undefined);
   if (body.trace) {
     const vector=source ? currentCollection.records.find(r=>r.id===source).vector : body.vector;
@@ -3008,26 +2804,7 @@ async function queryCollection(compare) {
       const neighbors=document.createElement('div');
       neighbors.textContent=row.results.map(r=>'ID '+r.id+' ('+formatDistance(r.distance)+')').join(' · ') || 'No matches';
       line.append(neighbors);
-      if (row.backendUs!=null) {
-        const info=document.createElement('div');
-        info.className='hint';
-        info.textContent=['Worker '+elapsed(row.backendUs),'Overhead '+elapsed(row.overheadUs),
-          row.nlist && row.nprobe+' of '+row.nlist+' lists probed',
-          row.candidateRecall!=null && 'Candidate recall '+(row.candidateRecall*100).toFixed(1)+'%',
-          row.rescored+' rescored','Candidate limit '+row.candidateCount,row.indexBytes.toLocaleString()+' bytes',
-          row.settings.implementation,'v'+row.version,'Build '+row.buildId].filter(Boolean).join(' · ');
-        line.append(info);
-        if (row.artifact) {
-          const details=document.createElement('details'), summary=document.createElement('summary');
-          summary.textContent='Index and raw candidates';
-          const a=row.artifact;
-          details.append(summary,[row.settings.rotation,'Seed '+row.seed,a.signBytes.toLocaleString()+' sign bytes',
-            a.auxiliaryBytes.toLocaleString()+' auxiliary bytes',a.idBytes.toLocaleString()+' ID bytes',
-            a.serializedBytes.toLocaleString()+' serialized bytes',row.originalBytes.toLocaleString()+' original bytes',
-            'Raw IDs '+row.rawIds.join(', ')].join(' · '));
-          line.append(details);
-        }
-      } else if (row.algorithm==='ivfpq') {
+      if (row.algorithm==='ivfpq') {
         const info=document.createElement('div');
         info.className='hint';
         info.textContent=row.nprobe+' lists probed · '+row.candidatesEvaluated+' codes scored · '+
@@ -3044,15 +2821,6 @@ async function queryCollection(compare) {
         if (row.replayBytesRead) model.append(' · '+row.replayBytesRead.toLocaleString()+' extra bytes for replay');
         details.append(model);
         line.append(info,details);
-      } else if (row.vamana) {
-        const details=document.createElement('details'), summary=document.createElement('summary');
-        summary.textContent=[row.stopReason,row.visitedIds.length+' expanded',row.edgesExamined+' edges examined',
-          'Query list '+row.effectiveSearchList].join(' · ');
-        const graph=row.vamana;
-        details.append(summary,'Build '+row.buildId+' · R '+graph.effectiveR+' · construction list '+
-          graph.effectiveConstructionList+' · α '+graph.alpha+' · seed '+graph.seed+
-          ' · Visited IDs '+(row.visitedIds.join(', ') || '—'));
-        line.append(details);
       } else if (row.listsScanned) line.append(ivfReport(row));
       else if (row.buildId) {
         const build=document.createElement('div');
@@ -3079,7 +2847,7 @@ el('newCollection').onclick=()=>{
   el('cName').focus();
 };
 el('collectionPicker').onchange=()=>collectionAction(()=>loadCollection(valueOf('collectionPicker')));
-el('refreshCollections').onclick=()=>collectionAction(()=>loadCatalog(valueOf('collectionPicker'),true));
+el('refreshCollections').onclick=()=>collectionAction(()=>loadCatalog(valueOf('collectionPicker')));
 el('createCollection').onsubmit=event=>{
   event.preventDefault();
   collectionAction(async()=>{
@@ -3103,23 +2871,13 @@ el('cEdit').onchange=()=>{
     editorMode();
   }
 };
-el('cQuerySource').onchange=el('cFilter').onchange=el('cExclude').onchange=el('cExcludeId').onchange=()=>{sourceMode(); methodMode();};
+el('cQuerySource').onchange=el('cFilter').onchange=el('cExclude').onchange=el('cExcludeId').onchange=sourceMode;
 el('cExactScan').onclick=()=>{
   el('cMethod').value=catalog.defaultAlgorithm;
   methodMode();
   return collectionAction(()=>queryCollection(false));
 };
-el('cMethod').onchange=()=>{
-  const method=valueOf('cMethod');
-  const index=currentCollection.indexes.findLast(b=>b.type===method && b.metric===valueOf('cMetric') &&
-    b.nlist && (b.state==='Ready' || b.state==='Closed'));
-  if (catalog.worker?.ivf && index) {
-    el('cLists').value=el('cProbes').max=index.nlist;
-    el('cIvfSeed').value=index.seed;
-    if (Number(valueOf('cProbes'))>index.nlist) el('cProbes').value=catalog.ivfflat.nprobe;
-  }
-  methodMode();
-};
+el('cMethod').onchange=methodMode;
 el('cMetric').onchange=()=>{
   loadGraphSettings(currentCollection.indexes,valueOf('cMetric'));
   if (catalog.ivfflat) loadIvfSettings(currentCollection,currentCollection,valueOf('cMetric'));
@@ -3130,9 +2888,7 @@ el('cWorkspace').addEventListener('input',clearCollectionOutput);
 el('cSave').onclick=()=>collectionAction(()=>changeCollection());
 el('cDelete').onclick=()=>collectionAction(()=>changeCollection(true));
 el('cBuild').onclick=()=>collectionAction(buildIndex);
-el('cCandidates').oninput=()=>workerMode(valueOf('cMethod'));
 el('cK').oninput=()=>{
-  workerMode(valueOf('cMethod'));
   if (catalog.ivfpq) el('cShortlist').placeholder=Number(valueOf('cK'))*catalog.ivfpq.shortlistFactor;
 };
 el('cSearch').onclick=()=>collectionAction(()=>queryCollection(false));

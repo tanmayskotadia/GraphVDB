@@ -2,6 +2,7 @@
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -9,7 +10,7 @@ import zlib
 from http.client import HTTPConnection
 from pathlib import Path
 
-from phase00 import vector_server
+from phase00 import ROOT, vector_server
 from collection_api import version
 
 
@@ -30,7 +31,7 @@ def request(port, path, body=None, status=200, method=None):
 
 
 def fixture(handle, *, highest=3, count=2, dims=1, second=2, position=2, x=1.00004,
-            size=None, trailing=b"", fmt=1, bad_length=False):
+            size=None, trailing=b"", fmt=1, bad_length=False, recipes=()):
     # v1 prefix = magic, version, payload bytes, IEEE CRC32. Strings are u32 + UTF-8.
     def text(s):
         b=s.encode()
@@ -41,8 +42,30 @@ def fixture(handle, *, highest=3, count=2, dims=1, second=2, position=2, x=1.000
         payload+=struct.pack("<IQ",key,pos)
         payload+=text("meta") if not bad_length else struct.pack("<I",0xffffffff)
         payload+=text("cs")+struct.pack("<f",value)
-    payload+=struct.pack("<I",0)+trailing
+    payload+=struct.pack("<I",len(recipes))
+    for name, extension in recipes:
+        payload+=text(name)+text("euclidean")+struct.pack("<6I",16,200,42,2,1024,50)+extension
+    payload+=trailing
     return struct.pack("<4sIII",b"GVDB",fmt,len(payload) if size is None else size,zlib.crc32(payload))+payload
+
+
+LEGACY_GRAPH = ("vamana", struct.pack("<IId", 32, 64, 1.2))
+MIXED = (("kdtree", b""), LEGACY_GRAPH, ("hnsw", b""), ("ivfflat", b""))
+
+
+def verify_export(source):
+    binary=source.parent/("export_records.exe" if os.name=="nt" else "export_records")
+    subprocess.run(["g++","-std=c++17","-I.","tools/export_records.cpp","-o",binary],
+                   cwd=ROOT,check=True)
+    destination=source.parent/"records"
+    original=source.read_bytes()
+    subprocess.run([binary,source,destination],check=True)
+    exported=destination/source.name
+    assert exported.read_bytes()==fixture(source.stem)
+    for duplicate in (destination,source.parent):
+        assert subprocess.run([binary,source,duplicate],capture_output=True).returncode!=0
+    assert exported.read_bytes()==fixture(source.stem) and source.read_bytes()==original
+    print("PASS records-only export, byte equality and refusal to overwrite")
 
 
 def ready(port,path):
@@ -195,6 +218,39 @@ def run(server):
         file.write_bytes(raw)
         assert len(call("/snapshots"))==3
         print("PASS independent fixture and",len(corrupt),"invalid snapshots, live records and good files preserved")
+
+        # v1 does not prefix recipes with lengths. A known legacy body can be
+        # consumed between two live recipes. Never guess the next boundary.
+        mixed=fixture(handle,recipes=MIXED)
+        backup=folder/"legacy.backup"
+        backup.write_bytes(mixed)
+        file.write_bytes(backup.read_bytes())
+        verify_export(file)
+        opened=call("/snapshots/open",dict(body,**version(live),checksum=zlib.crc32(mixed[16:])))
+        assert opened["skippedIndexes"]==["vamana"] and opened["highestId"]==3
+        assert file.read_bytes()==mixed
+        stamp=version(opened)
+        current=call(path+"/vectors")
+        assert current==dict(before,instanceId=opened["instanceId"])
+        builds=ready(port,path)
+        assert [b["type"] for b in builds]==["kdtree","hnsw","ivfflat"]
+        compare(path,stamp,dict(vector=[1],k=2),[2,1])
+        for bad in [("unknown",b""),("fixture",b""),("ivfrabitq",b"unknown size"),
+                    ("vamana",LEGACY_GRAPH[1][:-1]),("vamana",struct.pack("<IId",32,64,float("nan")))]:
+            damaged=fixture(handle,recipes=(MIXED[0],bad))
+            file.write_bytes(damaged)
+            call("/snapshots/open",dict(body,**stamp,checksum=zlib.crc32(damaged[16:])),422)
+            assert call(path+"/vectors")==current and ready(port,path)==builds
+            assert file.read_bytes()==damaged and backup.read_bytes()==mixed
+        file.write_bytes(mixed)
+        call(path+"/save",stamp)
+        clean=file.read_bytes()
+        assert b"vamana" not in clean and backup.read_bytes()==mixed
+        restored=call("/snapshots/open",dict(body,**stamp,checksum=zlib.crc32(clean[16:])))
+        assert "skippedIndexes" not in restored
+        ready(port,path)
+        assert call(path+"/vectors",dict(version(restored),records=[dict(vector=[2])]))["ids"]==[4]
+        print("PASS mixed v1 recipes, unknown lengths, unchanged active builds, clean resave and next ID")
 
         # Empty and fully deleted collections differ in their ID and position history.
         wide=call("/collections",dict(name="Wide",source="numeric",dimension=768,metric="cosine"))

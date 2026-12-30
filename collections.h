@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ivfpq.h"
-#include "vamana.h"
 
 namespace collections {
 
@@ -15,17 +14,21 @@ inline DistFn distanceFor(const std::string& metric) {
     return metric == "cosine" ? collectionCosine : getDistFn(metric);
 }
 
+inline bool isIndexType(const std::string& type) {
+    return type=="kdtree" || type=="hnsw" || type=="ivfflat" || type=="ivfpq";
+}
+
+inline void validateAlgorithm(const std::string& type) {
+    if (type!="bruteforce" && !isIndexType(type)) invalid("algorithm","Unsupported algorithm: "+type);
+}
+
 struct BuildSpec {
     std::string type, metric;
     HnswSettings settings;
     int nlist = IVFFlat::defaultLists;
     int groups = 0;
     bool compact = false;
-    VamanaSettings vamana{};
     bool matches(const BuildSpec& b) const {
-        if (type=="vamana") return type==b.type && metric==b.metric && settings.seed==b.settings.seed &&
-            vamana.degree==b.vamana.degree && vamana.constructionList==b.vamana.constructionList &&
-            vamana.alpha==b.vamana.alpha;
         if (type=="ivfpq") return type==b.type && metric==b.metric && nlist==b.nlist &&
             settings.seed==b.settings.seed && groups==b.groups && compact==b.compact;
         if (type == "ivfflat") return type == b.type && metric == b.metric &&
@@ -39,7 +42,6 @@ struct BuildSpec {
 struct Index {
     std::unique_ptr<KDTree> tree;
     std::unique_ptr<HNSW> graph;
-    std::unique_ptr<Vamana> vamana;
     std::unique_ptr<IVFFlat> ivf;
     std::unique_ptr<pq::IVFPQ> compressed;
     std::unique_ptr<pq::Originals> disk;
@@ -49,10 +51,6 @@ struct Index {
         if (spec.compact) disk=std::make_unique<pq::Originals>(data);
     }
     Index(const BuildSpec& spec, const Data& data, int dims) {
-        if (spec.type=="vamana") {
-            vamana=std::make_unique<Vamana>(data,spec.vamana,spec.settings.seed);
-            return;
-        }
         std::vector<Record> rows;
         for (const auto& entry : data.rows) rows.push_back(entry.second);
         if (spec.type == "ivfflat") {
@@ -184,14 +182,6 @@ public:
         return current;
     }
 
-    // Only the final handle swap runs under this lock. File and worker I/O stay outside.
-    template<class Publish>
-    void publishIfCurrent(const Version& expected, Publish publishHandle) const {
-        std::lock_guard<std::mutex> lock(mutex);
-        check(expected);
-        publishHandle();
-    }
-
     void validate(const std::vector<float>& v, const std::string& distance) const {
         try { validateVector(v, dimension); }
         catch (const std::invalid_argument& e) { invalid("vector", e.what()); }
@@ -261,11 +251,7 @@ public:
     }
 
     BuildTask beginBuild(const Version& expected, const BuildSpec& spec) {
-        if (spec.type=="vamana") {
-            if (spec.metric!="euclidean") invalid("metric","Vamana requires Euclidean distance");
-            spec.vamana.validate();
-        } else if (spec.type != "kdtree" && spec.type != "hnsw" && spec.type != "ivfflat" && spec.type!="ivfpq")
-            invalid("type", "Unsupported index");
+        if (!isIndexType(spec.type)) invalid("type","Unsupported index: "+spec.type);
         validateMetric(spec.metric);
         try { spec.settings.validate(); }
         catch (const std::invalid_argument& e) { invalid("settings",e.what()); }
@@ -334,7 +320,6 @@ struct Method {
     int efSearch = VectorDB::defaultEfSearch;
     int nprobe = IVFFlat::defaultProbes;
     int shortlist = 0;
-    int searchList = VamanaSettings::defaultSearchList;
 };
 
 struct Ranking {
@@ -347,8 +332,6 @@ struct Ranking {
     IVFFlat::Probe probes;
     std::shared_ptr<const Index> ivfBuild;
     std::shared_ptr<const Index> pqBuild;
-    std::shared_ptr<const Index> vamanaBuild;
-    Vamana::Walk walk{};
     int shortlist = 0;
     size_t rescored = 0;
     pq::Reads io;
@@ -411,19 +394,13 @@ public:
     template<bool recordProbes = true>
     Ranking run(const Method& method, size_t* evaluations = nullptr, SearchTrace* log = nullptr) const {
         const auto& type = method.algorithm;
-        if (type != "bruteforce" && type != "kdtree" && type != "hnsw" && type != "ivfflat" && type!="ivfpq" && type!="vamana")
-            invalid("algorithm","Unsupported algorithm");
+        validateAlgorithm(type);
         if (method.efSearch < 1 || method.efSearch > HnswSettings::maxBreadth)
             invalid("efSearch","Invalid search breadth");
         if (type == "ivfflat" && !IVFFlat::supports(metric))
             invalid("metric","IVF-Flat does not support Manhattan");
         if (type=="ivfpq" && metric!="euclidean") invalid("metric","IVF-PQ requires Euclidean distance");
-        if (type=="vamana") {
-            if (metric!="euclidean") invalid("metric","Vamana requires Euclidean distance");
-            if (method.searchList<1 || method.searchList>VamanaSettings::maxList)
-                invalid("searchList","Invalid Vamana query list");
-        }
-        const bool skipBuild=type!="ivfpq" && type!="vamana" && category && !eligible.count && method.buildId.empty();
+        const bool skipBuild=type!="ivfpq" && category && !eligible.count && method.buildId.empty();
         const Build* build = type == "bruteforce" || skipBuild ? nullptr :
             &pinned.ready(type, metric, method.buildId);
         if ((type=="ivfflat" || type=="ivfpq") && (method.nprobe < 1 || (build && method.nprobe > build->spec.nlist)))
@@ -435,7 +412,6 @@ public:
             if (result.shortlist<k) invalid("shortlist","Shortlist must be at least k");
         }
         if (type == "ivfflat" && build) result.ivfBuild = build->index;
-        if (type=="vamana") result.vamanaBuild=build->index;
         if (build) {
             result.buildId = build->id;
             result.buildUs = build->buildUs;
@@ -450,13 +426,6 @@ public:
         if (!build) {
             result.hits=BruteForce::scan(data().rows,eligible,query,k,distance,log);
             if (evaluations) *evaluations=eligible.count;
-        } else if (result.vamanaBuild) {
-            TopK best(k);
-            const auto& graph=*result.vamanaBuild->vamana;
-            result.walk=Vamana::explore(data(),graph.edges(),graph.entryId(),query,
-                                        std::max(k,method.searchList),&best,&eligible,log);
-            result.hits=best.sorted();
-            if (evaluations) *evaluations=result.walk.scored;
         } else if (result.pqBuild) {
             auto found=result.pqBuild->compressed->knn(data(),query,k,method.nprobe,result.shortlist,
                                                        excluded,category,result.pqBuild->disk.get(),log);

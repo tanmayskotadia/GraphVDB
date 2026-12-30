@@ -1,4 +1,45 @@
-# GraphVDB v2 implementation tracker
+# GraphVDB implementation tracker
+
+## Version 3 search cleanup
+
+**v3/16a–16f passed on Windows.** The next task is **v3/17a**, verifying the current BM25 scores against an independent full scan with B1 and B2. The v2 entries below are historical. Their task numbers and next steps belong to the earlier plan.
+
+The version 3 proposal and implementation plan start this change at `a256ed9`. The tracked tree was clean. Local planning and interview files remained untracked. The Git tree for the tested changes before this tracker update is `48e064edc6d6c3ac55256a69c63fa5710a4c394f`. Evidence is local under `build/evidence/cleanup/` unless a different directory is shown.
+
+| Task | Depends on | Verified result |
+| --- | --- | --- |
+| v3/16a | Existing numeric and document paths | Replayed the native and HTTP fixtures with the archived build matching `db.exe` (SHA-256 prefix `F31A6BF94F1263E6`). Saved the synthetic snapshot, full records and responses before editing. See `baseline.log`, `baseline-http.log`, `original/`, `records.json` and `before.json`. |
+| v3/16b | 16a | [API](../../tests/collection_api.py) and [browser](../../tests/collection_browser.py) checks agree on all five collection methods. Retired builds, searches, recordings and comparisons return HTTP 400 naming the method. Refresh discards an obsolete choice. The demo still defaults to HNSW. |
+| v3/16c | 16b | [Snapshot checks](../../tests/snapshot_api.py) passed for mixed recipes, truncated and unknown extensions, invalid values, failed replacement and clean resave. The browser reported skipped settings. Failed opens preserved the active instance, ready builds and file bytes. See the recovery results below. |
+| v3/16d | 16c | Removed the graph implementation, numeric worker host and adapters, Python entry points, locks and related controls. The server ignored stale worker environment variables during the local smoke test. Shared JSON validation, document services and the separate CPU reranker remain. |
+| v3/16e | 16d | Built the server from the Docker COPY list in an empty directory, checked it against `.dockerignore` and verified the static page. Retired names remain only in migration, rejection tests and documentation. The benchmark rejects obsolete manual and saved choices. [Linux CI](../../.github/workflows/regression.yml) includes the Docker build. |
+| v3/16f | 16e | Native, HTTP, Chrome, JavaScript, benchmark and real CPU model runs passed. No external numeric engine was started. Commands and results follow. |
+
+### Method inventory and recovery
+
+- [Collection builds and reads](../../collections.h) use `kdtree`, `hnsw`, `ivfflat` and `ivfpq`. The exact `bruteforce` scan needs no index. [The API](../../collection_api.h) serves the catalog and handles build, search, trace and comparison requests. [The page](../../index.html) reads options, labels and defaults from the server. The demo retains its original four methods. IVF-PQ is a local collection experiment.
+- The old `vamana` build, replay and comparison paths and the `fixture`, `ivfrabitq` and `cpu-*` numeric worker paths are retired. Only the native graph had a saved v1 extension. [The reader](../../snapshots.h) checks that fixed layout and returns `skippedIndexes`. Unknown lengths fail before publication. The page never stored method keys in browser storage, so refreshing the server catalog clears old selections without clearing session identity.
+- The same 300 × 8 synthetic collection was opened from separate copies before and after cleanup. Seed 17, Euclidean, source and exclusion ID 16, k 10, HNSW M 8, construction breadth 48 and search breadth 32, four IVF lists, two probes, two PQ groups and shortlist 40. With and without the odd-category filter, Search with replay matched Compare for all five methods. Ordered IDs, distances and recall were unchanged. Each run had recall@10 of 1 on these queries. `before.json` and `after.json` have SHA-256 prefix `79121A30A2696FF7`. Both copies and the original retain prefix `0A7CBA5628C99302`.
+- [Recovery procedure](../../README.md#opening-older-snapshots). Compiled [the exporter](../../tools/export_records.cpp) against the headers from `a256ed9` and exported the copy to a new directory. The current server reopened all 300 records with identical coordinates, metadata, categories and insertion positions. Deleted ID 301 remained retired. The next insertion received ID 302. See `capture.py`, `capture.log`, `recovery.log` and `recovered/`.
+
+### Verification commands
+
+Windows, GCC 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159. Each command below exited 0. The first sandboxed baseline HTTP attempt hit WinError 10013. The repeat with loopback access passed. Docker and WSL were unavailable locally. No hosted inference or deployment was used.
+
+| Run | Evidence |
+| --- | --- |
+| `python -u tests/phase00.py` | `offline.log` and `../phase00-fc9hvgjg/`. 104 vector engine checks, 798 vector API checks, 170 collection requests and 131 filter requests. Document API doubles passed 444 hosted-style and 201 local checks, plus BM25, hybrid, deletion, context, reranking and citation suites. |
+| `python -u tests/phase01.py --channel chrome` | `browser.log` and `../phase01-browser-9_eh0xg9/`. Local and static Search, Compare, filters, traces, errors, retries and document UI. Local snapshot restart and disk and resident IVF-PQ passed. |
+| `npm.cmd test` | `npm.log`. 21 passed with zero skipped. The generated page matched the standalone static build and contained no retired controls. |
+| `python -u tests/phase05.py` | `metrics-final.log` and `../phase05-tests-9et0y543/`. Three metrics, filtered, sparse and empty sets, saved choices and same-build replay passed. |
+| `python -u benchmark/ivfpq.py build/evidence/phase05-tests-9et0y543/run/1000x16 --compact --output build/evidence/cleanup/pq` | `pq.log`. Passed 1,800 resident and 1,200 compact samples. One probe fell below the recall target and neither mode saved resident memory in this run. IVF-PQ stays experimental. |
+| `python -u tests/hybrid_cpu.py <server>` and `python -u tests/context_cpu.py <server>` | Real local Ollama, CPU-only Nomic embeddings and Llama 3.2. See `hybrid_cpu.log` and `context_cpu.log`. |
+| `build/reranker/venv/Scripts/python.exe -u tests/<test>.py <server>` for `reranker_cpu`, `reranker_eval` and `grounded_cpu` | Separate logs by test name and `integration.log`. Real CPU cross-encoder, paired retrieval, cited Bluebird 47 answer, abstentions and scorer outage. |
+
+The CPU runs used `build/evidence/cleanup/docker-inputs/graphvdb.exe` (SHA-256 prefix `2292BB74E8DD2097`). The refreshed local `db.exe` came from the full offline build (`7CC0A12D11FCF99D`). The local launcher page matches the repository page. The prior binary and page remain in `cleanup/graphvdb.exe` and `cleanup/previous-page.html`. See `local.log` for the smoke test.
+
+## Version 2 archive
+
 
 Use this file to resume work. Links to the [PRD](GraphVDB-PRD-v2.md) and [implementation plan](GraphVDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
 
@@ -1254,7 +1295,7 @@ PRD Step 16 and plan pages 29–30. Prerequisites 04d, 05b, 08b and 09b passed. 
 
 | Task | Windows result |
 | --- | --- |
-| 16a | The C++ server started with no worker configured. A missing process reported Unavailable. The optional [CPU scan fixture](../../workers/fixture/README.md) answered capabilities, status, build, open, search and close on loopback. Hosted routes and the default HNSW demo stayed independent. |
+| 16a | The C++ server started with no worker configured. A missing process reported Unavailable. The optional [CPU scan fixture](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/workers/fixture/README.md) answered capabilities, status, build, open, search and close on loopback. Hosted routes and the default HNSW demo stayed independent. |
 | 16b | The v1 export preserved insertion order [42, 7, 101] in 12 ID bytes and 24 coordinate bytes. Rows [2, 0] returned IDs [101, 42]. Corrupt lengths, duplicate IDs, changed coordinates and a different manifest version failed before open reached the worker. |
 | 16c | A barrier held the worker during a write. The pending build returned 409 and its directory disappeared. Explicit cancellation also discarded the build. Overlapping operations returned busy. A late response and a process crash left Brute Force and KD-Tree results intact. The final focused run recorded 114 distinct request IDs. |
 | 16d | Raw squared scores [1, 9] became distances [1, 3] after rescoring originals. Reversing candidate order retained the raw order for diagnostics. The host refused unsupported settings, filters, exclusions, wrong dimensions, duplicate or unknown rows, invalid scores, a substituted result set and stale identities. The 768D tie case returned [2, 8, 13] with k = 5. Switching collections closed the prior handle. |
@@ -1286,11 +1327,11 @@ PRD Step 17, implementation plan tasks 17a–17e and shared worker checks. Prere
 
 | Task | Verified behavior |
 | --- | --- |
-| 17a | [Isolated worker](../../workers/ivfrabitq/README.md) with Python 3.12.5, faiss-cpu 1.16.1, NumPy 2.6.0 and one CPU thread. Inspected the actual IndexPreTransform, RandomRotationMatrix, flat L2 quantizer and residual IndexIVFRaBitQ with one database bit and four query bits. The three-row mapping fixture warned that two centers should have at least 78 training points. The 320-row and 10,000-row builds had no training warnings. |
+| 17a | [Isolated worker](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/workers/ivfrabitq/README.md) with Python 3.12.5, faiss-cpu 1.16.1, NumPy 2.6.0 and one CPU thread. Inspected the actual IndexPreTransform, RandomRotationMatrix, flat L2 quantizer and residual IndexIVFRaBitQ with one database bit and four query bits. The three-row mapping fixture warned that two centers should have at least 78 training points. The 320-row and 10,000-row builds had no training warnings. |
 | 17b | Seed 17, 320 shuffled stable IDs, 768 dimensions, four lists. The serialized matrix equaled a separately initialized seeded rotation. Direct search on transformed coordinates matched raw worker IDs and squared scores. Build `3080017168-3744400471-104839235-215348162` returned identical scores, IDs and final distances after worker restart and explicit reopen. Reload took 44,397 µs. Changed rotation, truncated data, wrong training checksum, seed, dimension and foreign build were rejected. |
 | 17c | The shared loopback protocol preserves short lists and raw ranks. C++ maps unique rows and reranks candidates by Euclidean distance using the original vectors. IDs 101 and 42 returned distances 1 and 3. On the seeded fixture all four probes with 10 candidates reached 50% recall. Rescoring every row reached 100%. Invalid probes, candidate counts below k, unsupported metrics, filters, exclusions and replay failed explicitly. |
-| 17d | [Comparison](../../benchmark/ivfrabitq.py) and independent verification covered 8,700 measured searches. The table below includes every tested probe and shortlist setting. No compressed method met 95% mean recall@10. Keep existing defaults. |
-| 17e | [API](../../tests/ivfrabitq_api.py) and [Chrome](../../tests/ivfrabitq_browser.py) exercised the real worker. Collections used server capabilities and build IDs. Typed and stored queries, changing probes, four successful Compare rows, an incompatible build, disconnect, reopen and a stale write were checked. Missing Faiss left the native scan usable. The protocol regression also passed cancellation, late replies, duplicate IDs, invalid scores and concurrent write cases. |
+| 17d | [Comparison](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/benchmark/ivfrabitq.py) and independent verification covered 8,700 measured searches. The table below includes every tested probe and shortlist setting. No compressed method met 95% mean recall@10. Keep existing defaults. |
+| 17e | [API](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/ivfrabitq_api.py) and [Chrome](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/ivfrabitq_browser.py) exercised the real worker. Collections used server capabilities and build IDs. Typed and stored queries, changing probes, four successful Compare rows, an incompatible build, disconnect, reopen and a stale write were checked. Missing Faiss left the native scan usable. The protocol regression also passed cancellation, late replies, duplicate IDs, invalid scores and concurrent write cases. |
 
 ### Synthetic comparison
 
@@ -1339,10 +1380,10 @@ PRD Step 18 and plan tasks 18a–18e cover the native in-memory Euclidean graph.
 
 | Task | Verified behavior |
 | --- | --- |
-| 18a | [Robust pruning](../../vamana.h) merges current links and candidates, removing self and duplicates. V1 at 0 selected ID 42 at 1 first. At α = 1 it discarded ID 7 at 10 because 9 ≤ 10. At α = 1.2 it kept both because 10.8 > 10. Inclusive equality, empty input, existing links only, degree one and ascending ID ties passed. |
-| 18b | On the [five-point chain](../../tests/vamana_tests.cpp), query 1 with list size 1 expanded only 42. Size 5 expanded 42, 7, 101, 9, 5 in order and reached ID 5 at distance zero. Eight directed edges were examined, with five scores and no repeat expansions. Trace order matched the actual walk. |
+| 18a | [Robust pruning](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/vamana.h) merges current links and candidates, removing self and duplicates. V1 at 0 selected ID 42 at 1 first. At α = 1 it discarded ID 7 at 10 because 9 ≤ 10. At α = 1.2 it kept both because 10.8 > 10. Inclusive equality, empty input, existing links only, degree one and ascending ID ties passed. |
+| 18b | On the [five-point chain](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_tests.cpp), query 1 with list size 1 expanded only 42. Size 5 expanded 42, 7, 101, 9, 5 in order and reached ID 5 at distance zero. Eight directed edges were examined, with five scores and no repeat expansions. Trace order matched the actual walk. |
 | 18c | Seeded initial links and two shuffled passes use the nearest point to the centroid, expanded candidates and reverse links. Each pass checks degree, valid targets, duplicates, self links and reachability. With degree 1 and seed 42 the three-point fixture failed on pass 1 with missing ID 91. The previous ready graph stayed available. A build finishing after an edit was stale. |
-| 18d | [API](../../tests/vamana_api.py) and [Chrome](../../tests/vamana_browser.py) verified settings from the server, ordered hits, real edge events, early stopping, filters, exclusions, bounded replay and comparison. Seed 83 on IDs 10 through 70 by tens gave entry 40, degree 2, effective construction list 7 of 8, and 12 then 14 edges at α = 1 and 1.35. List size 1 expanded 40, 50, 60, 70 and size 7 expanded all seven with the same build ID. Deletion invalidated the graph and rebuilding excluded 70 from visits and hits. Reopening the pre-deletion snapshot restored its recipe, traversal and results with a fresh build ID. |
+| 18d | [API](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_api.py) and [Chrome](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_browser.py) verified settings from the server, ordered hits, real edge events, early stopping, filters, exclusions, bounded replay and comparison. Seed 83 on IDs 10 through 70 by tens gave entry 40, degree 2, effective construction list 7 of 8, and 12 then 14 edges at α = 1 and 1.35. List size 1 expanded 40, 50, 60, 70 and size 7 expanded all seven with the same build ID. Deletion invalidated the graph and rebuilding excluded 70 from visits and hits. Reopening the pre-deletion snapshot restored its recipe, traversal and results with a fresh build ID. |
 | 18e | Empty, singleton, tied centroid and clustered inputs passed. Repeated builds on this toolchain reproduced the entry point and every adjacency list. Query scores and recall used the independent [full-sort reference](../../benchmark/reference.h). Full traversal matched the exact ordered IDs on both smaller datasets. |
 
 ### Clustered Euclidean results

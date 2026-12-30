@@ -1185,7 +1185,7 @@ public:
     Result execute(const Query& q, bool compare) {
         if (q.k < 1 || q.k > maxK) throw std::invalid_argument("k must be between 1 and " + std::to_string(maxK));
         if (q.algo != "bruteforce" && q.algo != "kdtree" && q.algo != "hnsw" && q.algo != "ivfflat")
-            throw std::invalid_argument("Unknown algorithm");
+            throw std::invalid_argument("Unknown algorithm: "+q.algo);
         const auto dist = getDistFn(q.metric);
         if (q.algo == "ivfflat" && !IVFFlat::supports(q.metric))
             throw std::invalid_argument("IVF-Flat does not support Manhattan");

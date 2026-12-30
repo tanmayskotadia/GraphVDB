@@ -35,6 +35,15 @@ def pq_constraints():
 
 
 def fixtures(folder, binary):
+    retired = folder / "retired"
+    retired.mkdir()
+    for method in ("ivfrabitq", "vamana", "fixture", "cpu-custom"):
+        workload.save(retired / "settings.json", dict(manual=method))
+        for flags in (["--manual",method], ["--replay",retired]):
+            rejected = subprocess.run([sys.executable, ROOT / "benchmark/run.py", *flags],
+                                      capture_output=True, text=True)
+            assert rejected.returncode == 2 and method in rejected.stderr, rejected
+    print("PASS retired manual and saved benchmark methods rejected by name")
     data = dict(count=1000, metric="euclidean")
     saved = dict(nlist=8, probes=[1, 4, 8])
     assert benchmark.index_settings(saved, data, replay=True) == saved

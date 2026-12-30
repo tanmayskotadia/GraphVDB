@@ -18,9 +18,7 @@ from collection_browser import run_collections, run_overlay, run_sources
 from trace_browser import run_replay
 from filter_browser import demo_filters, collection_filters
 from snapshot_browser import run_snapshots
-from worker_browser import run_worker
 from ivfpq_browser import run_pq
-from vamana_browser import run_vamana
 from context_browser import run_context
 from grounded_browser import run_grounded
 
@@ -326,7 +324,6 @@ def run_page(browser, port, folder, static=None):
             run_collections(page, origin, folder)
             collection_filters(page,origin,folder)
             run_pq(page,origin,folder)
-            run_vamana(page,origin,folder)
             # Only seed the disposable local server. Hosted workspaces have a quota.
             snapshot = page.request.get(origin + "/items?versioned=1").json()
             limit = snapshot["hnswDefaults"]["autoBuildLimit"]
@@ -483,7 +480,6 @@ def main():
                 run_page(browser, port, folder)
             alternate_demo(browser,server,folder)
             run_snapshots(browser,server,folder)
-            run_worker(browser,server,folder)
             with fixture_server(fixture, True) as (port, model):
                 run_page(browser, port, folder, html)
                 assert not model.calls, "Unexpected provider request"

@@ -31,8 +31,14 @@ def run_collections(page, origin, folder):
     catalog=page.request.get(origin+"/collections").json()
     assert catalog["hnswDefaults"]==demo["hnswDefaults"]
     assert loc("#cMethod option").all_text_contents()==[catalog[k]["label"] for k in catalog["algorithms"]]
+    assert loc("#cMethod option").evaluate_all("options => options.map(o => o.value)") == catalog["algorithms"]
+    assert loc("#cWorker, #cCandidates, #cVamana, #cSearchList").count() == 0
     assert all(demo["demo"][k]["label"]==catalog[k]["label"] for k in demo["demo"]["algorithms"])
     create("demo2", 2)
+    # A browser-restored choice outside the live catalog must disappear on refresh.
+    loc("#cMethod").evaluate("s => s.add(new Option('Retired', 'obsolete', true, true))")
+    click("refreshCollections")
+    expect(loc("#cMethod option")).to_have_count(len(catalog["algorithms"]))
     expect(loc("#cMethod")).to_have_value(catalog["defaultAlgorithm"])
     first = loc("#collectionPicker").input_value()
     fill("cVectors", "1, 0\n3, 0\n5")

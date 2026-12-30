@@ -35,7 +35,7 @@ Built with [Llama 3.2](https://www.llama.com/llama3_2/license/) and [Nomic Embed
 ## Local version
 
 A fully working **Vector Database** built from scratch in C++ with a web UI.  
-Implements **HNSW**, **KD-Tree**, **Brute Force** and **IVF-Flat** search algorithms side-by-side, plus a **RAG pipeline** powered by a local LLM via Ollama.
+The demo compares **HNSW**, **KD-Tree**, **Brute Force** and **IVF-Flat**. Local collections also support experimental **IVF-PQ**. Numeric search runs without any model service. Document Q&A can use local Ollama.
 
 > Built as an educational project to show how production vector databases like Pinecone, Weaviate, and Chroma actually work under the hood.
 
@@ -45,11 +45,11 @@ Implements **HNSW**, **KD-Tree**, **Brute Force** and **IVF-Flat** search algori
 
 | Feature | Description |
 |---|---|
-| **4 search algorithms** | Compare Brute Force, KD-Tree, HNSW and IVF-Flat on the same query and inspect recall, misses and latency |
+| **Demo search** | Compare Brute Force, KD-Tree, HNSW and IVF-Flat on the same query and inspect recall, misses and latency |
 | **3 Distance Metrics** | Cosine distance, Euclidean distance, Manhattan distance |
 | **16D Demo Vectors** | 20 starter vectors across four categories, with deterministic keyword queries |
 | **2D PCA Scatter Plot** | Project the query and records onto the same axes and replay search decisions |
-| **Local collections** | Import numeric vectors, filter by category, save snapshots and experiment with Vamana or IVF-PQ |
+| **Local collections** | Import numeric vectors, filter by category, save snapshots and experiment with IVF-PQ |
 | **Real Document Embedding** | Paste any text → Ollama embeds it with `nomic-embed-text` (768D) |
 | **RAG Pipeline** | Search by meaning, keywords or both, optionally rerank on CPU and open cited passages |
 | **Full REST API** | CRUD endpoints: insert, delete, search, benchmark, hnsw-info |
@@ -320,7 +320,6 @@ python tests/phase05.py
 Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner compiles the engine tests, the normal server and a separate test server, uses disposable loopback ports and stops its own processes. The Phase 05 runner requires Python 3.10+ and checks seeded exports, M1 and M2, all three metrics, same-build replay, memory and manual selection. It recomputes the statistics from raw IDs and latencies. A failed build or check exits nonzero. The existing `db.exe` is never used.
 
 - `tests/vector_tests.cpp` exercises the engine without HTTP. It checks known neighbors, distances, ties, empty indexes, versioning, exclusions, stored-vector precision and deletion.
-- `tests/vamana_tests.cpp` checks pruning, traversal, reachability, repeatable builds and recall against an independent full scan. Run its executable with `--large` to include 10,000 clustered vectors. `tests/vamana_api.py` and `tests/vamana_browser.py` cover snapshots, stale graphs, filters, comparison and replay.
 - `tests/ivfpq_tests.cpp` checks the P1 and P2 fixtures, persisted models, all 256 byte values, filtered shortlists, stale versions and exhaustive rescoring against an independent full sort.
 - `tests/compact_tests.cpp` checks stable IDs, revision mismatches and damaged files. `tests/ivfpq_api.py` tests both modes across edits, restart, replay and failures. `tests/ivfpq_browser.py` checks the controls, comparison and build reuse in Chrome.
 - `tests/trace_tests.cpp` and `tests/trace_api.py` check T1, KD-Tree branch decisions, IVF probe recovery and benchmark isolation. The browser suite runs `tests/trace_browser.py` to check playback, truncation and invalidation on both pages.
@@ -398,18 +397,6 @@ Open **Collections** in the local header. Create a named collection with its dim
 1. Enter one vector per line, with comma-separated coordinates. Metadata and category apply to the whole batch. To replace or delete one record, select its ID under **Action**.
 2. Enter query coordinates or select a stored ID. Optionally choose a category and an **Exclude ID**. With a stored query, **Exclude this ID** temporarily overrides that choice and excludes the query itself. Brute Force works immediately. Select KD-Tree, HNSW or IVF-Flat and click **Build index** for the selected metric. Adjust the optional graph settings before building.
 3. Select **Search** for one method or **Compare all** for ordered results and recall. Missing and stale indexes appear alongside the methods that succeeded. Rebuild after a write. If another writer wins, review the latest revision and retained draft before choosing **Retry with latest revision**.
-
-#### Optional CPU worker
-
-The local C++ server runs on its own. For one-bit Euclidean search, start the [Faiss CPU IVF-RaBitQ worker](workers/ivfrabitq/README.md). For protocol tests, use the [CPU scan fixture](workers/fixture/README.md). No worker starts or installs automatically. Hosted sessions and the default HNSW demo keep their existing methods.
-
-When a worker port is configured, **Collections** shows the method's availability, supported metric, limits and last error. **Build index** exports the current vectors and IDs to a local directory. **Search** and **Compare all** use the selected build and display measured worker time, overhead and client time. A disconnected worker leaves native results available. Restart it on the same port and use **Refresh** and **Reopen**. Rebuild after a write.
-
-#### Try Vamana
-
-In a local collection, select **Euclidean**, choose **Vamana** and click **Build index**. Enable **Record search for replay** and run a search to follow the directed edges from the entry point. Increase **Query list size** and use **Compare all** to check recall against Brute Force on the same graph. The list holds at least `k` candidates. A search can expand more nodes than the list holds.
-
-This in-memory implementation follows the [Vamana construction and pruning algorithms](https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf). The entry point is the vector nearest the centroid. **Build settings** controls the outgoing degree, construction list size, second-pass pruning factor and seed. Each pass checks that every vector is reachable. If a build fails, inspect the missing IDs and try a larger degree. Rebuild after editing the collection.
 
 #### Try IVF-PQ
 
@@ -561,10 +548,10 @@ Include the last returned `instanceId` and `revision` at the top level of every 
 | `POST /vectors` | `records` is a nonempty array of objects containing `vector` and optional `id`, `category` and `metadata`. Returns `ids` in batch order. |
 | `PUT /vectors/{id}` | `record` contains the full replacement vector, category and metadata. The ID and insertion position stay fixed. |
 | `DELETE /vectors/{id}` | Retires the ID. A second delete at the new revision returns 404 without a write. |
-| `POST /indexes` | Supply `type`, `metric` and optionally `seed`. Choose `kdtree`, `hnsw` (optional `M` and `efConstruction`), `ivfflat`, `ivfpq` or `vamana`. Both IVF types require `nlist`. Euclidean IVF-PQ accepts `groups` and boolean `compact`. Euclidean Vamana accepts `R` (1–128), `constructionList` (1–4096) and `alpha` (at least 1). |
+| `POST /indexes` | Supply `type`, `metric` and optionally `seed`. Choose `kdtree`, `hnsw` (optional `M` and `efConstruction`), `ivfflat` or experimental `ivfpq`. Both IVF types require `nlist`. Euclidean IVF-PQ also accepts `groups` and boolean `compact`. |
 | `GET /indexes` | Lists build IDs, source versions, settings and states. Building, Ready, Stale and Failed are distinct. |
 | `POST /save` | Save the specified instance and revision. Returns current collection details including `savedRevision` and `unsaved`. |
-| `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. Vamana accepts `searchList` (1–4096) and reports `visitedIds`, `edgesExamined` and `stopReason`. Both IVF methods accept `nprobe`. IVF-PQ accepts `shortlist` of at least `k`. |
+| `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. Both IVF methods accept `nprobe`. IVF-PQ accepts `shortlist` of at least `k`. |
 | `POST /compare` | Replace the algorithm fields with an ordered `methods` array, for example `[{"algorithm":"bruteforce"},{"algorithm":"kdtree"}]`. Each method can include its search settings. |
 
 Use `GET /snapshots` to list saved handles, names, revisions and checksums. Send the selected `handle`, `checksum` and `"confirm":true` to `POST /snapshots/open`. When replacing a live collection, include its current `instanceId` and `revision`. Refresh on a conflict. The returned collection keeps its opaque collection ID and receives a fresh instance and new build IDs. The server accepts no filesystem paths from the page.
@@ -585,9 +572,24 @@ The [independent fixture](tests/snapshot_api.py) encodes little-endian unsigned 
 | Each active record | uint32 ID, uint64 insertion position, metadata, category, one float32 per dimension |
 | Index recipes | uint32 count, then each type and metric followed by six uint32 fields for M, construction breadth, seed, list count, IVF sampling limit and iteration limit |
 | Extra fields per `ivfpq` recipe | Three uint32 values immediately after the common fields for model format, group count and disk flag (0 or 1). Reopening retrains the codebooks and recreates any temporary files. |
-| Extra fields per `vamana` recipe | Two uint32 values for degree and construction list size, followed by the IEEE 754 float64 pruning factor. Reopening rebuilds the graph from the saved records and seed. |
 
 The snapshot includes ready and building recipes for the saved revision. Training uses the saved vectors and seed. Limits are 256 MiB per file, 1 MiB per text field, 1,000,000 records, 65,536 dimensions and 64 recipes. Exceeding a limit fails the operation and preserves the previous save.
+
+#### Opening older snapshots
+
+Keep an untouched backup. Open a copy in a separate snapshot directory. The reader validates the fixed 16-byte extension of an older Vamana recipe and skips those settings. The page shows the skipped names returned by `POST /snapshots/open` in `skippedIndexes`. Supported indexes rebuild from the original vectors. Opening leaves the file unchanged. Saving again writes only supported settings.
+
+Version 1 has no length field for an entire index recipe. If the reader encounters an unknown layout it rejects the file before replacing the active collection. To recover a valid older file, use the [record exporter](tools/export_records.cpp) with headers from the version that created it. For example, run these commands from the project root in PowerShell, using a separate checkout for the compatible version.
+
+```powershell
+$reader = Read-Host 'Compatible GraphVDB source directory'
+$copy = Read-Host 'Full path to the copy with its original .gvdb filename'
+$output = Read-Host 'New recovery directory'
+g++ -std=c++17 -I "$reader" tools/export_records.cpp -o export_records.exe
+if ($LASTEXITCODE -eq 0) { .\export_records.exe "$copy" "$output" }
+```
+
+The exporter creates a new snapshot without index settings and refuses to overwrite existing files. If the compatible reader also rejects the file, use a known good backup. After a successful export, start a fresh local server with `GRAPHVDB_SNAPSHOT_DIR` set to the recovery directory. Open the new snapshot and compare `GET /collections/{id}/vectors` against the compatible server's response. Verify IDs, positions, full coordinates, metadata, categories and `highestId`, including any deleted IDs above the largest live ID. Rebuild the indexes you need.
 
 #### Collection writes and index state
 
@@ -688,7 +690,6 @@ VectorDB/
 ├── collection_data.h ← Shared version and record types
 ├── collections.h   ← Versioned records, immutable builds and pinned queries
 ├── ivfpq.h         ← Residual codebooks, approximate scoring and exact rescoring
-├── vamana.h        ← Directed graph construction, robust pruning and bounded search
 ├── compact.h       ← Temporary originals and checked reads by ID
 ├── snapshots.h     ← Local snapshot validation, atomic save and index restoration
 ├── collection_api.h ← Local collection handlers and strict input validation

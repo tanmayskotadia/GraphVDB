@@ -1,2 +1,0 @@
-# CPython 3.12.5, standard library only. No third-party packages.
-# Start with -I -S to exclude user and global site packages.

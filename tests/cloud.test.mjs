@@ -50,5 +50,6 @@ test('production build contains only a public API URL and valid JavaScript', asy
   assert.ok(page.includes('const API = "https://example.onrender.com"'));
   assert.ok(!page.includes(process.env.INFERENCE_KEY));
   assert.ok(!page.includes('localhost:8080'));
+  assert.doesNotMatch(page, /vamana|ivfrabitq|cWorker|cCandidates|candidateCount|searchList|GRAPHVDB_WORKER_/i);
   new Script(page.split('<script>')[1].split('</script>')[0]);
 });

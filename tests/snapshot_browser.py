@@ -1,6 +1,7 @@
 """Use the real local snapshot UI across two independent server processes."""
 from playwright.sync_api import expect
 from phase00 import vector_server
+from snapshot_api import fixture, MIXED
 from trace_browser import playback
 
 
@@ -124,3 +125,20 @@ def run_snapshots(browser, server, folder):
         assert not errors,errors
         page.context.close()
     print("PASS manual save, late edit, cancel, confirmed replacement, restart, filtered KD-Tree and resave")
+
+    legacy=folder/"legacy"
+    legacy.mkdir()
+    handle="11-22-33-44"
+    sample=legacy/(handle+".gvdb")
+    data=fixture(handle,recipes=MIXED)
+    sample.write_bytes(data)
+    with vector_server(server,snapshot_dir=legacy) as port:
+        page=visit(port)
+        page.once("dialog",lambda dialog:dialog.accept())
+        page.locator("#openSnapshot").click()
+        expect(page.locator("#cStatus")).to_contain_text("Skipped unsupported index settings for vamana")
+        expect(page.locator("#cIndexes")).to_contain_text("KD-Tree")
+        expect(page.locator("#cIndexes")).not_to_contain_text("vamana")
+        assert sample.read_bytes()==data and not errors
+        page.context.close()
+    print("PASS legacy snapshot reports skipped settings and retains supported indexes")

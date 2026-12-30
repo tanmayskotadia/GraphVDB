@@ -40,7 +40,7 @@ inline bool validHandle(const std::string& id) {
 }
 
 // CRC-32/ISO-HDLC over the payload. All integers and IEEE float bits are little-endian.
-inline std::uint32_t updateCrc(std::uint32_t crc, const unsigned char* data, size_t size) {
+inline std::uint32_t checksum(const Bytes& bytes) {
     static const auto table=[]{
         std::array<std::uint32_t,256> t{};
         for (unsigned i=0;i<t.size();++i) {
@@ -50,12 +50,9 @@ inline std::uint32_t updateCrc(std::uint32_t crc, const unsigned char* data, siz
         }
         return t;
     }();
-    for (size_t i=0;i<size;++i) crc=(crc>>8)^table[(crc^data[i])&255];
-    return crc;
-}
-
-inline std::uint32_t checksum(const Bytes& bytes) {
-    return ~updateCrc(UINT32_MAX,bytes.data()+prefix,bytes.size()-prefix);
+    std::uint32_t crc=UINT32_MAX;
+    for (size_t i=prefix;i<bytes.size();++i) crc=(crc>>8)^table[(crc^bytes[i])&255];
+    return ~crc;
 }
 
 struct Writer {
@@ -125,19 +122,13 @@ inline Bytes encode(const Collection& c, const View& view, const std::vector<Bui
     require(recipes.size()<=maxRecipes,"Too many index recipes");
     w.u32(recipes.size());
     for (const auto& spec:recipes) {
+        require(isIndexType(spec.type),"Cannot save unsupported index");
         w.text(spec.type); w.text(spec.metric);
         w.u32(spec.settings.M); w.u32(spec.settings.efConstruction); w.u32(spec.settings.seed);
         w.u32(spec.nlist);
         w.u32(IVFFlat::sampleLimit); w.u32(IVFFlat::maxIterations);
         if (spec.type=="ivfpq") {
             w.u32(pq::Model::format); w.u32(spec.groups); w.u32(spec.compact);
-        } else if (spec.type=="vamana") {
-            w.u32(spec.vamana.degree);
-            w.u32(spec.vamana.constructionList);
-            std::uint64_t bits;
-            static_assert(sizeof(bits)==sizeof(double) && std::numeric_limits<double>::is_iec559);
-            std::memcpy(&bits,&spec.vamana.alpha,sizeof(bits));
-            w.u64(bits);
         }
     }
     w.put(8,w.bytes.size()-prefix);
@@ -148,6 +139,7 @@ inline Bytes encode(const Collection& c, const View& view, const std::vector<Bui
 struct Prepared {
     std::shared_ptr<Collection> collection;
     std::vector<BuildTask> tasks;
+    std::vector<std::string> skippedIndexes{};
 };
 
 inline Prepared decode(const Bytes& bytes, const std::string& handle) {
@@ -201,17 +193,25 @@ inline Prepared decode(const Bytes& bytes, const std::string& handle) {
         spec.nlist=int(r.u32());
         require(spec.nlist>0 && r.u32()==IVFFlat::sampleLimit && r.u32()==IVFFlat::maxIterations,
                 "Unsupported snapshot training settings");
+        // v1 has no recipe length. Only this retired layout has a known extension.
+        if (spec.type=="vamana") {
+            const auto degree=r.u32(), list=r.u32();
+            const auto bits=r.u64();
+            double alpha;
+            static_assert(sizeof(alpha)==sizeof(bits) && std::numeric_limits<double>::is_iec559);
+            std::memcpy(&alpha,&bits,sizeof(alpha));
+            require(spec.metric=="euclidean" && degree>=1 && degree<=128 && list>=1 && list<=4096 &&
+                    std::isfinite(alpha) && alpha>=1,"Invalid legacy graph settings");
+            out.skippedIndexes.push_back(spec.type);
+            continue;
+        }
+        require(isIndexType(spec.type),"Unknown index recipe length. Export records with a compatible build.");
         if (spec.type=="ivfpq") {
             require(r.u32()==pq::Model::format,"Unsupported codebook format");
             spec.groups=int(r.u32());
             auto compact=r.u32();
             require(compact<=1,"Invalid compact flag");
             spec.compact=compact!=0;
-        } else if (spec.type=="vamana") {
-            spec.vamana.degree=int(r.u32());
-            spec.vamana.constructionList=int(r.u32());
-            auto bits=r.u64();
-            std::memcpy(&spec.vamana.alpha,&bits,sizeof(bits));
         }
         for (const auto& task:out.tasks) require(!task.spec.matches(spec),"Duplicate index recipe");
         out.tasks.push_back(out.collection->beginBuild(*revision,spec));
@@ -332,8 +332,13 @@ public:
         return c;
     }
 
-    std::shared_ptr<Collection> open(Registry& registry,const std::string& handle,
-                                     std::uint32_t crc,const std::optional<Version>& expected) {
+    struct Opened {
+        std::shared_ptr<Collection> collection;
+        std::vector<std::string> skippedIndexes;
+    };
+
+    Opened open(Registry& registry,const std::string& handle,
+                std::uint32_t crc,const std::optional<Version>& expected) {
         std::lock_guard<std::mutex> lock(mutex);
         auto bytes=readFile(destination(handle));
         auto pending=decode(bytes,handle);
@@ -349,7 +354,7 @@ public:
             try { rebuilding=std::async(std::launch::async,rebuild); }
             catch (const std::system_error&) { rebuild(); }
         }
-        return c;
+        return {c,std::move(pending.skippedIndexes)};
     }
 };
 } // namespace collections::snapshots
