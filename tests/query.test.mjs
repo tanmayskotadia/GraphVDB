@@ -171,7 +171,9 @@ test('Context modes, templates, fallback and preview come from the active server
 test('Document controls and comparison labels use server capabilities and returned ranks',async()=>{
   const {run,element}=await page();
   run(`configureDemo({...demo,hnsw:{label:'Test graph'},documents:{...demo.documents,
-    retrievalModes:[{value:'hybrid',label:'Combined',usesDense:true},{value:'bm25',label:'Terms'},
+    retrievalModes:[{value:'hybrid',label:'Combined',usesDense:true,
+      lexicalMethods:[{value:'tfidf',label:'Word similarity'},{value:'bm25',label:'Terms'}]},
+      {value:'bm25',label:'Terms'},
       {value:'tfidf',label:'Word similarity'}],
     denseAlgorithms:['hnsw']}})`);
   assert.deepEqual(element('ragRetrieval').options.map(o=>o.text),['Combined','Terms','Word similarity']);
@@ -179,11 +181,20 @@ test('Document controls and comparison labels use server capabilities and return
   element('ragRetrieval').value='hybrid';
   run('showDocumentControls()');
   assert.equal(element('ragDense').hidden,false);
+  const lexical=element('ragLexical');
+  assert.equal(lexical.disabled,false);
+  assert.equal(lexical.value,'tfidf');
+  assert.deepEqual(lexical.options.map(o=>o.text),['Word similarity','Terms']);
+  lexical.value='bm25';
+  run('showDocumentControls()');
+  assert.equal(lexical.value,'bm25');
   assert.match(run(`documentReport({retrieval:'hybrid',denseAlgorithm:'hnsw',
     comparison:{bm25:[41,8]}}).textContent`),/Combined · Test graph\nTerms · #41, #8/);
   element('ragRetrieval').value='bm25';
   run('showDocumentControls()');
   assert.equal(element('ragDense').hidden,true);
+  assert.equal(lexical.disabled,true);
+  assert.equal(lexical.hidden,true);
   const label=run(`passageLabel({id:41,title:'New',distance:null,denseRank:null,
     bm25Rank:6,bm25Score:1.56789,matchedTerms:['v7'],rrfScore:null})`);
   assert.match(label,/#41 New\nTerms rank 6 · Score 1.5679 · v7/);

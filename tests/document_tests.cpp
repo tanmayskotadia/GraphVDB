@@ -107,19 +107,30 @@ void checkKeywords() {
     std::cout << "PASS K1 TF-IDF 1,2,3 scores " << hits[0].score << " " << hits[1].score
               << " " << hits[2].score << '\n';
     for (auto method : {KeywordMethod::BM25, tfidf}) {
-        // Inject the K2 dense ordering to check the existing ranker with
-        // either keyword list, independent of the API's hybrid defaults.
         const auto words = index.search("Bluebird room", all, 3, method);
-        const auto fused = rank({{0,3},{1,2},{2,1}}, words);
+        if (method == KeywordMethod::BM25) {
+            check(words.size() == 3 && words[0].id == 1 && words[1].id == 3 && words[2].id == 2 &&
+                  std::abs(words[0].score - 1.030081) < 1e-6 &&
+                  std::abs(words[1].score - 0.173828) < 1e-6 &&
+                  std::abs(words[2].score - 0.159657) < 1e-6, "K1 BM25 scores");
+        }
+        const auto fused = rank({{0,3},{1,2},{2,1}}, words, method);
         const std::vector<int> expected = method == tfidf ? std::vector<int>{1,3,2} : std::vector<int>{3,1,2};
         check(fused.size() == expected.size(), "K2 shortlist");
         for (size_t i = 0; i < fused.size(); ++i)
-            check(fused[i].id == expected[i], "K2 winner and ordering");
+            check(fused[i].id == expected[i] && fused[i].lexicalMethod == method &&
+                  fused[i].fusedRank == int(i+1), "K2 winner and ordering");
+        check(fused[0].rrfScore == 1.0/61 + 1.0/(method == tfidf ? 63 : 62) &&
+              fused[1].rrfScore == 1.0/61 + 1.0/63, "K2 unrounded scores");
+        auto missing = index.search("bluebird", {2,3}, 2, method);
+        auto denseOnly = rank({{0,3},{1,2}}, missing, method);
+        check(denseOnly.size() == 2 && denseOnly[0].id == 3 && denseOnly[1].id == 2 &&
+              !denseOnly[0].lexicalRank && denseOnly[0].rrfScore == 1.0/61, "K3 dense order");
         for (auto query : {"", "   ", "?!", "missing"})
             check(index.search(query, all, 3, method).empty(), "empty query");
         check(index.search("room", {}, 3, method).empty() &&
               index.search("room", all, 0, method).empty(), "empty results");
-        check(index.search("bluebird", {2,3}, 3, method).empty(), "hidden term");
+        check(missing.empty(), "hidden term");
         auto filtered = index.search("bluebird ROOM room", {2,3}, 2, method);
         index.insert(1, "room room room");
         auto changed = index.search("room", {2,3}, 2, method);
@@ -167,13 +178,18 @@ void checkFusion() {
     index.remove(2, b1.at(2));
     live.erase(2);
     check(fuse().front().id == 1, "B1 deletion");
-    auto b2 = rank({{0,1},{1,2}}, {{2,1,{}},{3,0.5,{}}});
-    check(b2.size() == 3 && b2[0].id == 2 && b2[1].id == 1 && b2[2].id == 3 &&
-          !b2[1].lexicalRank && !b2[2].denseRank, "B2 missing branches");
-    auto dup = rank({{0,1},{0,1},{1,2}}, {{2,1,{}},{2,1,{}},{3,0.5,{}}});
-    check(dup.size() == b2.size(), "B2 duplicate IDs");
-    for (size_t i = 0; i < dup.size(); ++i)
-        check(dup[i].id == b2[i].id && dup[i].rrfScore == b2[i].rrfScore, "duplicate contribution");
+    for (auto method : {KeywordMethod::BM25, KeywordMethod::Tfidf}) {
+        auto b2 = rank({{0,1},{1,2}}, {{2,1,{}},{3,0.5,{}}}, method);
+        check(b2.size() == 3 && b2[0].id == 2 && b2[1].id == 1 && b2[2].id == 3 &&
+              !b2[1].lexicalRank && !b2[2].denseRank, "B2 missing branches");
+        auto dup = rank({{0,1},{0,1},{1,2}}, {{2,1,{}},{2,1,{}},{3,0.5,{}}}, method);
+        check(dup.size() == b2.size(), "B2 duplicate IDs");
+        for (size_t i = 0; i < dup.size(); ++i)
+            check(dup[i].id == b2[i].id && dup[i].rrfScore == b2[i].rrfScore, "duplicate contribution");
+        auto filtered = rank({{0,1}}, {{3,0.5,{}}}, method);
+        check(filtered.size() == 2 && filtered[0].id == 1 && filtered[1].id == 3 &&
+              filtered[0].rrfScore == filtered[1].rrfScore, "B2 excluding ID 2");
+    }
     auto tie = rank({{0,7},{1,3}}, {{3,9,{}},{7,1,{}}});
     check(tie[0].id == 3 && tie[0].rrfScore == tie[1].rrfScore, "equal RRF by ID");
     check(rank({}, {}).empty() && rank({{0,7},{1,3}}, {})[0].id == 7, "empty branch");

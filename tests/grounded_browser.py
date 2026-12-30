@@ -165,6 +165,12 @@ def run_local_cpu(binary, channel, info):
             supported(result, doc["ids"][0], doc["documentId"], DOC["text"], DOC["text"])
             loc(".citation").press("Enter")
             expect(loc(".ctx-expand mark")).to_have_text(DOC["text"])
+            loc("#ragLexical").select_option("tfidf")
+            expect(loc(".citation")).to_have_count(0)
+            result = ask(ASK["question"])
+            assert result["lexicalMethod"] == "tfidf" and result["rerank"]["status"] == "applied"
+            supported(result, doc["ids"][0], doc["documentId"], DOC["text"], DOC["text"])
+            expect(loc(".ctx-chip")).to_contain_text("TF-IDF rank 1")
             unsupported(ask(TIME))
             expect(loc("#chatHistory")).to_contain_text("Insufficient evidence")
             expect(loc(".citation")).to_have_count(0)

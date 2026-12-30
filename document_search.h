@@ -154,6 +154,7 @@ struct PairScore {
 
 struct Hit {
     int id = 0;
+    KeywordMethod lexicalMethod = KeywordMethod::BM25;
     int denseRank = 0, lexicalRank = 0, fusedRank = 0;
     Score distance = 0;
     double lexicalScore = 0, rrfScore = 0;
@@ -163,7 +164,8 @@ struct Hit {
 
 // A single list keeps its order. With two lists, each distinct ID contributes
 // once per branch. Leave the entire shortlist available until final selection.
-inline std::vector<Hit> rank(const std::vector<Neighbor>& dense, const std::vector<LexicalHit>& lexical) {
+inline std::vector<Hit> rank(const std::vector<Neighbor>& dense, const std::vector<LexicalHit>& lexical,
+                             KeywordMethod method = KeywordMethod::BM25) {
     std::map<int, Hit> byId;
     int denseRank = 0, lexicalRank = 0;
     for (const auto& [distance, id] : dense) {
@@ -184,7 +186,10 @@ inline std::vector<Hit> rank(const std::vector<Neighbor>& dense, const std::vect
         hit.rrfScore += 1.0 / (60 + lexicalRank);
     }
     std::vector<Hit> hits;
-    for (auto& [id, hit] : byId) hits.push_back(std::move(hit));
+    for (auto& [id, hit] : byId) {
+        hit.lexicalMethod = method;
+        hits.push_back(std::move(hit));
+    }
     std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) {
         return a.rrfScore != b.rrfScore ? a.rrfScore > b.rrfScore : a.id < b.id;
     });

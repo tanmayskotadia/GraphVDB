@@ -761,15 +761,15 @@ struct DocItem {
         row["denseScore"] = hit.denseRank ? Json(hit.distance) : Json(nullptr);
         if (mode.empty()) return row;
         row["rank"] = rank;
-        const bool tfidf = mode == "tfidf";
+        const bool tfidf = hit.lexicalMethod == retrieval::KeywordMethod::Tfidf;
         row["bm25Rank"] = !tfidf && hit.lexicalRank ? Json(hit.lexicalRank) : Json(nullptr);
         row["bm25Score"] = !tfidf && hit.lexicalRank ? Json(hit.lexicalScore) : Json(nullptr);
         row["tfidfRank"] = tfidf && hit.lexicalRank ? Json(hit.lexicalRank) : Json(nullptr);
         row["tfidfScore"] = tfidf && hit.lexicalRank ? Json(hit.lexicalScore) : Json(nullptr);
         row["matchedTerms"] = hit.matchedTerms;
         row["rrfScore"] = mode == "hybrid" ? Json(hit.rrfScore) : Json(nullptr);
+        if (mode == "hybrid") row["fusedRank"] = hit.fusedRank;
         if (hit.pair) {
-            row["fusedRank"] = hit.fusedRank;
             row["rerankScore"] = hit.pair->score;
             row["rerankTokens"] = hit.pair->tokens;
             row["rerankTruncated"] = hit.pair->truncated;
@@ -1426,7 +1426,10 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             demo["coordinateLimit"] = VectorDB::coordinateLimit;
             demo["defaultAlgorithm"] = query.algo;
             demo["defaultMetric"] = query.metric;
-            Json hybrid = {{"value","hybrid"},{"label","Hybrid"},{"usesDense",true}};
+            const Json bm25 = {{"value","bm25"},{"label","BM25"}};
+            const Json tfidf = {{"value","tfidf"},{"label","TF-IDF"}};
+            Json hybrid = {{"value","hybrid"},{"label","Hybrid"},{"usesDense",true},
+                           {"lexicalMethods",Json::array({bm25,tfidf})}};
             if (canRerank) hybrid["rerankModes"] = Json::array({
                 {{"value","off"},{"label","Reranking off"}},
                 {{"value","prefer"},{"label","Prefer reranking"}},
@@ -1437,9 +1440,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                                  {"retrievalModes", Json::array({
                                      {{"value",""},{"label","Semantic (classic)"}},
                                      {{"value","dense"},{"label","Dense"},{"usesDense",true}},
-                                     {{"value","bm25"},{"label","BM25"}},
-                                     {{"value","tfidf"},{"label","TF-IDF"}},
-                                     hybrid
+                                     bm25, tfidf, hybrid
                                  })},
                                  {"denseAlgorithms",{"bruteforce","hnsw","ivfflat"}},
                                  {"defaultK",docDefaultK},{"maxK",docMaxK}};
@@ -1663,13 +1664,19 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         const bool grounded = ask && stringField(body,"answerMode") == "grounded";
         // Filter/version-only requests already existed before the new ranking modes.
         const bool enhanced = body.contains("answerMode") || body.contains("rerank") ||
-                              body.contains("retrieval") || body.contains("denseAlgorithm") ||
-                              body.contains("nprobe") || body.contains("buildId");
+                              body.contains("retrieval") || body.contains("lexicalMethod") ||
+                              body.contains("denseAlgorithm") || body.contains("nprobe") || body.contains("buildId");
         const bool details = enhanced || body.contains("filter") ||
                              body.contains("instanceId") || body.contains("revision");
         const auto mode = body.contains("retrieval") ? stringField(body, "retrieval") : "dense";
-        const bool useDense = mode == "dense" || mode == "hybrid";
-        const bool useKeywords = mode == "bm25" || mode == "tfidf" || mode == "hybrid";
+        const bool hybrid = mode == "hybrid";
+        const bool useDense = mode == "dense" || hybrid;
+        if (!hybrid && body.contains("lexicalMethod"))
+            return docError(res, 400, "lexicalMethod requires hybrid retrieval.");
+        const auto lexicalMethod = body.contains("lexicalMethod") ? stringField(body, "lexicalMethod")
+                                                                  : (hybrid ? "bm25" : mode);
+        const bool useKeywords = lexicalMethod == "bm25" || lexicalMethod == "tfidf";
+        const auto scorer = lexicalMethod == "tfidf" ? retrieval::KeywordMethod::Tfidf : retrieval::KeywordMethod::BM25;
         const auto rerank = body.contains("rerank") ? stringField(body, "rerank") : "off";
         const auto question = stringField(body, "question");
         const int k = documentK(body);
@@ -1677,10 +1684,10 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         if ((question.empty() && !(keywordSearch && body.contains("question") && body.at("question").is_string())) ||
             question.size() > 2000 || (ask && enhanced && contextual::trim(question).empty()))
             return docError(res, details ? 400 : 200, "need question");
-        if ((!useDense && !useKeywords) ||
+        if ((mode != "dense" && !useKeywords) ||
             (!useDense && (body.contains("denseAlgorithm") || body.contains("buildId") || body.contains("nprobe"))) ||
             (body.contains("answerMode") && !grounded && (!ask || body.at("answerMode") != "general")) ||
-            (rerank != "off" && (mode != "hybrid" || (rerank != "prefer" && rerank != "require"))) ||
+            (rerank != "off" && (!hybrid || (rerank != "prefer" && rerank != "require"))) ||
             (details && body.contains("k") && (!body.at("k").is_number_integer() || body.at("k") != k)))
             return docError(res, 400, "Invalid retrieval options.");
 
@@ -1744,10 +1751,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                 return docError(res, 503, e.what());
             }
         }
-        if (useKeywords) {
-            const auto scorer = mode == "tfidf" ? retrieval::KeywordMethod::Tfidf : retrieval::KeywordMethod::BM25;
-            lexical = view->keywords.search(question, ids, depth, scorer);
-        }
+        if (useKeywords) lexical = view->keywords.search(question, ids, depth, scorer);
         if (details && useDense && !empty) result["denseAlgorithm"] = method;
         if (enhanced) {
             result["retrieval"] = mode;
@@ -1762,12 +1766,13 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
                     result["warnings"].push_back("The vector index returned fewer candidates than requested.");
             }
             if (useKeywords) result["tokenizer"] = retrieval::tokenizerVersion;
-            if (mode == "hybrid") {
-                Json branches = {{"dense",Json::array()}, {"bm25",Json::array()}};
+            if (hybrid) {
+                result["lexicalMethod"] = lexicalMethod;
+                Json branches = {{"dense",Json::array()}, {lexicalMethod,Json::array()}};
                 for (size_t i = 0; i < size_t(k) && i < dense.size(); ++i)
                     branches["dense"].push_back(dense[i].second);
                 for (size_t i = 0; i < size_t(k) && i < lexical.size(); ++i)
-                    branches["bm25"].push_back(lexical[i].id);
+                    branches[lexicalMethod].push_back(lexical[i].id);
                 result["comparison"] = std::move(branches);
             }
             if (ask) {
@@ -1776,7 +1781,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
             }
         }
 
-        auto hits = retrieval::rank(dense, lexical);
+        auto hits = retrieval::rank(dense, lexical, scorer);
         if (rerank != "off" && !hits.empty()) {
             const auto start = std::chrono::steady_clock::now();
             retrieval::PairBatch batch;
@@ -1819,10 +1824,10 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         for (const auto& hit : hits) {
             const auto& item = *view->store.at(hit.id);
             auto row = item.context(hit, result["contexts"].size()+1, details, enhanced ? mode : "");
-            if (mode == "hybrid" && !hit.denseRank)
+            if (hybrid && !hit.denseRank)
                 row["reason"] = "Outside the dense candidate list.";
-            if (mode == "hybrid" && !hit.lexicalRank)
-                row["reason"] = lexical.size() < depth ? "No matching terms." : "Outside the BM25 candidate list.";
+            if (hybrid && !hit.lexicalRank)
+                row["reason"] = lexical.size() < depth ? "No matching terms." : "Outside the keyword candidate list.";
             if (grounded) row["text"] = item.original();
             else if (ask) {
                 const auto evidence = item.passage.context.mode == "none" ? item.passage.text : item.original();

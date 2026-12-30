@@ -528,6 +528,7 @@ summary:hover { color:var(--text); }
             <select id="ragRetrieval" aria-label="Retrieval mode" hidden></select>
             <select id="ragDense" aria-label="Vector index" hidden></select>
           </div>
+          <select id="ragLexical" aria-label="Keyword method" hidden disabled></select>
           <select id="ragRerank" aria-label="Passage reranking" hidden></select>
           <div id="ragIndex" hidden>
             <label>Lists<input id="ragLists" type="number" min="1"></label>
@@ -740,6 +741,12 @@ function switchTab(name) {
 }
 
 // ════════════════════════════════════════════════════════════
+function documentOptions(id,choices) {
+  const select=el(id), previous=select.value;
+  select.replaceChildren(...(choices || []).map(m=>new Option(m.label,m.value)));
+  if (choices?.length) select.value=choices.find(m=>m.value===previous)?.value ?? choices[0].value;
+}
+
 function configureDemo(config) {
   const encoder=config?.encoder;
   if (!encoder || !Number.isInteger(config.dimension) ||
@@ -814,21 +821,17 @@ function configureDemo(config) {
   addLegend('Document previews',overlayColor,'documentKey');
   addLegend('Query','transparent','queryKey');
   const doc=config.documents;
-  for (const [id,choices] of [['contextMode',doc.contextModes],['contextTemplate',doc.contextTemplates],
-                               ['ragAnswer',doc.answerModes]]) {
-    const select=el(id), selected=select.value;
-    select.replaceChildren(...(choices || []).map(m=>new Option(m.label,m.value)));
-    if (choices?.length) select.value=choices.find(m=>m.value===selected)?.value ?? choices[0].value;
-  }
+  documentOptions('contextMode',doc.contextModes);
+  documentOptions('contextTemplate',doc.contextTemplates);
+  documentOptions('ragAnswer',doc.answerModes);
   el('ragAnswer').hidden=!doc.answerModes?.length;
   el('contextOptions').hidden=!doc.contextModes?.length;
   el('reindexRow').hidden=!doc.canReindex || !documents.length;
   showContextOptions();
   const mode=el('ragRetrieval'), dense=el('ragDense');
-  const previousMode=mode.value, previousIndex=dense.value;
+  const previousIndex=dense.value;
   mode.hidden=!doc.retrievalModes?.length;
-  mode.replaceChildren(...(doc.retrievalModes || []).map(m=>new Option(m.label,m.value)));
-  if (doc.retrievalModes?.some(m=>m.value===previousMode)) mode.value=previousMode;
+  documentOptions('ragRetrieval',doc.retrievalModes);
   dense.replaceChildren(new Option('Auto index',''),
     ...(doc.denseAlgorithms || []).map(name=>new Option(methodName(config,name),name)));
   if (doc.denseAlgorithms?.includes(previousIndex)) dense.value=previousIndex;
@@ -2150,11 +2153,10 @@ function showDocumentControls() {
   const mode=demo?.documents.retrievalModes?.find(m=>m.value===el('ragRetrieval').value);
   const dense=el('ragDense');
   dense.hidden=!mode?.usesDense;
-  const rerank=el('ragRerank'), previous=rerank.value;
-  const choices=mode?.rerankModes || [];
-  rerank.hidden=!choices.length;
-  rerank.replaceChildren(...choices.map(m=>new Option(m.label,m.value)));
-  if (choices.some(m=>m.value===previous)) rerank.value=previous;
+  for (const [id,choices] of [['ragLexical',mode?.lexicalMethods],['ragRerank',mode?.rerankModes]]) {
+    documentOptions(id,choices);
+    el(id).hidden=el(id).disabled=!choices?.length;
+  }
   el('docSearchBtn').textContent=mode?.value ? 'Search' : 'Semantic search';
   const showIndex=!dense.hidden && dense.value==='ivfflat';
   el('ragIndex').hidden=el('ragIndexStatus').hidden=!showIndex;
@@ -2184,7 +2186,7 @@ el('ragBuild').onclick=async()=>{
   }
 };
 
-for (const id of ['ragAnswer','ragCategory','ragK','ragRetrieval','ragDense','ragRerank','ragLists','ragProbes','ragQuestion']) {
+for (const id of ['ragAnswer','ragCategory','ragK','ragRetrieval','ragDense','ragLexical','ragRerank','ragLists','ragProbes','ragQuestion']) {
   const control=el(id);
   control.addEventListener(control.tagName==='SELECT' ? 'change' : 'input',()=>{
     clearDocResults();
@@ -2213,12 +2215,12 @@ function documentReport(data) {
   return report;
 }
 
-function passageLabel(match) {
+function passageLabel(match, lexicalMethod) {
   const lines=[(match.rank ? match.rank+'. ' : '')+'#'+match.id+' '+match.title];
   if (Number.isFinite(match.distance))
     lines.push('Dense rank '+match.denseRank+' · Distance '+match.distance.toFixed(3));
   for (const mode of demo?.documents.retrievalModes || []) {
-    if (!mode.value || mode.usesDense) continue;
+    if (!mode.value || mode.usesDense || (lexicalMethod && mode.value!==lexicalMethod)) continue;
     const score=match[mode.value+'Score'];
     if (Number.isFinite(score))
       lines.push(mode.label+' rank '+match[mode.value+'Rank']+' · Score '+score.toFixed(4)+' · '+match.matchedTerms.join(', '));
@@ -2304,6 +2306,7 @@ async function askAI(ask=true) {
   // Older servers advertised the mode before adding capability flags.
   const grounded=ask && (mode?.requiresCitation ?? mode?.value==='grounded');
   if (grounded) options.answerMode=mode.value;
+  if (!el('ragLexical').disabled) options.lexicalMethod=el('ragLexical').value;
   if (!el('ragRerank').hidden) options.rerank=el('ragRerank').value;
   if (denseAlgorithm==='ivfflat') {
     if (!docIndex?.ready || Number(el('ragLists').value)!==docIndex.nlist) {
@@ -2329,6 +2332,7 @@ async function askAI(ask=true) {
     if (request!==docRequest) return;
     if (data.instanceId!==docVersion.instanceId || data.revision!==docVersion.revision ||
         (retrieval && data.retrieval!==retrieval) ||
+        (options.lexicalMethod && data.lexicalMethod!==options.lexicalMethod) ||
         (options.buildId && data.eligibleCount && data.buildId!==options.buildId) ||
         !Array.isArray(data.contexts) || (ask && typeof data.answer!=='string') ||
         data.contexts.some(c=>!documents.some(doc=>doc.id===c.id && doc.documentId===c.documentId)))
@@ -2369,7 +2373,7 @@ async function askAI(ask=true) {
     for (const match of data.contexts) {
       const button=document.createElement('button');
       button.className='ctx-chip';
-      button.textContent=passageLabel(match);
+      button.textContent=passageLabel(match,data.lexicalMethod);
       const source=document.createElement('div');
       source.className='ctx-expand';
       source.hidden=true;

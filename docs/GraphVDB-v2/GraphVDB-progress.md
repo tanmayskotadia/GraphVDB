@@ -1,8 +1,48 @@
 # GraphVDB implementation tracker
 
+## Version 3 hybrid search
+
+**v3/18a–18e and R4 passed on Windows on 30 December 2026.** Next is **v3/19a**. The 05b and v3/16f prerequisites passed. Start by checking that repeated seeds reproduce query fingerprints, insertion order and exact reference IDs, with separate tuning and evaluation sets.
+
+The starting commit was `0fdd92b6444e00296a41728a1a89d0bb71f6b946`. The tested source and test tree before this tracker edit was `f28dce4ea0d5ff2d9fcd9522da001ec52bccaff6`. Local evidence is in `build/evidence/hybrid-methods/`. The planning and interview files remain untracked.
+
+| Task | Depends on | Verified behavior |
+| --- | --- | --- |
+| v3/18a | v3/17e, 12a–12e | The [shared handler](../../main.cpp) returns identical hybrid results for omitted and explicit BM25. Both routes reject unknown, empty and non-string methods and any `lexicalMethod` outside hybrid with HTTP 400 before inference. Classic requests retain their response shape. |
+| v3/18b | v3/18a | Both lists use one live, filtered revision and up to `min(N, max(20, 3k))` candidates. Search and Ask each embedded once per nonempty hybrid request. Keyword search made zero model calls. A stale IVF build returned 409 before embedding. |
+| v3/18c | v3/18b | [Native checks](../../tests/document_tests.cpp) and [HTTP checks](../../tests/hybrid_api.py) verified the two K2 orders below. B2 combined [1, 2] and [2, 3] into [2, 1, 3] with both methods. Excluding ID 2 gave [1, 3]. Duplicate IDs received one contribution per list. Missing branch ranks and scores were null. |
+| v3/18d | v3/18c | Search and Ask agreed on source IDs, ranks, terms, scores and revision. With TF-IDF, reranking moved the fifth fused hit to first at k = 1. Missing scores preserved the full prior order in prefer mode. [Grounded answers](../../tests/grounded_api.py) returned 409 on deletion during review, with no stale citation. |
+| v3/18e | v3/18d | The [page](../../index.html) uses server choices in default-first order. [Chrome](../../tests/keyword_browser.py) verified both routes and both methods on local and static pages. Switching methods cleared old results. Ranks, matched terms, RRF, missing contributions and the original source were checked. |
+
+### Ranking evidence
+
+K1 and K2 used “Bluebird room” against “bluebird room”, “room” and “room room”. The loopback fixture supplied dense order 3, 2, 1 with reranking off. Both routes matched the expected results. Scores agreed with the [independent scan](../../tests/keyword_api.py) within 0.000001.
+
+| Method | Scores in ID order | Keyword order | Hybrid k = 3 | Hybrid k = 1 |
+| --- | --- | --- | --- | --- |
+| BM25 | 1.030081, 0.159657, 0.173828 | 1, 3, 2 | 3, 1, 2 | 3 |
+| TF-IDF | 1.000000, 0.508542, 0.508542 | 1, 2, 3 | 1, 3, 2 | 1 |
+
+K3 kept dense order 3, 2 for “bluebird” after filtering out ID 1 and again after deleting it. Neither keyword branch matched and no citations were returned. K4 found no cross-session hits and equal keyword scores for “room” and “room room”. In K5 both keyword searches stayed available during an embedding outage. Both hybrid routes returned 503 without partial results.
+
+### Verification and recovery
+
+Windows, GCC 16.1.0, Python 3.12.5, Chrome 159.0.8154.113 and Node 24.14.1. The fresh server and fixture are in `build/evidence/phase00-y6z7afap/`. No new dependencies or data migration. Linux and Docker were unavailable locally. Hosted-style checks used loopback doubles.
+
+| Run | Result and evidence |
+| --- | --- |
+| Previous native and hybrid API suites | Exit 0 in `baseline.log`. Windows initially blocked loopback in the sandbox. |
+| `python -X utf8 -u tests/phase00.py` | `offline.log` covers the fresh C++ build, 104 vector checks, 798 vector API checks, snapshots, filters, reranking and 444 hosted-style plus 201 local legacy document checks. The run stopped with exit 1 when the new B2 fixture requested a legacy insert response without a revision. The fixture now requests details. |
+| `python -X utf8 -u tests/<suite>.py <rag_server.exe>` | Resumed with the same binaries. All remaining suites exited 0 in `documents.log` for hybrid, keyword, context and grounded APIs plus `grounded_hosted.py` without a binary argument. Final hybrid and grounded reruns exited 0 in `final-api.log`. The hybrid suite recorded 911 checks over 362 requests. |
+| `python -X utf8 -u tests/phase01.py --channel chrome` | Exit 0 in `browser.log`, screenshots in `../phase01-browser-k1uw3m9w/`. The expanded selector tests passed separately on both builds in `selector.log` with `hybrid-*-local.png` and `hybrid-*-static.png`. |
+| `npm.cmd test`, `npm.cmd run build`, `python -X utf8 -u tests/phase05.py` | All exited 0. See `npm.log` for 21 passes, `static.log` for the build and `metrics.log` for 22,800 numeric samples. Only the API origin differed in the static page. |
+| Real CPU runs against `graphvdb.exe` | `hybrid_cpu.py`, `context_cpu.py`, `reranker_cpu.py`, `reranker_eval.py`, `grounded_cpu.py` and `grounded_browser.py` exited 0. See the corresponding logs. Both hybrid choices found Bluebird 47 on all three dense indexes. Chrome verified the original citation with local Ollama and the CPU cross-encoder. |
+
+The refreshed `db.exe` matches the tested server with SHA-256 prefix `B88E1C1D2CDE6895`. The launcher smoke test and 71 focused API requests passed in `launcher-final.log` after accounting for Windows text-mode line endings. To restore the prior local launcher, stop the server and copy back `previous-db.exe` from the evidence directory. Restarting clears in-memory documents.
+
 ## Version 3 keyword search
 
-**v3/17a–17e passed on Windows.** Next is **v3/18a**. Start by verifying that a hybrid request without `lexicalMethod` keeps BM25. The existing hybrid regression checks passed. Selecting a keyword method for hybrid requests is still pending.
+**v3/17a–17e passed on Windows.** The existing hybrid regression checks passed before the method selector was added.
 
 The version 3 implementation started from `d0c94a1091a3be10c8938f077b6c4094c15d05d2` after v3/16f passed. The tracked tree was clean. Planning and interview files stayed untracked. The source and test tree before this tracker update is `e5d5bca02cdac050e295f549e489adf4ab564f93`. Local logs are under `build/evidence/keywords/`.
 

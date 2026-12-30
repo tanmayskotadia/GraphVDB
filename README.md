@@ -257,7 +257,7 @@ With the worker configured, choose **Hybrid** in Ask AI to see the reranking opt
 
 The worker scores the first eight fused candidates at most, in batches of four. GraphVDB orders them by descending model score, then earlier fused rank and lower ID, before taking the top k. Empty candidate sets skip scoring. Restart GraphVDB without the two environment variables to disconnect the worker.
 
-On success, the response's `rerank` object reports `status: "applied"`, model ID, revision, device, token limit, pair and batch counts, total scoring time (`elapsedMs`) and worker time (`workerMs`). Each scored context keeps its original branch ranks and adds `fusedRank` for comparison with its final `rank`. The raw `rerankScore` is a model-specific logit. A preferred fallback has `status: "fallback"` and omits scores and model identity.
+On success, the response's `rerank` object reports `status: "applied"`, model ID, revision, device, token limit, pair and batch counts, total scoring time (`elapsedMs`) and worker time (`workerMs`). Each scored context keeps its original branch ranks and `fusedRank` for comparison with its final `rank`. The raw `rerankScore` is a model-specific logit. A preferred fallback has `status: "fallback"` and omits scores and model identity.
 
 Each scored context includes `rerankTokens` (including special tokens, excluding padding) and `rerankTruncated`. The worker keeps the full question and shortens only the second input, which contains the source title and original passage. Ask AI still receives the complete source slice. All batches share one deadline. Scoring fails if the question leaves no room for the second input, the worker request exceeds 128 KiB, or the deadline expires.
 
@@ -454,7 +454,7 @@ For more control, choose a retrieval mode, then click **Search** or **Ask AI**.
 | Dense | The actual vector index, rank and cosine distance. The classic distance cutoff is off. |
 | BM25 | Matching terms, rank and a score that accounts for passage length and gives diminishing weight to repetitions. |
 | TF-IDF | Matching terms, rank and cosine similarity between the weighted query and passage. Higher scores indicate a closer match. |
-| Hybrid | The top IDs from dense search and BM25, plus a merged list. Each passage shows the contributing ranks, reciprocal rank fusion (RRF) score and any missing contribution. |
+| Hybrid | Choose BM25 (default) or TF-IDF to combine with dense search. Each passage shows the contributing ranks, matched terms, reciprocal rank fusion (RRF) score and any missing contribution. |
 
 BM25 and TF-IDF can search indexed text while the embedding service is offline. Ask AI still needs a generator. Changing the selection or deleting a passage clears the results. Search again to rank the remaining passages.
 
@@ -641,14 +641,15 @@ Send `filter` with `/doc/search` or `/doc/ask` to get detailed results. For exam
 Both routes accept the same search options.
 
 ```json
-{"question":"Where are planning meetings held?","retrieval":"hybrid","denseAlgorithm":"bruteforce","k":3}
+{"question":"Where are planning meetings held?","retrieval":"hybrid","lexicalMethod":"tfidf","denseAlgorithm":"bruteforce","k":3}
 ```
 
 - Set `retrieval` to `dense`, `bm25`, `tfidf` or `hybrid`. Specifying only `denseAlgorithm` selects enhanced dense search. Omitting the new options keeps the classic routing, cutoff and response format. Enhanced requests require an integer `k` from 1 to 5 and default to 3.
 - For dense and hybrid requests, set `denseAlgorithm` to `bruteforce`, `hnsw` or `ivfflat`. Automatic routing uses Brute Force below ten live chunks and HNSW otherwise. BM25 and TF-IDF reject `denseAlgorithm`, `buildId` and `nprobe`. The detailed list reports IVF-Flat readiness, list count, default probes and `buildId`. Pass the returned build ID to pin a build and choose `nprobe` from 1 through `nlist`. Invalid combinations return 400, unavailable or stale builds return 409, and provider failures return 503.
 - Both keyword methods split on non-ASCII-alphanumeric characters, lowercase ASCII letters and count each query term once. Only eligible live chunks contribute to the statistics. Equal scores favor the lower chunk ID. Unmatched queries return no keyword hits.
 - TF-IDF uses `1 + ln((N + 1) / (df + 1))` for each known query term, where N counts eligible chunks and df counts those containing the term. Passage weights multiply this value by the term count. Cosine normalization includes every term in the passage.
-- Hybrid takes up to `min(eligibleCount, max(20, 3*k))` candidates per branch, sums `1/(60+rank)` once per branch per chunk and breaks ties by ascending chunk ID before returning the top k.
+- Only hybrid requests accept `lexicalMethod`. Use `bm25` (default) or `tfidf` on either route. Other values and combinations return 400. The hybrid entry in `demo.documents.retrievalModes` advertises `lexicalMethods` in default-first order.
+- Hybrid embeds the question once and takes up to `min(eligibleCount, max(20, 3*k))` candidates per branch from the same filtered revision. It sums `1/(60+rank)` once per branch per chunk and breaks ties by ascending chunk ID. The response echoes `lexicalMethod`, uses it alongside `dense` in `comparison` and keeps each passage's `fusedRank` even when reranking is off. An empty keyword list preserves dense order.
 - Enhanced contexts include `rank`, `denseRank`, `denseScore` (unrounded distance), `bm25Rank`, `bm25Score`, `tfidfRank`, `tfidfScore`, `matchedTerms` and `rrfScore`. Missing ranks and scores are null, as is `distance` on a keyword-only hit. Hybrid returns each branch's top IDs in `comparison`. A successful branch can have zero matches. A failed branch fails the request.
 
 #### Answers from documents

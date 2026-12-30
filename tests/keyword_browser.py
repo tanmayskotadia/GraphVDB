@@ -26,6 +26,7 @@ def run_keywords(browser, binary, folder, static=None):
 
         page.route("**/*", handle)
         mode, question = loc("#ragRetrieval"), loc("#ragQuestion")
+        lexical = loc("#ragLexical")
         chips, report = loc(".ctx-chip"), loc(".rag-report")
 
         def submit(method, texts, words=QUESTION, ask=False):
@@ -34,12 +35,14 @@ def run_keywords(browser, binary, folder, static=None):
             expect(chips).to_have_count(0)
             expect(report).to_have_count(0)
             expect(loc("#ragDense")).to_be_hidden()
+            expect(lexical).to_be_hidden()
+            expect(lexical).to_be_disabled()
             expect(loc("#ragRerank")).to_be_hidden()
             with page.expect_response(origin + ("/doc/ask" if ask else "/doc/search")) as response:
                 loc("#askBtn" if ask else "#docSearchBtn").click()
             expect(loc("#docSearchBtn")).to_be_enabled()
             body, data = response.value.request.post_data_json, response.value.json()
-            assert body["retrieval"] == method and not {"denseAlgorithm", "buildId", "nprobe", "rerank"} & body.keys()
+            assert body["retrieval"] == method and not {"lexicalMethod", "denseAlgorithm", "buildId", "nprobe", "rerank"} & body.keys()
             verify(data, texts, body)
             name = mode.locator("option:checked").inner_text()
             expect(report).to_have_text(name)
@@ -58,6 +61,7 @@ def run_keywords(browser, binary, folder, static=None):
             page.goto(origin)
             loc("#docsTab").click()
             texts = {}
+            model.vectors.update(dict(zip(K1, [[-1, 0], [0, 1], [1, 0]])))
             for i, text in enumerate(K1):
                 loc("#docTitle").fill("Note")
                 loc("#docCategory").fill("one" if i == 0 else "other")
@@ -69,6 +73,43 @@ def run_keywords(browser, binary, folder, static=None):
             first = next(iter(texts))
             loc("#ragTab").click()
             expect(mode).to_have_value("")
+            expect(lexical).to_be_disabled()
+            mode.select_option("hybrid")
+            expect(lexical).to_be_visible()
+            expect(lexical).to_be_enabled()
+            expect(lexical).to_have_value("bm25")
+            for method, order in (("bm25", [3, 1, 2]), ("tfidf", [1, 3, 2])):
+                lexical.select_option(method)
+                expect(chips).to_have_count(0)
+                expect(report).to_have_count(0)
+                name = lexical.locator("option:checked").inner_text()
+                for ask in (False, True):
+                    question.fill(QUESTION)
+                    with page.expect_response(origin + ("/doc/ask" if ask else "/doc/search")) as response:
+                        loc("#askBtn" if ask else "#docSearchBtn").click()
+                    expect(loc("#docSearchBtn")).to_be_enabled()
+                    body, data = response.value.request.post_data_json, response.value.json()
+                    assert body["lexicalMethod"] == data["lexicalMethod"] == method
+                    assert [row["id"] for row in data["contexts"]] == order
+                    expect(report).to_contain_text(name + " · #1")
+                    for i, hit in enumerate(data["contexts"]):
+                        chip = chips.nth(i)
+                        expect(chip).to_contain_text(f"Dense rank {hit['denseRank']}")
+                        expect(chip).to_contain_text(f"{name} rank {hit[method+'Rank']} · Score {hit[method+'Score']:.4f}")
+                        expect(chip).to_contain_text(", ".join(hit["matchedTerms"]))
+                        expect(chip).to_contain_text(f"RRF {hit['rrfScore']:.6f}")
+                        expect(chip).not_to_contain_text("BM25" if method == "tfidf" else "TF-IDF")
+                    print(label, "hybrid", method, "ask" if ask else "search", order)
+                chips.first.click()
+                expect(loc(".ctx-expand").first).to_have_text(texts[order[0]])
+                page.screenshot(path=folder/f"hybrid-{method}-{label}.png")
+            loc("#ragCategory").select_option("other")
+            question.fill("bluebird")
+            loc("#docSearchBtn").click()
+            expect(report).to_contain_text("TF-IDF · No matches")
+            expect(chips.first).to_contain_text("No matching terms")
+            expect(chips.first).not_to_contain_text("Score")
+            loc("#ragCategory").select_option("")
             model.calls.clear()
             for method in MODES:
                 submit(method, texts)

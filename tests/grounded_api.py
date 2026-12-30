@@ -124,11 +124,13 @@ def pipeline(c):
     assert general["answerMode"] == "general" and general["citations"] == []
     assert general["retrieval"] == "dense" and general["status"] == "ok"
     assert "general knowledge" in model.calls[-1][1]["prompt"]
-    for mode in (None, "bm25", "tfidf", "hybrid"):
-        body = dict(query, retrieval=mode) if mode else query
+    for options in ({}, dict(retrieval="bm25"), dict(retrieval="tfidf"), dict(retrieval="hybrid"),
+                    dict(retrieval="hybrid", lexicalMethod="tfidf")):
+        mode = options.get("retrieval", "dense")
+        body = dict(query, **options)
         model.calls.clear()
         answer = api("/doc/ask", body)
-        assert answer["retrieval"] == (mode or "dense")
+        assert answer["retrieval"] == mode
         supported(answer, a["ids"][0], a["documentId"], source, ROOM)
         assert answer["docCount"] == 2 and answer["revision"] == b["revision"]
         assert len(model.calls) == (4 if mode in ("bm25", "tfidf") else 5)
@@ -220,13 +222,14 @@ def windows(c):
 
 def stale(c):
     api, model = c.api, c.model
-    chunk, = api("/doc/insert", DOC)["ids"]
-    for delete in (False, True):
+    hybrid = dict(QUESTION, retrieval="hybrid", lexicalMethod="tfidf")
+    for delete, query in ((True, QUESTION), (True, hybrid), (False, QUESTION)):
+        chunk, = api("/doc/insert", DOC)["ids"]
         model.pause = "review" if delete else "extract"
         model.paused.clear()
         model.resume.clear()
         with ThreadPoolExecutor(1) as pool:
-            pending = pool.submit(api, "/doc/ask", QUESTION, status=409)
+            pending = pool.submit(api, "/doc/ask", query, status=409)
             try:
                 assert model.paused.wait(5)
                 if delete:
