@@ -13,7 +13,7 @@ def run(base, ai):
     def api(path, data=None, key=session, method=None):
         body = json.dumps(data).encode() if data is not None else None
         req = Request(base.rstrip("/") + path, body, {
-            "Content-Type": "application/json", "X-GraphVDB-Session": key
+            "Content-Type": "application/json", "X-VectorDB-Session": key
         }, method=method)
         start = monotonic()
         with urlopen(req, timeout=210) as response:
@@ -43,7 +43,7 @@ def run(base, ai):
     if not ai:
         return
     assert status["ollamaAvailable"]
-    sample = api("/doc/insert", {"title": "GraphVDB smoke test",
+    sample = api("/doc/insert", {"title": "VectorDB smoke test",
         "text": "All Project Lanternbay planning meetings take place in the Bluebird 47 meeting room."})
     try:
         assert sample["dims"] == 768 and sample["chunks"] == 1

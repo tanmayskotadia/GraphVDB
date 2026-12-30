@@ -1,6 +1,6 @@
 // Exercise the real handlers with a loopback-only model endpoint. The production
 // entry point and deployment configuration checks remain in the normal build.
-#define GRAPHVDB_NO_MAIN
+#define VECTORDB_NO_MAIN
 #include "../main.cpp"
 
 #include <stdexcept>
@@ -112,7 +112,7 @@ void check_workspaces() {
     httplib::Request req;
     req.method = "GET";
     req.path = "/doc/list";
-    req.set_header("X-GraphVDB-Session", std::string(32, 'a'));
+    req.set_header("X-VectorDB-Session", std::string(32, 'a'));
     httplib::Response res;
 
     // Age disposable records directly instead of sleeping or changing the clock.
@@ -134,7 +134,7 @@ void check_workspaces() {
     req.path = "/doc/search";
     for (char session : {'a', 'b', 'c', 'd', 'e'}) {
         req.headers.clear();
-        req.set_header("X-GraphVDB-Session", std::string(32, session));
+        req.set_header("X-VectorDB-Session", std::string(32, session));
         if (session != 'e') {
             for (int i = 0; i < 30; ++i) {
                 httplib::Response allowed;

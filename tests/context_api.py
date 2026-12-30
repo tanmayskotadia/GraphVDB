@@ -90,7 +90,7 @@ def metadata(c):
         check(api("/doc/search", query, session=B)["contexts"], [], "no foreign prefix")
         conn = HTTPConnection("127.0.0.1", c.port, timeout=5)
         try:
-            conn.request("POST", "/doc/reindex", b"{}", {"X-GraphVDB-Session": A})
+            conn.request("POST", "/doc/reindex", b"{}", {"X-VectorDB-Session": A})
             check(conn.getresponse().status, 404, "reindex route not installed")
         finally:
             conn.close()

@@ -1,4 +1,4 @@
-"""SageMaker HTTP contract for GraphVDB's two bundled CPU models."""
+"""SageMaker HTTP contract for VectorDB's two bundled CPU models."""
 import json
 import os
 import subprocess

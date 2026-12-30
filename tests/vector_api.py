@@ -1,4 +1,4 @@
-"""Check a fresh, disposable local GraphVDB server without contacting a model."""
+"""Check a fresh, disposable local VectorDB server without contacting a model."""
 
 import argparse
 import json

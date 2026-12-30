@@ -1,4 +1,4 @@
-"""Run GraphVDB's CPU benchmark locally, without starting a server."""
+"""Run VectorDB's CPU benchmark locally, without starting a server."""
 import argparse
 import json
 import os

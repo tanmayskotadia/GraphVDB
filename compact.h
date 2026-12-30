@@ -26,7 +26,7 @@ class Originals {
     using File=std::unique_ptr<std::FILE,decltype(&std::fclose)>;
     static File create() {
 #ifdef _WIN32
-        auto path=std::filesystem::temp_directory_path()/("graphvdb-"+VectorDB::newInstance()+".tmp");
+        auto path=std::filesystem::temp_directory_path()/("vectordb-"+VectorDB::newInstance()+".tmp");
         int fd=-1;
         if (_wsopen_s(&fd,path.c_str(),_O_BINARY|_O_CREAT|_O_EXCL|_O_RDWR|_O_TEMPORARY|_O_NOINHERIT,
                       _SH_DENYRW,_S_IREAD|_S_IWRITE)!=0)

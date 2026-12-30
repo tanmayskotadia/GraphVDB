@@ -335,7 +335,7 @@ def run_sources(browser, port, folder, static=None, *, model=None):
         assert loc(".ctx-expand").text_content() == texts[1]
 
         # A stale link must not fall through to the other title.
-        headers = {"X-GraphVDB-Session":page.evaluate("session")} if static else {}
+        headers = {"X-VectorDB-Session":page.evaluate("session")} if static else {}
         deleted = page.request.delete(f"{origin}/doc/delete/{second}", headers=headers, data={})
         assert deleted.ok and deleted.json()["ok"]
         loc(".ctx-chip").click()
@@ -354,7 +354,7 @@ def run_sources(browser, port, folder, static=None, *, model=None):
 
         if static:
             # A different hosted workspace can legitimately assign the same chunk ID.
-            other = {"X-GraphVDB-Session": page.evaluate("crypto.randomUUID().replaceAll('-', '')")}
+            other = {"X-VectorDB-Session": page.evaluate("crypto.randomUUID().replaceAll('-', '')")}
             separate = page.request.post(origin+"/doc/insert", headers=other,
                                          data={"title":"Same title","text":"Foreign text"}).json()
             assert separate["ids"] == [first]

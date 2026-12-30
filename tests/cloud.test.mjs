@@ -43,6 +43,27 @@ test('gateway forwards only the approved extraction operation and model input', 
   }
 });
 
+test('the configured SageMaker endpoint is independent of the app name', async t => {
+  process.env.INFERENCE_KEY = randomBytes(32).toString('hex');
+  process.env.AWS_ROLE_ARN = 'test-role';
+  const previous = process.env.SAGEMAKER_ENDPOINT;
+  process.env.SAGEMAKER_ENDPOINT = 'test-inference';
+  t.after(() => {
+    if (previous === undefined) delete process.env.SAGEMAKER_ENDPOINT;
+    else process.env.SAGEMAKER_ENDPOINT = previous;
+  });
+  const {default: configured} = await import('../api/inference.js?configured');
+  t.mock.method(SageMakerRuntimeClient.prototype, 'send', async command => {
+    assert.equal(command.input.EndpointName, 'test-inference');
+    return {Body:Buffer.from('{}')};
+  });
+  const response = await configured.fetch(new Request('https://example.invalid/api/inference', {
+    method:'POST', headers:{authorization:'Bearer '+process.env.INFERENCE_KEY},
+    body:JSON.stringify({model:'llama3.2:1b',prompt:'hi',EndpointName:'ignored'})
+  }));
+  assert.equal(response.status, 200);
+});
+
 test('production build contains only a public API URL and valid JavaScript', async () => {
   process.env.BACKEND_URL = 'https://example.onrender.com';
   await import('../deploy/build.mjs');
@@ -50,6 +71,6 @@ test('production build contains only a public API URL and valid JavaScript', asy
   assert.ok(page.includes('const API = "https://example.onrender.com"'));
   assert.ok(!page.includes(process.env.INFERENCE_KEY));
   assert.ok(!page.includes('localhost:8080'));
-  assert.doesNotMatch(page, /vamana|ivfrabitq|cWorker|cCandidates|candidateCount|searchList|GRAPHVDB_WORKER_/i);
+  assert.doesNotMatch(page, /vamana|ivfrabitq|cWorker|cCandidates|candidateCount|searchList|VECTORDB_WORKER_/i);
   new Script(page.split('<script>')[1].split('</script>')[0]);
 });

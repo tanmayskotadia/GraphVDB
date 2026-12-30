@@ -1,6 +1,6 @@
-# GraphVDB — Vector search and document Q&A in C++
+# VectorDB — Vector search and document Q&A in C++
 
-**[Open GraphVDB](https://graphvdb.vercel.app)** · [Backend health](https://graphvdb-api.onrender.com/healthz)
+**[Open VectorDB](https://graphvdb.vercel.app)** · [Backend health](https://graphvdb-api.onrender.com/healthz)
 
 A demo search works as soon as Render is awake. To try document Q&A, add a title and some text under **Documents**, click **Embed and insert**, then switch to **Ask AI**. The first request after an idle period can take longer while the services start.
 
@@ -12,10 +12,10 @@ Use non-sensitive sample text in the hosted demo. The browser sends your text to
 |---|---|---|
 | Web UI | Vercel | `npm run build` inserts the public `BACKEND_URL` into `dist/index.html` |
 | Vector search and RAG | Render Docker web service | The root Dockerfile builds the C++17 server with OpenSSL. Set `APP_ORIGIN` and `MODEL_ORIGIN` to the HTTPS Vercel origin. Use `/healthz` for readiness. |
-| Model access | Vercel function | `api/inference.js` authenticates Render and uses Vercel OIDC with `AWS_ROLE_ARN`. The role can describe and invoke only `graphvdb-inference`. |
+| Model access | Vercel function | `api/inference.js` authenticates Render and uses Vercel OIDC with `AWS_ROLE_ARN`. Set `SAGEMAKER_ENDPOINT` to override the existing hosted endpoint. Restrict the role to describing and invoking that endpoint. |
 | Models | SageMaker Serverless, US East (N. Virginia) | A private CPU container serves `nomic-embed-text` and `llama3.2:1b` within the 3 GB memory quota. Local Ollama still uses the default 3B model. |
 
-Set the same randomly generated `INFERENCE_KEY` of at least 32 characters in the Render service and Vercel production environment. Use the providers' secret settings. Never include it in frontend code or Git. In the cloud, the C++ API expects a random 32-character lowercase hexadecimal `X-GraphVDB-Session` header for writes and document requests. The web UI generates it automatically. The local application uses Ollama directly and needs no cloud settings.
+Set the same randomly generated `INFERENCE_KEY` of at least 32 characters in the Render service and Vercel production environment. Use the providers' secret settings. Never include it in frontend code or Git. In the cloud, the C++ API expects a random 32-character lowercase hexadecimal `X-VectorDB-Session` header for writes and document requests. The web UI generates it automatically. The local application uses Ollama directly and needs no cloud settings.
 
 The hosted demo accepts up to four chunks per insert and 24 chunks per session. Each process allows up to 30 document POST requests per session and 120 in total per hourly window. These limits reset when the process restarts. AWS charges can still accrue for inference, storage and related services.
 
@@ -28,7 +28,7 @@ python tests/smoke.py https://graphvdb-api.onrender.com
 # Add --ai to test paid inference with a temporary sample.
 ```
 
-The manual **Build SageMaker image** GitHub Actions workflow uses the `GRAPHVDB_BUILD_ROLE` repository variable and GitHub OIDC to publish a tested Linux image to private ECR. It leaves the running endpoint unchanged. To release a new model image, create a SageMaker model from its single-platform image tag, create a new serverless endpoint configuration, and update the endpoint. Keep the previous configuration until the live AI test passes.
+The manual **Build SageMaker image** GitHub Actions workflow uses the `VECTORDB_BUILD_ROLE` repository variable and GitHub OIDC to publish a tested Linux image to private ECR. The role must trust the repository's current main branch. Set `VECTORDB_MODEL_REPOSITORY` to use an existing ECR repository instead of the default `vectordb-models`. The workflow leaves the running endpoint unchanged. To release a new model image, create a SageMaker model from its single-platform image tag, create a new serverless endpoint configuration, and update the endpoint. Keep the previous configuration until the live AI test passes.
 
 Built with [Llama 3.2](https://www.llama.com/llama3_2/license/) and [Nomic Embed Text](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5). Model licenses are separate from this repository's MIT license.
 
@@ -166,15 +166,15 @@ You should see both models listed.
 Open **PowerShell** and run:
 
 ```powershell
-git clone https://github.com/tanmayskotadia/GraphVDB.git
-cd GraphVDB
+git clone https://github.com/tanmayskotadia/VectorDB.git
+cd VectorDB
 ```
 
 ---
 
 ### Step 5 — Compile the C++ Server
 
-Run this command inside the `GraphVDB` folder on Windows 10 or later.
+Run this command inside the `VectorDB` folder on Windows 10 or later.
 
 ```powershell
 g++ -std=c++17 -D_WIN32_WINNT=0x0A00 -O2 -static main.cpp -o db.exe -lws2_32 -lcrypt32
@@ -183,7 +183,7 @@ g++ -std=c++17 -D_WIN32_WINNT=0x0A00 -O2 -static main.cpp -o db.exe -lws2_32 -lc
 This produces `db.exe`. The Windows version flag makes the file APIs used by `httplib.h` available to MinGW.
 Keep `main.cpp`, `vector_engine.h`, `collections.h`, `collection_api.h`, `httplib.h` and `json.hpp` together. The server still compiles from one translation unit. Strict collection requests use the vendored [nlohmann JSON 3.11.3 header](https://github.com/nlohmann/json/releases/tag/v3.11.3) with its [MIT notice](json.LICENSE.MIT). No system JSON package is required.
 
-For a local Linux build, use `g++ -std=c++17 -O2 -pthread main.cpp -o graphvdb`. The hosted Docker build also enables OpenSSL and links libssl and libcrypto.
+For a local Linux build, use `g++ -std=c++17 -O2 -pthread main.cpp -o vectordb`. The hosted Docker build also enables OpenSSL and links libssl and libcrypto.
 
 > **Troubleshooting:**
 > - `g++: command not found` → MSYS2 not in PATH, redo Step 1 point 5
@@ -207,7 +207,7 @@ ollama serve
 
 With the default port and local model configuration, the server prints
 ```
-GraphVDB on port 8080 using local Ollama
+VectorDB on port 8080 using local Ollama
 ```
 
 **Open your browser** and go to:
@@ -219,7 +219,7 @@ http://localhost:8080
 
 Vector search and local numeric collections work without Ollama. Set environment variables in the server terminal before starting the process. Restarting clears in-memory changes.
 
-- The default [demo.json](demo.json) contains the 20 starter items and the keyword encoder. To use a different dataset, copy the file and set `$env:GRAPHVDB_DEMO_FILE = 'my-demo.json'`. Use a unique ID for each group and reference that ID in each item's category. The number of groups times the number of weights determines the required vector length. The server validates the file at startup. The browser reads the settings and records from the API. Only include public data in a hosted demo.
+- The default [demo.json](demo.json) contains the 20 starter items and the keyword encoder. To use a different dataset, copy the file and set `$env:VECTORDB_DEMO_FILE = 'my-demo.json'`. Use a unique ID for each group and reference that ID in each item's category. The number of groups times the number of weights determines the required vector length. The server validates the file at startup. The browser reads the settings and records from the API. Only include public data in a hosted demo.
 - Local model settings default to `OLLAMA_URL=http://127.0.0.1:11434`, `OLLAMA_EMBED_MODEL=nomic-embed-text`, `OLLAMA_EMBED_DIMS=768` and `OLLAMA_GEN_MODEL=llama3.2`. Set the embedding dimension to the output width of the chosen model. The hosted inference gateway uses its own approved models.
 
 ---
@@ -242,8 +242,8 @@ In a second PowerShell terminal, paste the worker's startup line when prompted.
 
 ```powershell
 $worker = (Read-Host 'Worker JSON') | ConvertFrom-Json
-$env:GRAPHVDB_RERANK_PORT = $worker.port
-$env:GRAPHVDB_RERANK_TIMEOUT_MS = $worker.timeoutMs
+$env:VECTORDB_RERANK_PORT = $worker.port
+$env:VECTORDB_RERANK_TIMEOUT_MS = $worker.timeoutMs
 .\db.exe
 ```
 
@@ -255,7 +255,7 @@ With the worker configured, choose **Hybrid** in Ask AI to see the reranking opt
 | `prefer` | Score the passages if possible. On failure, keep the full hybrid order and explain why in `warnings` and `rerank.reason`. |
 | `require` | Return HTTP 503 if scoring fails. Ask AI stops before generating an answer. |
 
-The worker scores the first eight fused candidates at most, in batches of four. GraphVDB orders them by descending model score, then earlier fused rank and lower ID, before taking the top k. Empty candidate sets skip scoring. Restart GraphVDB without the two environment variables to disconnect the worker.
+The worker scores the first eight fused candidates at most, in batches of four. VectorDB orders them by descending model score, then earlier fused rank and lower ID, before taking the top k. Empty candidate sets skip scoring. Restart VectorDB without the two environment variables to disconnect the worker.
 
 On success, the response's `rerank` object reports `status: "applied"`, model ID, revision, device, token limit, pair and batch counts, total scoring time (`elapsedMs`) and worker time (`workerMs`). Each scored context keeps its original branch ranks and `fusedRank` for comparison with its final `rank`. The raw `rerankScore` is a model-specific logit. A preferred fallback has `status: "fallback"` and omits scores and model identity.
 
@@ -291,7 +291,7 @@ Suggestions use the lowest pooled p95 at each k among methods meeting the recall
 
 ### Vector search at scale
 
-Run the [synthetic CPU comparison](docs/GraphVDB-v3/vector-scale-results.md) locally on Windows or Linux. Start with a new directory. The first command runs both dimensions through one million input rows and can take a long time. For a shorter check, add `--through 10000 --dims 16`.
+Run the [synthetic CPU comparison](docs/VectorDB-v3/vector-scale-results.md) locally on Windows or Linux. Start with a new directory. The first command runs both dimensions through one million input rows and can take a long time. For a shorter check, add `--through 10000 --dims 16`.
 
 ```sh
 python benchmark/scale.py --output build/evidence/vector-scale
@@ -383,7 +383,7 @@ python tests/rag_api.py build/check/rag_server.exe
 For the Linux production build with OpenSSL development headers, use the same source inputs and compiler flags as the Dockerfile.
 
 ```sh
-g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto -o build/check/graphvdb
+g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto -o build/check/vectordb
 ```
 
 ## Using the Application
@@ -434,7 +434,7 @@ Click **Save snapshot** to keep the current numeric collection. Each save replac
 
 After a restart, open **Collections**, choose a saved revision and click **Open snapshot**. Confirm the replacement if that collection is already open. Brute Force works immediately while the other indexes rebuild. Run **Compare all** to check recall. Opening a snapshot discards later edits to that collection. Other collections stay open. The starter demo, documents and chat are outside the snapshot.
 
-The default directory is `.graphvdb/snapshots` under the server's working directory. Set `GRAPHVDB_SNAPSHOT_DIR` before starting the local server to choose another private directory. Use the same directory on restart. Files contain the original coordinates and text in plain binary form. The server never saves or opens them automatically. If validation fails, the current records remain available. Keep the damaged file separate and recover from a known good copy.
+The default directory is `.vectordb/snapshots` under the server's working directory. Set `VECTORDB_SNAPSHOT_DIR` before starting the local server to choose another private directory. Use the same directory on restart. Files contain the original coordinates and text in plain binary form. The server never saves or opens them automatically. If validation fails, the current records remain available. Keep the damaged file separate and recover from a known good copy.
 
 ### Tab 2: Documents (Real Embeddings)
 
@@ -607,14 +607,14 @@ Keep an untouched backup. Open a copy in a separate snapshot directory. The read
 Version 1 has no length field for an entire index recipe. If the reader encounters an unknown layout it rejects the file before replacing the active collection. To recover a valid older file, use the [record exporter](tools/export_records.cpp) with headers from the version that created it. For example, run these commands from the project root in PowerShell, using a separate checkout for the compatible version.
 
 ```powershell
-$reader = Read-Host 'Compatible GraphVDB source directory'
+$reader = Read-Host 'Compatible VectorDB source directory'
 $copy = Read-Host 'Full path to the copy with its original .gvdb filename'
 $output = Read-Host 'New recovery directory'
 g++ -std=c++17 -I "$reader" tools/export_records.cpp -o export_records.exe
 if ($LASTEXITCODE -eq 0) { .\export_records.exe "$copy" "$output" }
 ```
 
-The exporter creates a new snapshot without index settings and refuses to overwrite existing files. If the compatible reader also rejects the file, use a known good backup. After a successful export, start a fresh local server with `GRAPHVDB_SNAPSHOT_DIR` set to the recovery directory. Open the new snapshot and compare `GET /collections/{id}/vectors` against the compatible server's response. Verify IDs, positions, full coordinates, metadata, categories and `highestId`, including any deleted IDs above the largest live ID. Rebuild the indexes you need.
+The exporter creates a new snapshot without index settings and refuses to overwrite existing files. If the compatible reader also rejects the file, use a known good backup. After a successful export, start a fresh local server with `VECTORDB_SNAPSHOT_DIR` set to the recovery directory. Open the new snapshot and compare `GET /collections/{id}/vectors` against the compatible server's response. Verify IDs, positions, full coordinates, metadata, categories and `highestId`, including any deleted IDs above the largest live ID. Rebuild the indexes you need.
 
 #### Collection writes and index state
 
@@ -646,13 +646,13 @@ In **Documents**, choose **Search context** before inserting. To change an exist
 
 - `contextMode: "none"` is the default. Existing requests keep their inputs and responses.
 - `contextMode: "metadata"` adds the title and the Markdown heading active at the chunk start. An optional `heading` supplies a section when the text has none.
-- `contextMode: "generated"` asks the configured local CPU generator for one description per uncached chunk. Set `$env:GRAPHVDB_CONTEXT_WINDOW = '4096'` before starting the server to opt in with a 4,096-token window. Leave it unset to disable generation for indexing. The hosted demo supports original text and metadata only.
+- `contextMode: "generated"` asks the configured local CPU generator for one description per uncached chunk. Set `$env:VECTORDB_CONTEXT_WINDOW = '4096'` before starting the server to opt in with a 4,096-token window. Leave it unset to disable generation for indexing. The hosted demo supports original text and metadata only.
 
 Generated indexing uses the existing loopback Ollama endpoint. It requires a local byte-level BPE model with a verifiable digest, tokenizer, CPU placement and context limit. The raw prompt reserves 64 output tokens and uses a conservative UTF-8 byte bound for input. This can select a shorter excerpt than an exact token count would allow. A labeled excerpt always contains the entire target or indexing fails. The response reports the actual token counts and source coverage. A published description can be reused only on its original live span with the same source revision, template, window and model revision.
 
 Read `demo.documents` from `GET /items?versioned=1` for available `contextModes`, `contextTemplates` and `canReindex`. Pass an advertised `templateVersion` for generated mode. Generation errors leave the previous view intact unless you explicitly request `contextFallback: "metadata"`. That option uses a title prefix for failed chunks and reports their `fallbackIds`. Detailed writes include `indexingMs`, `generationCalls`, `embeddingCalls` and per-passage details. Only retrieval uses the prefix. Source links and Ask AI use the original passage.
 
-Reindex with the current list's instance and revision. The default response waits for the commit. For background work, send `"async":true` and a random 32-character lowercase hex `X-GraphVDB-Session` header. Poll the returned job ID with that header. HTTP 202 means work is pending. DELETE requests cancellation between calls. The local worker keeps the latest job only. A conflict returns 409. Failed and cancelled batches leave both indexes intact. A successful commit invalidates the prior IVF-Flat build.
+Reindex with the current list's instance and revision. The default response waits for the commit. For background work, send `"async":true` and a random 32-character lowercase hex `X-VectorDB-Session` header. Poll the returned job ID with that header. HTTP 202 means work is pending. DELETE requests cancellation between calls. The local worker keeps the latest job only. A conflict returns 409. Failed and cancelled batches leave both indexes intact. A successful commit invalidates the prior IVF-Flat build.
 
 Reindex preserves live chunk IDs and skips deleted chunks. API clients can also supply an edited `title`, `heading` or `text`. Replacing the text assigns new chunk IDs under the same parent.
 

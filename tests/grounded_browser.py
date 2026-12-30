@@ -94,7 +94,7 @@ def run_grounded(browser, binary, folder, static=None):
             ask.click()
             expect(chat).to_contain_text("Source text changed")
             expect(link).to_have_count(0)
-            headers = {"X-GraphVDB-Session":page.evaluate("session")} if hosted else {}
+            headers = {"X-VectorDB-Session":page.evaluate("session")} if hosted else {}
 
             def delete_before_delivery(route):
                 response = route.fetch()

@@ -81,9 +81,9 @@ def fixture_server(binary, hosted, *, provider=Provider, context_window=0):
         # The sentinel deliberately fails production HTTPS configuration. The
         # test entry point accepts only a port, never a remote URL or secret.
         env = dict(os.environ, MODEL_ORIGIN="test" if hosted else "", PORT="0",
-                   GRAPHVDB_CONTEXT_WINDOW=str(context_window),
+                   VECTORDB_CONTEXT_WINDOW=str(context_window),
                    APP_ORIGIN="https://fixture.invalid", INFERENCE_KEY="")
-        for name in ("GRAPHVDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
+        for name in ("VECTORDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
             env.pop(name, None)
         try:
             with subprocess.Popen([binary, str(model.server_port)], env=env,
@@ -93,7 +93,7 @@ def fixture_server(binary, hosted, *, provider=Provider, context_window=0):
                     if not line.startswith("fixture "):
                         raise RuntimeError(f"Expected the rag_server test binary, got {line!r}")
                     port = int(line.split()[1])
-                    print("Local doubles on", model.server_port, "GraphVDB on", port,
+                    print("Local doubles on", model.server_port, "VectorDB on", port,
                           "hosted" if hosted else "local", flush=True)
                     yield port, model
                 finally:
@@ -118,7 +118,7 @@ class Contract:
     def api(self, path, data=None, *, session=A, method=None, status=200, capture=False):
         headers = {"Content-Type": "application/json"}
         if session:
-            headers["X-GraphVDB-Session"] = session
+            headers["X-VectorDB-Session"] = session
         conn = HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
         try:
             body = json.dumps(data).encode() if data is not None else None
@@ -146,6 +146,7 @@ class Contract:
                         "genModel": model.generator, "docCount": 0, "docDims": 0,
                         "demoDims": 16, "demoCount": 20}, "initial status")
         if model.hosted:
+            expect(api("/"), {"service": "VectorDB"}, "hosted service name")
             for key in (None, "bad", "A" * 32):
                 expect(api("/doc/list", session=key, status=400),
                        {"error": "Missing session key"}, "session header")

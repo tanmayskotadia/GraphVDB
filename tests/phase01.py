@@ -65,7 +65,7 @@ def run_page(browser, port, folder, static=None):
             params = parse_qs(urlsplit(request.url).query)
             response = route.fetch()
             body = response.json()
-            session = "x-graphvdb-session" in request.headers
+            session = "x-vectordb-session" in request.headers
             queries.append((params, body, session))
             rows = body.get("methods", [body])
             ids = [[hit["id"] for hit in row.get("results", [])] for row in rows]
@@ -122,6 +122,11 @@ def run_page(browser, port, folder, static=None):
 
     try:
         page.goto(origin)
+        expect(page).to_have_title("VectorDB")
+        expect(loc("header h1")).to_have_text("VectorDB")
+        expect(loc(".repo-link")).to_have_attribute("href", "https://github.com/tanmayskotadia/VectorDB")
+        if static:
+            assert page.evaluate("sessionStorage.getItem('vectordb') === session")
         expect(stats).to_contain_text("20 vectors · 16 dims · rev 20")
         badge = loc("#ollamaBadge")
         expect(badge).to_have_text("RETRY CONNECTION")
@@ -470,7 +475,7 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="phase01-browser-", dir=evidence))
     print("Evidence in", folder)
     html = static_build(folder)
-    server = build(folder, "graphvdb", "main.cpp", server=True)
+    server = build(folder, "vectordb", "main.cpp", server=True)
     fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, channel=args.channel)

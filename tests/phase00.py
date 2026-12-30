@@ -37,21 +37,21 @@ def vector_server(binary, *, demo_file=None, snapshot_dir=None, model_port=None,
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    env = dict(os.environ, PORT=str(port), GRAPHVDB_SNAPSHOT_DIR=str(snapshot_dir or binary.parent/"snapshots"))
-    env["GRAPHVDB_CONTEXT_WINDOW"] = str(context_window)
+    env = dict(os.environ, PORT=str(port), VECTORDB_SNAPSHOT_DIR=str(snapshot_dir or binary.parent/"snapshots"))
+    env["VECTORDB_CONTEXT_WINDOW"] = str(context_window)
     for name in ("APP_ORIGIN", "MODEL_ORIGIN", "INFERENCE_KEY"):
         env.pop(name, None)
-    for key in ("GRAPHVDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
+    for key in ("VECTORDB_DEMO_FILE","OLLAMA_URL","OLLAMA_EMBED_MODEL","OLLAMA_GEN_MODEL","OLLAMA_EMBED_DIMS"):
         env.pop(key, None)
     if demo_file:
-        env["GRAPHVDB_DEMO_FILE"] = str(demo_file)
+        env["VECTORDB_DEMO_FILE"] = str(demo_file)
     if model_port is not None:
         env["OLLAMA_URL"] = f"http://127.0.0.1:{model_port}"
-    env.pop("GRAPHVDB_RERANK_PORT", None)
-    env.pop("GRAPHVDB_RERANK_TIMEOUT_MS", None)
+    env.pop("VECTORDB_RERANK_PORT", None)
+    env.pop("VECTORDB_RERANK_TIMEOUT_MS", None)
     if reranker:
-        env["GRAPHVDB_RERANK_PORT"] = str(reranker["port"])
-        env["GRAPHVDB_RERANK_TIMEOUT_MS"] = str(reranker["timeoutMs"])
+        env["VECTORDB_RERANK_PORT"] = str(reranker["port"])
+        env["VECTORDB_RERANK_TIMEOUT_MS"] = str(reranker["timeoutMs"])
     with subprocess.Popen([binary], cwd=ROOT, env=env) as app:
         try:
             deadline = time.monotonic() + 10
@@ -87,7 +87,7 @@ def main():
     run(build(folder, "filter_tests", "tests/filter_tests.cpp"))
     run(build(folder, "snapshot_tests", "tests/snapshot_tests.cpp"), folder)
     run(build(folder, "collection_tests", "tests/collection_tests.cpp"))
-    server = build(folder, "graphvdb", "main.cpp", server=True)
+    server = build(folder, "vectordb", "main.cpp", server=True)
     with vector_server(server) as port:
         run(sys.executable, "tests/vector_api.py", f"http://127.0.0.1:{port}")
         run(sys.executable, "tests/collection_api.py", str(port))

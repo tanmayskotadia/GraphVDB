@@ -244,7 +244,7 @@ def report(base):
             f"{build['os']} ({build['machine']}) on {build['cpu']} with {build['logicalCpus']} logical CPUs. "
             f"Python {build['python']}. Single-threaded workers compiled with {build['compiler']} and {' '.join(build['flags'])}.",
             "", f"Source baseline `{build['revision']}`. Worker SHA-256 `{build['binarySha256']}`.",
-            "", f"GraphVDB v1 synthetic clusters and boundaries, seed {cfg['seed']}, {cfg['metric']} distance. "
+            "", f"VectorDB v1 synthetic clusters and boundaries, seed {cfg['seed']}, {cfg['metric']} distance. "
             f"All rows eligible. IDs follow insertion order. HNSW uses M {cfg['M']}, construction breadth "
             f"{cfg['efConstruction']} and search breadth {cfg['efSearch']}. IVF uses {cfg['nlist']} lists and "
             f"{cfg['probes'][0]} probes. Index seed {cfg['graphSeed']}. IVF-PQ rescores up to five times k originals from disk.",

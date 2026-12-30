@@ -80,7 +80,7 @@ struct DemoConfig {
 };
 
 const DemoConfig& demoConfig() {
-    static const DemoConfig config(env("GRAPHVDB_DEMO_FILE", "demo.json"));
+    static const DemoConfig config(env("VECTORDB_DEMO_FILE", "demo.json"));
     return config;
 }
 
@@ -349,7 +349,7 @@ void handleQuery(const httplib::Request& req, httplib::Response& res, VectorDB& 
 void cors(httplib::Response& res) {
     res.set_header("Access-Control-Allow-Origin", appOrigin);
     res.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-    res.set_header("Access-Control-Allow-Headers", "Content-Type, X-GraphVDB-Session");
+    res.set_header("Access-Control-Allow-Headers", "Content-Type, X-VectorDB-Session");
     res.set_header("Cache-Control", "no-store");
 }
 
@@ -406,11 +406,11 @@ struct ScoringError : std::runtime_error {
 // Optional loopback worker. A missing or invalid configuration must never
 // prevent normal retrieval from starting, including on a hosted server.
 static retrieval::PairScorer localPairScorer() {
-    if (hosted || env("GRAPHVDB_RERANK_PORT").empty()) return {};
+    if (hosted || env("VECTORDB_RERANK_PORT").empty()) return {};
     int port, timeout;
     try {
-        port = parseNumber<int>(env("GRAPHVDB_RERANK_PORT"), "GRAPHVDB_RERANK_PORT");
-        timeout = parseNumber<int>(env("GRAPHVDB_RERANK_TIMEOUT_MS"), "GRAPHVDB_RERANK_TIMEOUT_MS");
+        port = parseNumber<int>(env("VECTORDB_RERANK_PORT"), "VECTORDB_RERANK_PORT");
+        timeout = parseNumber<int>(env("VECTORDB_RERANK_TIMEOUT_MS"), "VECTORDB_RERANK_TIMEOUT_MS");
         if (port < 1 || port > 65535 || timeout < 1 || timeout > 60000)
             throw std::invalid_argument("Invalid reranker settings");
     } catch (const std::invalid_argument&) {
@@ -531,7 +531,7 @@ public:
     const std::string embedModel = hosted ? "nomic-embed-text" : env("OLLAMA_EMBED_MODEL","nomic-embed-text");
     const std::string genModel = hosted ? "llama3.2:1b" : env("OLLAMA_GEN_MODEL","llama3.2");
     const int embeddingDimensions = hosted ? 768 : parseNumber<int>(env("OLLAMA_EMBED_DIMS","768"),"OLLAMA_EMBED_DIMS");
-    const int contextWindow = hosted ? 0 : parseNumber<int>(env("GRAPHVDB_CONTEXT_WINDOW","0"),"GRAPHVDB_CONTEXT_WINDOW");
+    const int contextWindow = hosted ? 0 : parseNumber<int>(env("VECTORDB_CONTEXT_WINDOW","0"),"VECTORDB_CONTEXT_WINDOW");
 
     bool contextEnabled() const {
         static const std::regex loopback(R"(http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?)");
@@ -1280,7 +1280,7 @@ class Workspaces {
     int requests = 0;
 public:
     std::shared_ptr<Workspace> acquire(const httplib::Request& req, httplib::Response& res) {
-        std::string id = hosted ? req.get_header_value("X-GraphVDB-Session") : "";
+        std::string id = hosted ? req.get_header_value("X-VectorDB-Session") : "";
         if (hosted) {
             static const std::regex key("[a-f0-9]{32}");
             bool publicRead = req.method == "GET" && req.path.rfind("/doc/", 0) != 0;
@@ -1349,7 +1349,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
 
     if (!hosted) {
         auto store=std::make_shared<collections::snapshots::Store>(
-            env("GRAPHVDB_SNAPSHOT_DIR",".graphvdb/snapshots"));
+            env("VECTORDB_SNAPSHOT_DIR",".vectordb/snapshots"));
         auto local = [&,store](const httplib::Request& req, httplib::Response& res) {
             cors(res);
             if (auto space = workspaces.acquire(req, res))
@@ -1554,7 +1554,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
         try {
             DocumentBatch batch(base, body, reindex, details, models.contextEnabled());
             if (reindex && body.value("async", false))
-                return jobs->start(req.get_header_value("X-GraphVDB-Session"), std::move(batch), db, models).send(res);
+                return jobs->start(req.get_header_value("X-VectorDB-Session"), std::move(batch), db, models).send(res);
             IndexProgress progress;
             batch.run(db, models, progress).send(res);
         } catch (const std::invalid_argument& e) {
@@ -1567,7 +1567,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     if (!hosted) {
         svr.Post("/doc/reindex", indexDocument);
         auto job = scoped([jobs](const httplib::Request& req, httplib::Response& res, VectorDB&, DocumentDB& db) {
-            jobs->poll(req.get_header_value("X-GraphVDB-Session"), req.matches[1].str(),
+            jobs->poll(req.get_header_value("X-VectorDB-Session"), req.matches[1].str(),
                        req.method == "DELETE", db).send(res);
         });
         svr.Get(R"(/doc/reindex/([^/]+))", job);
@@ -1916,7 +1916,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
 
     // Serve index.html
     svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
-        if (hosted) { res.set_content(R"({"service":"GraphVDB"})", "application/json"); return; }
+        if (hosted) { res.set_content(R"({"service":"VectorDB"})", "application/json"); return; }
         std::ifstream f("index.html");
         if (!f.is_open()) { res.status = 404; return; }
         res.set_content(
@@ -1926,7 +1926,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     });
 }
 
-#ifndef GRAPHVDB_NO_MAIN
+#ifndef VECTORDB_NO_MAIN
 int main() try {
     const int port = parseNumber<int>(portSetting,"PORT");
     if (port < 1 || port > 65535) throw std::invalid_argument("PORT must be between 1 and 65535");
@@ -1936,7 +1936,7 @@ int main() try {
         std::cerr << "Missing HTTPS deployment configuration" << std::endl;
         return 1;
     }
-    std::cout << "GraphVDB on port " << port << " using "
+    std::cout << "VectorDB on port " << port << " using "
               << (hosted ? "SageMaker" : "local Ollama") << std::endl;
 
     demoConfig();
@@ -1950,7 +1950,7 @@ int main() try {
     configureServer(svr, workspaces, models, localPairScorer());
     return svr.listen(hosted ? "0.0.0.0" : "127.0.0.1", port) ? 0 : 1;
 } catch (const std::exception& e) {
-    std::cerr << "Cannot start GraphVDB: " << e.what() << '\n';
+    std::cerr << "Cannot start VectorDB: " << e.what() << '\n';
     return 1;
 }
 #endif

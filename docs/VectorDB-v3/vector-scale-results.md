@@ -24,7 +24,7 @@ Windows-11-10.0.26300-SP0 (AMD64) on Intel64 Family 6 Model 154 Stepping 3, Genu
 
 Source baseline `2288fa55fb9f1bbf46c83f9356183db39fbdf34e`. Worker SHA-256 `5d83a39a9267998ba1347064b19e6495fef57d91daeee4f341c10cf22e449c61`.
 
-GraphVDB v1 synthetic clusters and boundaries, seed 202605, euclidean distance. All rows eligible. IDs follow insertion order. HNSW uses M 16, construction breadth 100 and search breadth 100. IVF uses 64 lists and 16 probes. Index seed 42. IVF-PQ rescores up to five times k originals from disk.
+VectorDB v1 synthetic clusters and boundaries, seed 202605, euclidean distance. All rows eligible. IDs follow insertion order. HNSW uses M 16, construction breadth 100 and search breadth 100. IVF uses 64 lists and 16 probes. Index seed 42. IVF-PQ rescores up to five times k originals from disk.
 
 Each worker has a 768 MiB limit and 240 seconds. Each workload has 4096 MiB of scratch. Truth uses blocks of 4096 rows.
 

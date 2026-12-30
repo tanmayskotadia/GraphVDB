@@ -105,7 +105,7 @@ def generate(folder, n, dims, cfg):
         splits[name] = dict(file=path.name, rows=size, sha256=digest(path))
         if time.monotonic() >= deadline:
             raise BudgetError("Generation timed out")
-    common = dict(generator="graphvdb-v1", synthetic=True, dimension=dims, seed=cfg["seed"],
+    common = dict(generator=workload.GENERATOR, synthetic=True, dimension=dims, seed=cfg["seed"],
                   layout="little-endian float32, row-major")
     save(folder/"train.json", dict(common, train=splits["train"], insertionOrder="1..count in file order"))
     save(folder/"test.json", dict(common, tuning=splits["tuning"], warmup=splits["warmup"],
@@ -118,7 +118,7 @@ def generate(folder, n, dims, cfg):
 
 def worker(binary, folder, target, args, limits):
     env = dict(os.environ, TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder),
-               GRAPHVDB_BENCH_LIMIT=str(limits["memoryLimit"]))
+               VECTORDB_BENCH_LIMIT=str(limits["memoryLimit"]))
     with (folder/target).open("wb") as out:
         try:
             result = subprocess.run([binary, *args], cwd=folder, env=env, stdout=out,

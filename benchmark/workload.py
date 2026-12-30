@@ -10,6 +10,9 @@ from statistics import mean
 
 PROTOCOL = {"warmups": 10, "measured": 100, "ks": [5, 10], "repeats": 3}
 FILES = ("train.f32", "warmup.f32", "queries.f32")
+GENERATOR = "vectordb-v1"
+# Part of the v1 random stream. Changing this invalidates published fingerprints.
+V1_SEED_NAMESPACE = "graphvdb-v1"
 
 
 def digest(path):
@@ -29,7 +32,7 @@ def vectors(split, size, dims, seed):
     # edges, repeated training rows, and held-out points close to bisectors.
     centers = [(4, 4), (-4, 4), (-4, -4), (4, -4)]
     pack = struct.Struct(f"<{dims}f").pack
-    rng = random.Random(f"graphvdb-v1/{seed}/{dims}/{split}")
+    rng = random.Random(f"{V1_SEED_NAMESPACE}/{seed}/{dims}/{split}")
     for i in range(size):
         if split == "train.f32" and i % 97 == 96:
             yield previous, group, "duplicate"
@@ -59,7 +62,7 @@ def generate(folder, count, dims, seed, metric, category=None, exclude_id=None):
                     categories.append(f"cluster-{group}")
                 if split == "queries.f32":
                     kinds.append(kind)
-    manifest = dict(generator="graphvdb-v1", synthetic=True, count=count, dimension=dims,
+    manifest = dict(generator=GENERATOR, synthetic=True, count=count, dimension=dims,
                     seed=seed, metric=metric, categories=categories,
                     filters={} if category is None else {"category":category},
                     excludeId=exclude_id, protocol=PROTOCOL,
@@ -79,7 +82,7 @@ def validate(folder):
             or (categories is None and (filters or "categories" in data))
             or (categories is not None and (not isinstance(categories,list) or len(categories)!=data["count"]
                 or not all(isinstance(label,str) for label in categories)))
-            or data["generator"] != "graphvdb-v1" or data["synthetic"] is not True
+            or data["generator"] not in (GENERATOR, V1_SEED_NAMESPACE) or data["synthetic"] is not True
             or data["metric"] not in ("euclidean", "cosine", "manhattan")
             or data["count"] not in (1000, 10000) or data["dimension"] not in (16, 768)
             or len(data["queryKinds"]) != PROTOCOL["measured"]):

@@ -6,6 +6,7 @@ a.out
 
 # Build directories
 build/
+.vectordb/
 .graphvdb/
 *.gvdb
 bin/

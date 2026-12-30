@@ -83,6 +83,11 @@ def fixtures(folder, binary):
     for name in (*workload.FILES, "workload.json", "truth.jsonl"):
         assert (folder / "first" / name).read_bytes() == (folder / "second" / name).read_bytes()
     print("PASS two identical workloads and reference exports", data["sha256"])
+    assert data["generator"] == "vectordb-v1"
+    assert data["sha256"]["queries.f32"] == "489470eca1d4b8078b2456788d622b53f11ab1220f414c7869d48839137f19d2"
+    workload.save(dest / "workload.json", dict(data, generator=workload.V1_SEED_NAMESPACE))
+    assert workload.validate(dest)["sha256"] == data["sha256"]
+    workload.save(dest / "workload.json", data)
     train = dest / "train.f32"
     train.write_bytes(train.read_bytes()[::-1])
     try:

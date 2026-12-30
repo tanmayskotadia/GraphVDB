@@ -1,4 +1,5 @@
 build/
+.vectordb/
 .graphvdb/
 *.gvdb
 benchmark/

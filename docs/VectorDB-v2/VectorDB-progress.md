@@ -1,8 +1,8 @@
-# GraphVDB implementation tracker
+# VectorDB implementation tracker
 
 ## Version 3 vector search at scale
 
-**v3/19a–19d passed on Windows on 30 December 2026 with the measurement limits below.** The 05b and v3/16f prerequisites passed. The largest timed size was 100,000 rows. Both million-row fixtures have verified exact answers only. [Comparison and reproduction commands](../GraphVDB-v3/vector-scale-results.md) · [Local runner](../../benchmark/scale.py) · [Independent audit](../../benchmark/scale_report.py) · [Regression cases](../../tests/scale_tests.py)
+**v3/19a–19d passed on Windows on 30 December 2026 with the measurement limits below.** The 05b and v3/16f prerequisites passed. The largest timed size was 100,000 rows. Both million-row fixtures have verified exact answers only. [Comparison and reproduction commands](../VectorDB-v3/vector-scale-results.md) · [Local runner](../../benchmark/scale.py) · [Independent audit](../../benchmark/scale_report.py) · [Regression cases](../../tests/scale_tests.py)
 
 Next is **v3/19e**. R3 and R4 passed. Review at least three labeled questions from each of the six groups and split by parent document before tuning.
 
@@ -39,7 +39,7 @@ The tested source, tests and report before this tracker edit have Git tree `2218
 
 ## Version 3 hybrid search
 
-**v3/18a–18e and R4 passed on Windows on 30 December 2026.** The [Linux regression and Docker build](https://github.com/tanmayskotadia/GraphVDB/actions/runs/52757705842) also passed.
+**v3/18a–18e and R4 passed on Windows on 30 December 2026.** The [Linux regression and Docker build](https://github.com/tanmayskotadia/VectorDB/actions/runs/52757705842) also passed.
 
 The starting commit was `0fdd92b6444e00296a41728a1a89d0bb71f6b946`. The tested source and test tree before this tracker edit was `f28dce4ea0d5ff2d9fcd9522da001ec52bccaff6`. Local evidence is in `build/evidence/hybrid-methods/`. The planning and interview files remain untracked.
 
@@ -73,7 +73,7 @@ Windows, GCC 16.1.0, Python 3.12.5, Chrome 159.0.8154.113 and Node 24.14.1. The 
 | `python -X utf8 -u tests/<suite>.py <rag_server.exe>` | Resumed with the same binaries. All remaining suites exited 0 in `documents.log` for hybrid, keyword, context and grounded APIs plus `grounded_hosted.py` without a binary argument. Final hybrid and grounded reruns exited 0 in `final-api.log`. The hybrid suite recorded 911 checks over 362 requests. |
 | `python -X utf8 -u tests/phase01.py --channel chrome` | Exit 0 in `browser.log`, screenshots in `../phase01-browser-k1uw3m9w/`. The expanded selector tests passed separately on both builds in `selector.log` with `hybrid-*-local.png` and `hybrid-*-static.png`. |
 | `npm.cmd test`, `npm.cmd run build`, `python -X utf8 -u tests/phase05.py` | All exited 0. See `npm.log` for 21 passes, `static.log` for the build and `metrics.log` for 22,800 numeric samples. Only the API origin differed in the static page. |
-| Real CPU runs against `graphvdb.exe` | `hybrid_cpu.py`, `context_cpu.py`, `reranker_cpu.py`, `reranker_eval.py`, `grounded_cpu.py` and `grounded_browser.py` exited 0. See the corresponding logs. Both hybrid choices found Bluebird 47 on all three dense indexes. Chrome verified the original citation with local Ollama and the CPU cross-encoder. |
+| Real CPU runs against `vectordb.exe` | `hybrid_cpu.py`, `context_cpu.py`, `reranker_cpu.py`, `reranker_eval.py`, `grounded_cpu.py` and `grounded_browser.py` exited 0. See the corresponding logs. Both hybrid choices found Bluebird 47 on all three dense indexes. Chrome verified the original citation with local Ollama and the CPU cross-encoder. |
 
 The refreshed `db.exe` matches the tested server with SHA-256 prefix `B88E1C1D2CDE6895`. The launcher smoke test and 71 focused API requests passed in `launcher-final.log` after accounting for Windows text-mode line endings. To restore the prior local launcher, stop the server and copy back `previous-db.exe` from the evidence directory. Restarting clears in-memory documents.
 
@@ -102,7 +102,7 @@ K1 used “Bluebird room” against ID 1 “bluebird room”, ID 2 “room” an
 
 ### Verification on 30 December 2026
 
-Windows, GCC 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159.0.8154.113. The following commands exited 0 on their final runs. The server path was `build/evidence/phase00-ntw0d1t_/graphvdb.exe`. No new dependencies, data migration or hosted inference were needed. Linux and Docker were not run locally.
+Windows, GCC 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159.0.8154.113. The following commands exited 0 on their final runs. The server path was `build/evidence/phase00-ntw0d1t_/vectordb.exe`. No new dependencies, data migration or hosted inference were needed. Linux and Docker were not run locally.
 
 | Command | Evidence |
 | --- | --- |
@@ -153,12 +153,12 @@ Windows, GCC 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159. Each command be
 | `python -u tests/hybrid_cpu.py <server>` and `python -u tests/context_cpu.py <server>` | Real local Ollama, CPU-only Nomic embeddings and Llama 3.2. See `hybrid_cpu.log` and `context_cpu.log`. |
 | `build/reranker/venv/Scripts/python.exe -u tests/<test>.py <server>` for `reranker_cpu`, `reranker_eval` and `grounded_cpu` | Separate logs by test name and `integration.log`. Real CPU cross-encoder, paired retrieval, cited Bluebird 47 answer, abstentions and scorer outage. |
 
-The CPU runs used `build/evidence/cleanup/docker-inputs/graphvdb.exe` (SHA-256 prefix `2292BB74E8DD2097`). The refreshed local `db.exe` came from the full offline build (`7CC0A12D11FCF99D`). The local launcher page matches the repository page. The prior binary and page remain in `cleanup/graphvdb.exe` and `cleanup/previous-page.html`. See `local.log` for the smoke test.
+The CPU runs used `build/evidence/cleanup/docker-inputs/vectordb.exe` (SHA-256 prefix `2292BB74E8DD2097`). The refreshed local `db.exe` came from the full offline build (`7CC0A12D11FCF99D`). The local launcher page matches the repository page. The prior binary and page remain in `cleanup/vectordb.exe` and `cleanup/previous-page.html`. See `local.log` for the smoke test.
 
 ## Version 2 archive
 
 
-Use this file to resume work. Links to the [PRD](GraphVDB-PRD-v2.md) and [implementation plan](GraphVDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
+Use this file to resume work. Links to the [PRD](VectorDB-PRD-v2.md) and [implementation plan](VectorDB-Implementation-Plan-v2.md) refer to the local planning copies alongside this tracker. The PRD defines behavior and the plan defines the changes and acceptance tests. Git ignores local evidence under `build/evidence/`. See `phase00-61dba9f/` for the baseline and `phase01/` for the query changes.
 
 **18a–18e passed on Windows.** The [in-memory Vamana tests](#vamana-verification) measured 91.9% recall@10 at query list size 10 and 100% at size 64 on 10,000 synthetic vectors. Next is **18f**. R4 and Linux container verification remain open.
 
@@ -170,7 +170,7 @@ Earlier verification covers the [Phases 00–04 audit](#phases-00-to-04-audit), 
 
 ## Resume a coding session
 
-1. Read the [operating rules](GraphVDB-Implementation-Plan-v2.md#operating-rules-for-the-coding-ai) and [coding brief](GraphVDB-Implementation-Plan-v2.md#instructions-for-each-ai-coding-session). Find the earliest authorized row with verified prerequisites. On a new checkout without prior evidence, start at **00a**.
+1. Read the [operating rules](VectorDB-Implementation-Plan-v2.md#operating-rules-for-the-coding-ai) and [coding brief](VectorDB-Implementation-Plan-v2.md#instructions-for-each-ai-coding-session). Find the earliest authorized row with verified prerequisites. On a new checkout without prior evidence, start at **00a**.
 2. Open the task link and its PRD link. Read the exact row, the phase details and any linked fixtures. Recheck the current files, last build and handoff before editing. Keep a single task in progress.
 3. Update the row to **In progress**. Run the focused test and applicable regressions after the final edit. Append a handoff below. Replace the evidence dash with its link. Use **Pass** only for verified results. Use **Fail** or **Blocked** and give the reason when appropriate.
 4. If a dependency fails, continue another authorized row with satisfied prerequisites. Reopen a pass if its inputs, contracts or code change. A missing real model, SSD, license or scale run remains visible even if the local client passes.
@@ -180,262 +180,262 @@ Earlier verification covers the [Phases 00–04 audit](#phases-00-to-04-audit), 
 
 | Release | Verify after | Evidence | Status |
 | --- | --- | --- | --- |
-| R1 | 06c | [Four-method release](GraphVDB-Implementation-Plan-v2.md#r1-accept-the-four-method-release) | [Pass on Windows](#phases-05-and-06-audit) · Linux unverified |
-| R2 | 07b, 08c, 09c, 10f | [Local database](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | [Pass on Windows in both modes](#phases-07-to-10-review) · Linux unverified |
-| R3 | 11e, 12e, 13e, 14e, 15e | [End-to-end RAG](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end) | [Pass on Windows with local CPU models and controlled failures](#grounded-answer-review) · Linux and live cloud unverified |
-| R4 | 16f, 17e, 18e, 18j, 19e, 20e | [Real CPU backends](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | In progress |
-| R5 | 21a through 21h, R1 through R4 | [Reviewed evaluation](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) and [release checks](GraphVDB-Implementation-Plan-v2.md#release-verification-and-recovery) | Not run |
+| R1 | 06c | [Four-method release](VectorDB-Implementation-Plan-v2.md#r1-accept-the-four-method-release) | [Pass on Windows](#phases-05-and-06-audit) · Linux unverified |
+| R2 | 07b, 08c, 09c, 10f | [Local database](VectorDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | [Pass on Windows in both modes](#phases-07-to-10-review) · Linux unverified |
+| R3 | 11e, 12e, 13e, 14e, 15e | [End-to-end RAG](VectorDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end) | [Pass on Windows with local CPU models and controlled failures](#grounded-answer-review) · Linux and live cloud unverified |
+| R4 | 16f, 17e, 18e, 18j, 19e, 20e | [Real CPU backends](VectorDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | In progress |
+| R5 | 21a through 21h, R1 through R4 | [Reviewed evaluation](VectorDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) and [release checks](VectorDB-Implementation-Plan-v2.md#release-verification-and-recovery) | Not run |
 
 ## 00 Baseline and regression harness
 
-PRD [Scope](GraphVDB-PRD-v2.md#section1) and plan [page 3](GraphVDB-Implementation-Plan-v2.md#phase-00-establish-the-baseline), [page 4](GraphVDB-Implementation-Plan-v2.md#build-and-verification-commands).
+PRD [Scope](VectorDB-PRD-v2.md#section1) and plan [page 3](VectorDB-Implementation-Plan-v2.md#phase-00-establish-the-baseline), [page 4](VectorDB-Implementation-Plan-v2.md#build-and-verification-commands).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [00a](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Capture a clean baseline | Start | Pass | [00a](#00a-attempt-1) |
-| [00b](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Add engine and HTTP tests | 00a | Pass | [00b](#00b-attempt-1) |
-| [00c](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Freeze the original RAG contract | 00b | Pass | [00c](#00c-attempt-1) |
+| [00a](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Capture a clean baseline | Start | Pass | [00a](#00a-attempt-1) |
+| [00b](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Add engine and HTTP tests | 00a | Pass | [00b](#00b-attempt-1) |
+| [00c](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Freeze the original RAG contract | 00b | Pass | [00c](#00c-attempt-1) |
 
 ## 01 Repeatable requests
 
-PRD [01](GraphVDB-PRD-v2.md#section3) and plan [page 5](GraphVDB-Implementation-Plan-v2.md#phase-01-reuse-one-search-request).
+PRD [01](VectorDB-PRD-v2.md#section3) and plan [page 5](VectorDB-Implementation-Plan-v2.md#phase-01-reuse-one-search-request).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [01a](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Reuse one numeric query | 00c | Pass | [01a](#01a-attempt-1) |
-| [01b](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Bind requests to revisions | 01a | Pass | [01b](#01b-attempt-1) |
+| [01a](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Reuse one numeric query | 00c | Pass | [01a](#01a-attempt-1) |
+| [01b](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Bind requests to revisions | 01a | Pass | [01b](#01b-attempt-1) |
 
 ## 02 Exact search
 
-PRD [02](GraphVDB-PRD-v2.md#section4) and plan [page 6](GraphVDB-Implementation-Plan-v2.md#phase-02-make-exact-search-dependable).
+PRD [02](VectorDB-PRD-v2.md#section4) and plan [page 6](VectorDB-Implementation-Plan-v2.md#phase-02-make-exact-search-dependable).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [02a](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Check scans against the reference | 01b | Pass | [02a](#02a-attempt-1) |
-| [02b](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Correct tree pruning and ties | 02a | Pass | [02b](#02b-attempt-1) |
+| [02a](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Check scans against the reference | 01b | Pass | [02a](#02a-attempt-1) |
+| [02b](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Correct tree pruning and ties | 02a | Pass | [02b](#02b-attempt-1) |
 
 ## 03 Metric-specific HNSW
 
-PRD [03](GraphVDB-PRD-v2.md#section5) and plan [page 7](GraphVDB-Implementation-Plan-v2.md#phase-03-bind-hnsw-to-its-metric).
+PRD [03](VectorDB-PRD-v2.md#section5) and plan [page 7](VectorDB-Implementation-Plan-v2.md#phase-03-bind-hnsw-to-its-metric).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [03a](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Bind graphs to their build settings | 02b | Pass | [Results](#03a-attempt-1) |
-| [03b](GraphVDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Expose query breadth | 03a | Pass | [Results](#03b-attempt-1) |
+| [03a](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Bind graphs to their build settings | 02b | Pass | [Results](#03a-attempt-1) |
+| [03b](VectorDB-Implementation-Plan-v2.md#tasks-00-to-03-protect-the-baseline) | Expose query breadth | 03a | Pass | [Results](#03b-attempt-1) |
 
 ## 04 Collections and API
 
-PRD [04](GraphVDB-PRD-v2.md#section6) and plan [page 8](GraphVDB-Implementation-Plan-v2.md#phase-04a-introduce-collection-ownership), [page 9](GraphVDB-Implementation-Plan-v2.md#phase-04b-define-the-api-contract), [page 10](GraphVDB-Implementation-Plan-v2.md#phase-04c-publish-consistent-updates).
+PRD [04](VectorDB-PRD-v2.md#section6) and plan [page 8](VectorDB-Implementation-Plan-v2.md#phase-04a-introduce-collection-ownership), [page 9](VectorDB-Implementation-Plan-v2.md#phase-04b-define-the-api-contract), [page 10](VectorDB-Implementation-Plan-v2.md#phase-04c-publish-consistent-updates).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [04a](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Own records by collection | 03b | Pass | [Results](#04a-attempt-1) |
-| [04b](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Create and insert atomically | 04a | Pass | [Results](#04b-attempt-1) |
-| [04c](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Replace and delete by revision | 04b | Pass | [Results](#04c-attempt-1) |
-| [04d](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Publish builds and compare views | 04c | Pass | [Results](#04d-attempt-1) |
-| [04e](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Connect collection controls | 04d | Pass | [Results](#04e-attempt-1) |
+| [04a](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Own records by collection | 03b | Pass | [Results](#04a-attempt-1) |
+| [04b](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Create and insert atomically | 04a | Pass | [Results](#04b-attempt-1) |
+| [04c](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Replace and delete by revision | 04b | Pass | [Results](#04c-attempt-1) |
+| [04d](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Publish builds and compare views | 04c | Pass | [Results](#04d-attempt-1) |
+| [04e](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Connect collection controls | 04d | Pass | [Results](#04e-attempt-1) |
 
 ## 05 Benchmark runner
 
-PRD [05](GraphVDB-PRD-v2.md#section7) and plan [page 11](GraphVDB-Implementation-Plan-v2.md#phase-05-measure-recall-and-cost).
+PRD [05](VectorDB-PRD-v2.md#section7) and plan [page 11](VectorDB-Implementation-Plan-v2.md#phase-05-measure-recall-and-cost).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [05a](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Export reproducible query sets | 04e | Pass | [Results](#05a-attempt-1) / [Audit](#phases-05-and-06-audit) |
-| [05b](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Verify timing and memory reports | 05a | Pass | [Results](#05b-attempt-1) / [Audit](#phases-05-and-06-audit) |
+| [05a](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Export reproducible query sets | 04e | Pass | [Results](#05a-attempt-1) / [Audit](#phases-05-and-06-audit) |
+| [05b](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Verify timing and memory reports | 05a | Pass | [Results](#05b-attempt-1) / [Audit](#phases-05-and-06-audit) |
 
 ## 06 IVF-Flat
 
-PRD [06](GraphVDB-PRD-v2.md#section8) and plan [page 12](GraphVDB-Implementation-Plan-v2.md#phase-06-build-the-ivf-flat-index).
+PRD [06](VectorDB-PRD-v2.md#section8) and plan [page 12](VectorDB-Implementation-Plan-v2.md#phase-06-build-the-ivf-flat-index).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [06a](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Train and assign lists | 05b | Pass | [Results](#06a-attempt-1) / [Audit](#phases-05-and-06-audit) |
-| [06b](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Probe and rescore | 06a | Pass | [Results](#06b-attempt-1) / [Audit](#phases-05-and-06-audit) |
-| [06c](GraphVDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Expose IVF-Flat and run R1 | 06b | Pass | [Results](#06c-attempt-1) / [Audit](#phases-05-and-06-audit) |
+| [06a](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Train and assign lists | 05b | Pass | [Results](#06a-attempt-1) / [Audit](#phases-05-and-06-audit) |
+| [06b](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Probe and rescore | 06a | Pass | [Results](#06b-attempt-1) / [Audit](#phases-05-and-06-audit) |
+| [06c](VectorDB-Implementation-Plan-v2.md#tasks-04-to-06-deliver-four-search-methods) | Expose IVF-Flat and run R1 | 06b | Pass | [Results](#06c-attempt-1) / [Audit](#phases-05-and-06-audit) |
 
 ## 07 Trace and replay
 
-PRD [07](GraphVDB-PRD-v2.md#section9) and plan [page 14](GraphVDB-Implementation-Plan-v2.md#phase-07-replay-real-search-decisions).
+PRD [07](VectorDB-PRD-v2.md#section9) and plan [page 14](VectorDB-Implementation-Plan-v2.md#phase-07-replay-real-search-decisions).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [07a](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Record real search events | 06c | Pass | [Evidence](#07a-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
-| [07b](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Replay the projected query | 07a | Pass | [Evidence](#07b-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [07a](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Record real search events | 06c | Pass | [Evidence](#07a-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [07b](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Replay the projected query | 07a | Pass | [Evidence](#07b-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
 
 ## 08 Metadata filters
 
-PRD [08](GraphVDB-PRD-v2.md#section10) and plan [page 15](GraphVDB-Implementation-Plan-v2.md#phase-08-apply-metadata-filters-correctly).
+PRD [08](VectorDB-PRD-v2.md#section10) and plan [page 15](VectorDB-Implementation-Plan-v2.md#phase-08-apply-metadata-filters-correctly).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [08a](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Maintain eligibility | 06c | Pass | [Evidence](#08a-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
-| [08b](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Filter approximate search | 08a | Pass | [Evidence](#08b-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
-| [08c](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Verify filters across all views | 08b | Pass | [Evidence](#08c-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [08a](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Maintain eligibility | 06c | Pass | [Evidence](#08a-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [08b](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Filter approximate search | 08a | Pass | [Evidence](#08b-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [08c](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Verify filters across all views | 08b | Pass | [Evidence](#08c-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
 
 ## 09 Local snapshots
 
-PRD [09](GraphVDB-PRD-v2.md#section11) and plan [page 16](GraphVDB-Implementation-Plan-v2.md#phase-09-restore-a-local-collection).
+PRD [09](VectorDB-PRD-v2.md#section11) and plan [page 16](VectorDB-Implementation-Plan-v2.md#phase-09-restore-a-local-collection).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [09a](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Write a validated snapshot | 06c | Pass | [Evidence](#09a-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
-| [09b](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Open a separate store | 09a | Pass | [Evidence](#09b-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
-| [09c](GraphVDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Add local Save and Open | 09b | Pass | [Evidence](#09c-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [09a](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Write a validated snapshot | 06c | Pass | [Evidence](#09a-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [09b](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Open a separate store | 09a | Pass | [Evidence](#09b-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
+| [09c](VectorDB-Implementation-Plan-v2.md#tasks-07-to-09-explain-and-protect-stored-data) | Add local Save and Open | 09b | Pass | [Evidence](#09c-attempt-1) · [Recheck](#tasks-07-to-09-joint-check) · [Review](#phases-07-to-10-review) |
 
 ## 10 IVF-PQ and rescoring
 
-PRD [10](GraphVDB-PRD-v2.md#section12) and plan [page 17](GraphVDB-Implementation-Plan-v2.md#phase-10-build-ivf-pq-with-exact-rescoring).
+PRD [10](VectorDB-PRD-v2.md#section12) and plan [page 17](VectorDB-Implementation-Plan-v2.md#phase-10-build-ivf-pq-with-exact-rescoring).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [10a](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Train residual codebooks | 06c | Pass | [Evidence](#10a-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
-| [10b](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Score codes within each list | 10a | Pass | [Evidence](#10b-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
-| [10c](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Rerank a global shortlist | 10b | Pass | [Evidence](#10c-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
-| [10d](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Read originals by ID | 10c, 08c, 09b | Pass | [Evidence](#10d-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
-| [10e](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Connect compressed search | 10d | Pass | [Evidence](#10e-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
-| [10f](GraphVDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Recheck local storage and R2 | 10e, 07b, 09c | Pass | [Evidence](#10f-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
+| [10a](VectorDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Train residual codebooks | 06c | Pass | [Evidence](#10a-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
+| [10b](VectorDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Score codes within each list | 10a | Pass | [Evidence](#10b-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
+| [10c](VectorDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Rerank a global shortlist | 10b | Pass | [Evidence](#10c-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
+| [10d](VectorDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Read originals by ID | 10c, 08c, 09b | Pass | [Evidence](#10d-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
+| [10e](VectorDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Connect compressed search | 10d | Pass | [Evidence](#10e-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
+| [10f](VectorDB-Implementation-Plan-v2.md#tasks-10-validate-compressed-search) | Recheck local storage and R2 | 10e, 07b, 09c | Pass | [Evidence](#10f-attempt-1) · [Recheck](#tasks-10-verification) · [Review](#phases-07-to-10-review) |
 
 ## 11 Original passages and RAG compatibility
 
-PRD [11](GraphVDB-PRD-v2.md#section14) and plan [page 22](GraphVDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path), [page 27](GraphVDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests), [page 28](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end).
+PRD [11](VectorDB-PRD-v2.md#section14) and plan [page 22](VectorDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path), [page 27](VectorDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests), [page 28](VectorDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [11a](GraphVDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Share retrieval across document routes | 00c, 04d, 08c | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
-| [11b](GraphVDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Track chunk source spans | 11a | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
-| [11c](GraphVDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Publish a whole document atomically | 11b | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
-| [11d](GraphVDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Scope deletion and filters | 11c | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
-| [11e](GraphVDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Open evidence by stable ID | 11d | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
+| [11a](VectorDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Share retrieval across document routes | 00c, 04d, 08c | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
+| [11b](VectorDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Track chunk source spans | 11a | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
+| [11c](VectorDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Publish a whole document atomically | 11b | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
+| [11d](VectorDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Scope deletion and filters | 11c | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
+| [11e](VectorDB-Implementation-Plan-v2.md#phase-11-preserve-the-original-rag-path) | Open evidence by stable ID | 11d | Pass | [Results](#phase-11-verification) · [Review](#phase-11-review) |
 
 ## 12 BM25, hybrid search and RRF
 
-PRD [12](GraphVDB-PRD-v2.md#section15) and plan [page 27](GraphVDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests), [page 28](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end).
+PRD [12](VectorDB-PRD-v2.md#section15) and plan [page 27](VectorDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests), [page 28](VectorDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [12a](GraphVDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Tokenize and score a reference corpus | 11d | Pass | [Checks](#phase-12-verification) |
-| [12b](GraphVDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Maintain BM25 postings | 12a | Pass | [Checks](#phase-12-verification) |
-| [12c](GraphVDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Retrieve dense candidates | 12b, 06c | Pass | [Checks](#phase-12-verification) |
-| [12d](GraphVDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Merge ranks with RRF | 12c | Pass | [Checks](#phase-12-verification) |
-| [12e](GraphVDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Wire both document routes | 12d | Pass | [Checks](#phase-12-verification) |
+| [12a](VectorDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Tokenize and score a reference corpus | 11d | Pass | [Checks](#phase-12-verification) |
+| [12b](VectorDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Maintain BM25 postings | 12a | Pass | [Checks](#phase-12-verification) |
+| [12c](VectorDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Retrieve dense candidates | 12b, 06c | Pass | [Checks](#phase-12-verification) |
+| [12d](VectorDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Merge ranks with RRF | 12c | Pass | [Checks](#phase-12-verification) |
+| [12e](VectorDB-Implementation-Plan-v2.md#phase-12-implement-bm25-and-hybrid-search) | Wire both document routes | 12d | Pass | [Checks](#phase-12-verification) |
 
 ## 13 Contextual retrieval
 
-PRD [13](GraphVDB-PRD-v2.md#section16) and plan [page 27](GraphVDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests).
+PRD [13](VectorDB-PRD-v2.md#section16) and plan [page 27](VectorDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [13a](GraphVDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Separate source and prefix | 11c, 12b | Pass | [Checks](#phase-13-verification) |
-| [13b](GraphVDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Fit prompts to context limits | 13a | Pass | [Checks](#phase-13-verification) |
-| [13c](GraphVDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Generate scoped descriptions | 13b | Pass | [Checks](#phase-13-verification) |
-| [13d](GraphVDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Reindex both branches together | 13c | Pass | [Checks](#phase-13-verification) |
-| [13e](GraphVDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Show the real indexing mode | 13d | Pass | [Checks](#phase-13-verification) |
+| [13a](VectorDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Separate source and prefix | 11c, 12b | Pass | [Checks](#phase-13-verification) |
+| [13b](VectorDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Fit prompts to context limits | 13a | Pass | [Checks](#phase-13-verification) |
+| [13c](VectorDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Generate scoped descriptions | 13b | Pass | [Checks](#phase-13-verification) |
+| [13d](VectorDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Reindex both branches together | 13c | Pass | [Checks](#phase-13-verification) |
+| [13e](VectorDB-Implementation-Plan-v2.md#phase-13-build-contextual-retrieval) | Show the real indexing mode | 13d | Pass | [Checks](#phase-13-verification) |
 
 ## 14 CPU cross-encoder
 
-PRD [14](GraphVDB-PRD-v2.md#section17) and [Phase 14 plan](GraphVDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs).
+PRD [14](VectorDB-PRD-v2.md#section17) and [Phase 14 plan](VectorDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [14a](GraphVDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Validate pair scoring | 12d | Pass | [Checks](#phase-14a-verification) |
-| [14b](GraphVDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Run a real CPU model | 14a | Pass | [Checks](#phase-14b-verification) |
-| [14c](GraphVDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Batch and bound inputs | 14a | Pass | [Checks](#phase-14c-verification) |
-| [14d](GraphVDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Handle timeout and fallback | 14c | Pass | [Checks](#phase-14d-verification) |
-| [14e](GraphVDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Compare relevance and latency | 14b, 14d | Pass | [Checks](#phase-14e-verification) |
+| [14a](VectorDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Validate pair scoring | 12d | Pass | [Checks](#phase-14a-verification) |
+| [14b](VectorDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Run a real CPU model | 14a | Pass | [Checks](#phase-14b-verification) |
+| [14c](VectorDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Batch and bound inputs | 14a | Pass | [Checks](#phase-14c-verification) |
+| [14d](VectorDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Handle timeout and fallback | 14c | Pass | [Checks](#phase-14d-verification) |
+| [14e](VectorDB-Implementation-Plan-v2.md#phase-14-score-question-and-passage-pairs) | Compare relevance and latency | 14b, 14d | Pass | [Checks](#phase-14e-verification) |
 
 ## 15 Grounded answers and citations
 
-PRD [15](GraphVDB-PRD-v2.md#section18) and plan [page 27](GraphVDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests), [page 28](GraphVDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end).
+PRD [15](VectorDB-PRD-v2.md#section18) and plan [page 27](VectorDB-Implementation-Plan-v2.md#document-api-contract-for-enhanced-requests), [page 28](VectorDB-Implementation-Plan-v2.md#r3-test-the-retrieval-pipeline-end-to-end).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [15a](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Freeze the evidence set | 12e | Pass | [Source identity](#phase-15-verification) |
-| [15b](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Check answerability and budget | 15a | Pass | [Token limits](#grounded-answer-review) |
-| [15c](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Validate quotes and labels | 15b | Pass | [Claim checks](#grounded-answer-review) |
-| [15d](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Reject unsupported claims | 15c | Pass | [CPU checks](#grounded-answer-review) |
-| [15e](GraphVDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Show grounded answers and links | 15d | Pass | [Browser checks](#grounded-answer-review) |
+| [15a](VectorDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Freeze the evidence set | 12e | Pass | [Source identity](#phase-15-verification) |
+| [15b](VectorDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Check answerability and budget | 15a | Pass | [Token limits](#grounded-answer-review) |
+| [15c](VectorDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Validate quotes and labels | 15b | Pass | [Claim checks](#grounded-answer-review) |
+| [15d](VectorDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Reject unsupported claims | 15c | Pass | [CPU checks](#grounded-answer-review) |
+| [15e](VectorDB-Implementation-Plan-v2.md#phase-15-ground-answers-in-source-text) | Show grounded answers and links | 15d | Pass | [Browser checks](#grounded-answer-review) |
 
 ## 16 Worker contract
 
-PRD [16](GraphVDB-PRD-v2.md#section19) and plan [pages 29–30](GraphVDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
+PRD [16](VectorDB-PRD-v2.md#section19) and plan [pages 29–30](VectorDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [16a](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Negotiate engine capabilities | 04d, 05b, 08b, 09b | Pass | [16a](#local-cpu-worker-verification) |
-| [16b](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Export immutable rows and IDs | 16a | Pass | [16b](#local-cpu-worker-verification) |
-| [16c](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Supervise the worker | 16b | Pass | [16c](#local-cpu-worker-verification) |
-| [16d](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Verify live results | 16c | Pass | [16d](#local-cpu-worker-verification) |
-| [16e](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Display actual backend status | 16d | Pass | [16e](#local-cpu-worker-verification) |
-| [16f](GraphVDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Isolate CPU dependencies | 16e | Pass | [16f](#local-cpu-worker-verification) |
+| [16a](VectorDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Negotiate engine capabilities | 04d, 05b, 08b, 09b | Pass | [16a](#local-cpu-worker-verification) |
+| [16b](VectorDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Export immutable rows and IDs | 16a | Pass | [16b](#local-cpu-worker-verification) |
+| [16c](VectorDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Supervise the worker | 16b | Pass | [16c](#local-cpu-worker-verification) |
+| [16d](VectorDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Verify live results | 16c | Pass | [16d](#local-cpu-worker-verification) |
+| [16e](VectorDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Display actual backend status | 16d | Pass | [16e](#local-cpu-worker-verification) |
+| [16f](VectorDB-Implementation-Plan-v2.md#phase-16-isolate-advanced-cpu-engines) | Isolate CPU dependencies | 16e | Pass | [16f](#local-cpu-worker-verification) |
 
 ## 17 IVF-RaBitQ
 
-PRD [17](GraphVDB-PRD-v2.md#section20) and plan [page 30](GraphVDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
+PRD [17](VectorDB-PRD-v2.md#section20) and plan [page 30](VectorDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [17a](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify Faiss support | 16f, 06c | Pass | [17a](#ivf-rabitq-verification) |
-| [17b](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Train and reload RaBitQ | 17a | Pass | [17b](#ivf-rabitq-verification) |
-| [17c](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Probe and refine | 17b | Pass | [17c](#ivf-rabitq-verification) |
-| [17d](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Measure memory and quality | 17c, 10f | Pass | [17d](#ivf-rabitq-verification) |
-| [17e](GraphVDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify the real backend | 17d | Pass | [17e](#ivf-rabitq-verification) |
+| [17a](VectorDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify Faiss support | 16f, 06c | Pass | [17a](#ivf-rabitq-verification) |
+| [17b](VectorDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Train and reload RaBitQ | 17a | Pass | [17b](#ivf-rabitq-verification) |
+| [17c](VectorDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Probe and refine | 17b | Pass | [17c](#ivf-rabitq-verification) |
+| [17d](VectorDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Measure memory and quality | 17c, 10f | Pass | [17d](#ivf-rabitq-verification) |
+| [17e](VectorDB-Implementation-Plan-v2.md#phase-17-add-ivf-rabitq-with-faiss-cpu) | Verify the real backend | 17d | Pass | [17e](#ivf-rabitq-verification) |
 
 ## 18 Vamana and DiskANN
 
-PRD [18](GraphVDB-PRD-v2.md#section21) and plan [page 30](GraphVDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
+PRD [18](VectorDB-PRD-v2.md#section21) and plan [page 30](VectorDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [18a](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Check robust pruning | 02a, 04d | Pass | [18a](#vamana-verification) |
-| [18b](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Explore the initial graph | 18a | Pass | [18b](#vamana-verification) |
-| [18c](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Build and validate Vamana | 18b | Pass | [18c](#vamana-verification) |
-| [18d](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Expose the native graph | 18c | Pass | [18d](#vamana-verification) |
-| [18e](GraphVDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Compare with the exact scan | 18d | Pass | [18e](#vamana-verification) |
-| [18f](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Verify SSD and runtime support | 16f | Not run | — |
-| [18g](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Build the disk index | 18f | Not run | — |
-| [18h](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Serve and measure SSD reads | 18g | Not run | — |
-| [18i](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Expose the disk search budget | 18h | Not run | — |
-| [18j](GraphVDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Recover an interrupted build | 18i | Not run | — |
+| [18a](VectorDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Check robust pruning | 02a, 04d | Pass | [18a](#vamana-verification) |
+| [18b](VectorDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Explore the initial graph | 18a | Pass | [18b](#vamana-verification) |
+| [18c](VectorDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Build and validate Vamana | 18b | Pass | [18c](#vamana-verification) |
+| [18d](VectorDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Expose the native graph | 18c | Pass | [18d](#vamana-verification) |
+| [18e](VectorDB-Implementation-Plan-v2.md#phase-18a-build-a-vamana-graph) | Compare with the exact scan | 18d | Pass | [18e](#vamana-verification) |
+| [18f](VectorDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Verify SSD and runtime support | 16f | Not run | — |
+| [18g](VectorDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Build the disk index | 18f | Not run | — |
+| [18h](VectorDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Serve and measure SSD reads | 18g | Not run | — |
+| [18i](VectorDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Expose the disk search budget | 18h | Not run | — |
+| [18j](VectorDB-Implementation-Plan-v2.md#phase-18b-serve-a-diskann-index-on-ssd) | Recover an interrupted build | 18i | Not run | — |
 
 ## 19 ScaNN and SOAR
 
-PRD [19](GraphVDB-PRD-v2.md#section22) and plan [page 30](GraphVDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
+PRD [19](VectorDB-PRD-v2.md#section22) and plan [page 30](VectorDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [19a](GraphVDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Verify the CPU wheel | 16f | Not run | — |
-| [19b](GraphVDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Map normalized rows | 19a | Not run | — |
-| [19c](GraphVDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Build baseline ScaNN | 19b | Not run | — |
-| [19d](GraphVDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Enable SOAR separately | 19c | Not run | — |
-| [19e](GraphVDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Compare both builds | 19d | Not run | — |
+| [19a](VectorDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Verify the CPU wheel | 16f | Not run | — |
+| [19b](VectorDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Map normalized rows | 19a | Not run | — |
+| [19c](VectorDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Build baseline ScaNN | 19b | Not run | — |
+| [19d](VectorDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Enable SOAR separately | 19c | Not run | — |
+| [19e](VectorDB-Implementation-Plan-v2.md#phase-19-compare-scann-and-soar) | Compare both builds | 19d | Not run | — |
 
 ## 20 DiskBBQ
 
-PRD [20](GraphVDB-PRD-v2.md#section23) and plan [page 30](GraphVDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
+PRD [20](VectorDB-PRD-v2.md#section23) and plan [page 30](VectorDB-Implementation-Plan-v2.md#shared-worker-messages-and-acceptance-tests).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [20a](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Test the local client and entitlement | 16f | Not run | — |
-| [20b](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Verify an isolated mapping | 20a | Not run | — |
-| [20c](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Reconcile the bulk import | 20b | Not run | — |
-| [20d](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Search a filtered index | 20c | Not run | — |
-| [20e](GraphVDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Confirm the actual DiskBBQ path | 20d | Not run | — |
+| [20a](VectorDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Test the local client and entitlement | 16f | Not run | — |
+| [20b](VectorDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Verify an isolated mapping | 20a | Not run | — |
+| [20c](VectorDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Reconcile the bulk import | 20b | Not run | — |
+| [20d](VectorDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Search a filtered index | 20c | Not run | — |
+| [20e](VectorDB-Implementation-Plan-v2.md#phase-20-connect-a-real-diskbbq-index) | Confirm the actual DiskBBQ path | 20d | Not run | — |
 
 ## 21 Scale and RAG evaluation
 
-PRD [21](GraphVDB-PRD-v2.md#section24) and plan [page 11](GraphVDB-Implementation-Plan-v2.md#phase-05-measure-recall-and-cost), [page 37](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read).
+PRD [21](VectorDB-PRD-v2.md#section24) and plan [page 11](VectorDB-Implementation-Plan-v2.md#phase-05-measure-recall-and-cost), [page 37](VectorDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read).
 
 | Task | Deliverable | Requires | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [21a](GraphVDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Freeze inputs and resource limits | 05b | Not run | — |
-| [21b](GraphVDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Run 10K and 100K | 21a | Not run | — |
-| [21c](GraphVDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Verify the one-million run | 21b | Not run | — |
-| [21d](GraphVDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Report supported workloads | 21b | Not run | — |
-| [21e](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Label questions and passages | 11e, 12e | Not run | — |
-| [21f](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Evaluate retrieval variants | 21e | Not run | — |
-| [21g](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Audit answers and abstentions | 21f | Not run | — |
-| [21h](GraphVDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Publish the release evidence | 21d, 21g | Not run | — |
+| [21a](VectorDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Freeze inputs and resource limits | 05b | Not run | — |
+| [21b](VectorDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Run 10K and 100K | 21a | Not run | — |
+| [21c](VectorDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Verify the one-million run | 21b | Not run | — |
+| [21d](VectorDB-Implementation-Plan-v2.md#phase-21a-scale-from-10000-to-one-million) | Report supported workloads | 21b | Not run | — |
+| [21e](VectorDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Label questions and passages | 11e, 12e | Not run | — |
+| [21f](VectorDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Evaluate retrieval variants | 21e | Not run | — |
+| [21g](VectorDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Audit answers and abstentions | 21f | Not run | — |
+| [21h](VectorDB-Implementation-Plan-v2.md#phase-21b-evaluate-the-answers-people-read) | Publish the release evidence | 21d, 21g | Not run | — |
 
 ## Handoff log
 
@@ -866,7 +866,7 @@ Next is **09a**. Verify S1 and repeat F1 on a reopened collection when Phase 09 
 
 `snapshots.h` implements format v1 for local numeric collections. The [README](../../README.md#snapshot-format-v1) and independent [binary fixture](../../tests/snapshot_api.py) specify little-endian encoding, original float32 bits, text lengths, revision, high-water ID, insertion positions, active build recipes, training settings and payload CRC-32. File size, dimensions, counts and text lengths have explicit bounds. The server assigns opaque collection IDs so restarting and creating a new collection cannot reuse a sequential filename.
 
-Save freezes one view, writes an exclusive temporary file beside the destination, flushes, closes, reads back and decodes it before atomic replacement. Only successful publication updates the saved revision. The default directory is `.graphvdb/snapshots`, configurable with `GRAPHVDB_SNAPSHOT_DIR`. The browser cannot supply a path.
+Save freezes one view, writes an exclusive temporary file beside the destination, flushes, closes, reads back and decodes it before atomic replacement. Only successful publication updates the saved revision. The default directory is `.vectordb/snapshots`, configurable with `VECTORDB_SNAPSHOT_DIR`. The browser cannot supply a path.
 
 `tests/snapshot_tests.cpp` passed S1 bit-preserving round trip, positions, interrupted replacement, temporary file cleanup and successful overwrite. See `09a.log` and `native.log`. The HTTP test held the previous file open on Windows to force a real replacement failure. The previous bytes and unsaved state survived. Next was 09b.
 
@@ -885,7 +885,7 @@ Save freezes one view, writes an exclusive temporary file beside the destination
 | Check | Verified result | Evidence |
 | --- | --- | --- |
 | `python -X utf8 -u tests/phase00.py` | Exit 0. S1, F1, T1, W1–W4, H1, I1, 104 engine checks, 29,496 exact comparisons, 384 tree and 768 IVF checks passed. HTTP regressions included 774 demo checks, 123 collection requests, 131 filter requests and the snapshot restart suite. Local model doubles passed 322 hosted-style and 81 local document checks. | `native.log`, `build/evidence/phase00-_k1tnh4s/` |
-| `python tests/snapshot_api.py build/evidence/phase00-_k1tnh4s/graphvdb.exe` | Exit 0 on the expanded restart suite. All-deleted history resumed at ID 51 and position 3. | `extended.log`, `build/evidence/phase00-_k1tnh4s/snapshots-a63akjeq/` |
+| `python tests/snapshot_api.py build/evidence/phase00-_k1tnh4s/vectordb.exe` | Exit 0 on the expanded restart suite. All-deleted history resumed at ID 51 and position 3. | `extended.log`, `build/evidence/phase00-_k1tnh4s/snapshots-a63akjeq/` |
 | `python tests/phase05.py` | Exit 0. Verified 22,800 synthetic samples including filtered replay, sparse and empty references, three metrics, profiles and recommendations. | `benchmark.log`, `build/evidence/phase05-tests-2le9hvbm/run/` |
 | `npm test` | Exit 0. All 14 tests passed. | `npm.log` |
 | Chrome 159 with the `tests/phase01.py` helpers and native suite binaries | Exit 0. Local and static pages, alternate demo, all methods, filtering, replay and document overlays passed. The snapshot flow tested a late edit, cancellation, replacement, restart, filtered KD-Tree and a second save. Hosted controls stayed hidden. | `chrome.log`, `browser-91jbub4u/snapshot-dirty.png` and `snapshot-open.png` |
@@ -960,14 +960,14 @@ The initial include failed before implementation (`missing.log`). Built `tests/c
 
 ### 10f attempt 1
 
-**Pass on Windows for R2 in both modes.** PRD Step 10 after 10e, 07b, 08c and 09c. The same server from `build/evidence/phase00-0hygnsdm/graphvdb.exe` ran the HTTP, restart and local browser checks. SHA-256 `1151507F6A179B1BB01F88F4184B07F7E8B2502392308D79D91F7DB63EA083A6` matches the updated root `db.exe`.
+**Pass on Windows for R2 in both modes.** PRD Step 10 after 10e, 07b, 08c and 09c. The same server from `build/evidence/phase00-0hygnsdm/vectordb.exe` ran the HTTP, restart and local browser checks. SHA-256 `1151507F6A179B1BB01F88F4184B07F7E8B2502392308D79D91F7DB63EA083A6` matches the updated root `db.exe`.
 
 In each mode, recategorizing ID 18 and deleting ID 20 invalidated old queries. The rebuilt five-method comparison filtered by category and excluded the source. All 147 eligible vectors were rescored in the exhaustive case. Exact IDs and distances survived restart with new instance and build IDs. Replay reproduced the same hits. A real Windows replacement failure preserved the previous snapshot byte for byte. A failed build on 12 training rows left Brute Force usable. New negative tests recomputed checksums for invalid codebook versions and storage flags. Both opens failed and the live index kept answering. See `r2-final.log` and `phase00-0hygnsdm/r2-bsad8p9_/` under the evidence root.
 
 | Regression | Exit 0 and evidence under `build/evidence/phase10-def/` |
 | --- | --- |
 | `python tests/phase00.py` | `native.log` covers 104 engine checks, 29,496 exact comparisons, H1, I1, P1, P2, W1–W4, T1, F1, S1, 774 demo checks, 123 collection and 131 filter requests. Classic RAG passed 322 hosted-style and 81 local checks with model doubles. |
-| `python tests/ivfpq_api.py build/evidence/phase00-0hygnsdm/graphvdb.exe` | `r2-final.log` includes both additional invalid recipe tests on the same binary. |
+| `python tests/ivfpq_api.py build/evidence/phase00-0hygnsdm/vectordb.exe` | `r2-final.log` includes both additional invalid recipe tests on the same binary. |
 | `python tests/phase05.py` | `benchmark.log` verifies 22,800 samples, all metrics, sparse and filtered data, empty results and repeatability. Workloads under `build/evidence/phase05-tests-v9pha53f/run/`. |
 | Chrome 159 and `npm test` | Ran all `tests/phase01.py` browser scenarios using the already compiled server and RAG fixture. Local and static tests passed including Q1–Q3, R1, replay, filters, Collections, save/reopen, alternate demo and document overlay. All 14 JS tests passed in an isolated copy. See `chrome.log`, `browser-kn3tfl__/` and `npm.log`. |
 | Packaging | `Dockerfile`, `.dockerignore` and `benchmark/run.py` include the new headers. Compiled the ten Docker-listed inputs in isolation with MinGW g++ on Windows and reran both R2 modes. See `inputs.log`, `isolated.log` and `package-final.log`. Docker and WSL were unavailable. Linux/OpenSSL remains unverified. |
@@ -1012,7 +1012,7 @@ The existing dist page was untouched. For rollback use `before/` to restore the 
 | Verification | Result and evidence |
 | --- | --- |
 | `python tests/phase00.py` | Exit 0 in `native.log`. Fresh build `build/evidence/phase00-ehfpotng/`. Includes `tests/snapshot_tests.cpp`, 104 engine checks, 29,496 exact comparisons, 774 demo checks, 123 collection requests, 131 filter requests, P1/P2, both R2 modes and 322 hosted-style plus 81 local document checks using offline doubles. |
-| `python tests/snapshot_api.py build/evidence/phase00-ehfpotng/graphvdb.exe` | Exit 0 in `restored.log` for the expanded restart suite on the same server. |
+| `python tests/snapshot_api.py build/evidence/phase00-ehfpotng/vectordb.exe` | Exit 0 in `restored.log` for the expanded restart suite on the same server. |
 | `python tests/phase05.py` | Exit 0 in `benchmark.log`. Recomputed 22,800 samples across eight runs under `build/evidence/phase05-tests-wd9gihop/run/`. |
 | Chrome 159 and `npm test` | Both exited 0. Ran all `tests/phase01.py` scenarios against the same compiled server and RAG fixture, including expanded `filter_browser.py` and `snapshot_browser.py`. See `chrome.log`, `browser-linfyw6w/` and `npm.log`. All 14 JavaScript tests passed. The two isolated static builds matched. |
 | Packaging | The ten Docker-listed sources compiled in isolation using Windows g++ and passed the trace, filter, snapshot and IVF-PQ HTTP suites. See `inputs.log`, `isolated.log` and `packaged-tests.log`. Docker is unavailable and WSL is not installed. Linux/OpenSSL remains unverified. |
@@ -1075,7 +1075,7 @@ The collection UI now selects a ready HNSW build by metric, M, construction brea
 
 | Check | Result |
 | --- | --- |
-| `python tests/phase00.py` | Exit 0. `native.log` covers T1, F1, S1, P1, P2 and 1,296 exhaustive comparisons per storage mode. R2 passed on `build/evidence/phase00-218ir88v/graphvdb.exe` with filtering, replay, restart, failed save, failed build and exact fallback. Offline document doubles passed 322 hosted-style and 81 local checks. |
+| `python tests/phase00.py` | Exit 0. `native.log` covers T1, F1, S1, P1, P2 and 1,296 exhaustive comparisons per storage mode. R2 passed on `build/evidence/phase00-218ir88v/vectordb.exe` with filtering, replay, restart, failed save, failed build and exact fallback. Offline document doubles passed 322 hosted-style and 81 local checks. |
 | Chrome 159 and `npm test` | Exit 0. All `tests/phase01.py` scenarios ran on the same server and fixture. Local and static replay, PCA, filters, snapshots and IVF-PQ passed. All 15 JS tests passed. See `chrome.log`, `browser-6aotlwm0/` and `npm.log`. |
 | `python tests/phase05.py` | Exit 0. `benchmark.log` verifies 22,800 samples across eight runs in `build/evidence/phase05-tests-ag2umf5r/run/`. The separate `--verify build/evidence/phase10/baseline` check passed 3,000 samples in `baseline.log`. |
 | Packaging | The ten Docker-listed inputs compiled separately on Windows. Trace, filter, snapshot and IVF-PQ HTTP tests passed in `package.log`. Docker and WSL are unavailable here. Linux/OpenSSL verification is pending. |
@@ -1106,7 +1106,7 @@ The first run of the added tests exhausted the hourly session allowance. The ret
 - `python -X utf8 -u tests/rag_api.py build/evidence/phase11/rag.exe` exited 0. See `api4.log` for 430 checks across 234 hosted-style requests and 187 checks across 112 local requests. See `baseline.log` for the original responses.
 - `python -X utf8 -u tests/phase01.py --channel chrome` exited 0. See `chrome.log` and `build/evidence/phase01-browser-terf3jjx/`. The final document UI rerun passed on Chrome 159 in both modes with the original overlay test. See `browser2.log` and the two source screenshots.
 - `npm test` passed all 16 tests. See `npm2.log`. Restored the previous dist page after the static build check.
-- `python -X utf8 -u tests/phase00.py` exited 0. See `regression.log` for the native, HTTP, restart and document regressions. The rebuilt root `db.exe` matches `build/evidence/phase00-223noh2s/graphvdb.exe` with SHA-256 `948140832C98FED06A30F622DEC91028AC944792BC7C4138F5D90CD8FD7715F6`. The previous executable is saved as `previous-db.exe`.
+- `python -X utf8 -u tests/phase00.py` exited 0. See `regression.log` for the native, HTTP, restart and document regressions. The rebuilt root `db.exe` matches `build/evidence/phase00-223noh2s/vectordb.exe` with SHA-256 `948140832C98FED06A30F622DEC91028AC944792BC7C4138F5D90CD8FD7715F6`. The previous executable is saved as `previous-db.exe`.
 
 Model calls used loopback doubles. Real provider validation belongs to R3. Next eligible task is **12a** after 11d.
 
@@ -1122,7 +1122,7 @@ Rechecked 11a–11e at `3b29f0384d46db7fb4385938a2b4648c02336d89` with local edi
 | 11d | The UI clears old choices after a workspace change or list failure. Multiple parent IDs intersect with category. Empty selections and a deleted selection return zero matches. The hosted browser rejected a source from another session with the same numeric ID. |
 | 11e | The browser held a successful source response until another connection deleted the chunk. The panel now checks the current view before displaying the text. The stale link and marker disappeared in both modes. The deployment notice uses the server's provider. Both search buttons fit the panel and the selected title is visible. |
 
-`python -X utf8 -u tests/phase00.py` passed the native and HTTP suite including 444 hosted-style and 201 local document checks. See `regression.log`. `npm test` passed all 18 tests, including alternate provider settings and workspace replacement. See `final-npm.log`. The previous dist page was restored. The rebuilt `db.exe` matches `build/evidence/phase00-o1gsh426/graphvdb.exe` with SHA-256 `597A50A9F21314010E8C16C9B2C287F5975E2BD04C710901E085E1AB2186A50E`. The prior server is saved in the review directory. Model tests used loopback doubles.
+`python -X utf8 -u tests/phase00.py` passed the native and HTTP suite including 444 hosted-style and 201 local document checks. See `regression.log`. `npm test` passed all 18 tests, including alternate provider settings and workspace replacement. See `final-npm.log`. The previous dist page was restored. The rebuilt `db.exe` matches `build/evidence/phase00-o1gsh426/vectordb.exe` with SHA-256 `597A50A9F21314010E8C16C9B2C287F5975E2BD04C710901E085E1AB2186A50E`. The prior server is saved in the review directory. Model tests used loopback doubles.
 
 Chrome 159 passed the full browser suite against those same binaries. See `clean-chrome.log`, `browser-ec6dubj4/` and `check_browser.py` in the review directory. The delayed-source test now deletes after the intercepted read completes and sends the same local DELETE body as the page. A previous run reused a populated snapshot directory. The clean run isolated snapshots per run and passed restart, local and static checks. Next is **12a**.
 
@@ -1151,7 +1151,7 @@ The fresh baseline rejected BM25 and hybrid with HTTP 400 and silently used Brut
 | `python -X utf8 -u tests/phase05.py` | `phase05-final.log` and `build/evidence/phase05-tests-ssrzdv7s/`. All three metrics, filtered workloads and replay passed. |
 | `python -X utf8 -u tests/phase01.py --channel chrome` | `chrome.log` and `build/evidence/phase01-browser-txq_omrf/`. Chrome 159 passed the full local and static suites. See `hybrid-local.png` and `hybrid-static.png`. The first focused test tried to release a reply before interception completed. The corrected test switches modes inside the interception callback. |
 | `npm test` | `npm.log`. All 19 tests passed. Restored the previous dist page after the static build test. |
-| `python -X utf8 -u tests/hybrid_cpu.py build/evidence/phase00-2tatj7ce/graphvdb.exe` | `cpu-final.log`. Real local Ollama 0.40.26 reported zero VRAM for nomic-embed-text and llama3.2. All three dense indexes selected the intended passage. Classic, dense, BM25 and hybrid Ask AI each answered Bluebird 47. This single fixture establishes connectivity and retrieval behavior only. |
+| `python -X utf8 -u tests/hybrid_cpu.py build/evidence/phase00-2tatj7ce/vectordb.exe` | `cpu-final.log`. Real local Ollama 0.40.26 reported zero VRAM for nomic-embed-text and llama3.2. All three dense indexes selected the intended passage. Classic, dense, BM25 and hybrid Ask AI each answered Bluebird 47. This single fixture establishes connectivity and retrieval behavior only. |
 
 The updated Docker inputs compiled in isolation on Windows. See `package.log`. Docker was unavailable, so the Linux/OpenSSL build remains unverified. The local `db.exe` matches the tested server with SHA-256 `AFF9120F9615FB838494A3CE921425E8BC586DA7EFF9D131E5360A571C5A3E70`. The prior executable is saved as `previous-db.exe`. No deployment or cloud inference was used.
 
@@ -1169,7 +1169,7 @@ Next is **13a**. Both 11c and 12b passed. First verify that the default indexing
 | 13d | BM25 scores matched an independent calculation on the embedding inputs. A failed second generation or embedding preserved the old list, revision, postings and IVF build. Explicit fallback reported only chunk 2 and used the title on both paths. A retry regenerated only that failed description. |
 | 13e | The original hybrid response stayed available during a paused job. The worker rejected overlapping generation, foreign job reads and cancellation attempts. Cancellation stopped between chunks. A concurrent deletion prevented publication. Chrome displayed the actual mode, prefix, fallback and calls. A deliberately incorrect prefix stayed out of source text and both Ask AI prompts. |
 
-`document_context.h` and `main.cpp` implement the prompt, generation, caching and atomic batch. A committed chunk holds its own reusable description. Both indexes derive their input from the same function. Reindexing uses live IDs and leaves unrelated parents alone. Replacing source text assigns fresh IDs under the same parent. The website in `index.html` reads its choices from the server. Local background jobs require a session header and the worker retains the latest job only. Generated indexing requires an explicit `GRAPHVDB_CONTEXT_WINDOW` and a compatible local Ollama model. The hosted gateway is unchanged. See the README for the API and configuration.
+`document_context.h` and `main.cpp` implement the prompt, generation, caching and atomic batch. A committed chunk holds its own reusable description. Both indexes derive their input from the same function. Reindexing uses live IDs and leaves unrelated parents alone. Replacing source text assigns fresh IDs under the same parent. The website in `index.html` reads its choices from the server. Local background jobs require a session header and the worker retains the latest job only. Generated indexing requires an explicit `VECTORDB_CONTEXT_WINDOW` and a compatible local Ollama model. The hosted gateway is unchanged. See the README for the API and configuration.
 
 **Real CPU comparison.** `tests/context_cpu.py` used the same two documents, IDs and questions for each mode. Both passages read “It rose by 12%.” Ollama 0.40.26 reported zero VRAM for nomic-embed-text and llama3.2. The generated labels were “Wheat Harvest” and “Orion Railway Traffic”. Each prompt used 76 tokens out of a configured 4,096 and the labels took four and five output tokens. See `cpu-final.log`.
 
@@ -1189,12 +1189,12 @@ These single-run totals include model startup when applicable. Two synthetic exa
 | `python -X utf8 -u tests/phase01.py --channel chrome` | `chrome.log` and `phase01-browser-axuc0fdx/`. Chrome 159 passed both pages including the previous release checks. See `context-static.png` and `context-local.png` in that browser directory. |
 | `python -X utf8 -u tests/phase05.py` | `phase05.log` and `phase05-tests-qwiwlheo/`. Three metrics, filtered, sparse and empty workloads and replay passed. |
 | `npm test` | `npm-final.log`. All 20 tests passed. The previous dist page was restored and verified by hash. |
-| `python -X utf8 -u tests/context_cpu.py build/evidence/phase00-r1v4lc0d/graphvdb.exe` | `cpu-extended.log`. Repeated the comparison with the same ranks and calls as `cpu-final.log`. A 4,604-byte document produced three labeled excerpts with 595, 592 and 591 actual input tokens. All three original source ranges matched. |
-| `python -X utf8 -u tests/hybrid_cpu.py build/evidence/phase01-browser-axuc0fdx/graphvdb.exe` | `hybrid-cpu.log`. The real local CPU path returned Bluebird 47 for classic, dense, BM25 and hybrid Ask AI. |
+| `python -X utf8 -u tests/context_cpu.py build/evidence/phase00-r1v4lc0d/vectordb.exe` | `cpu-extended.log`. Repeated the comparison with the same ranks and calls as `cpu-final.log`. A 4,604-byte document produced three labeled excerpts with 595, 592 and 591 actual input tokens. All three original source ranges matched. |
+| `python -X utf8 -u tests/hybrid_cpu.py build/evidence/phase01-browser-axuc0fdx/vectordb.exe` | `hybrid-cpu.log`. The real local CPU path returned Bluebird 47 for classic, dense, BM25 and hybrid Ask AI. |
 
 The first long HTTP fixture exceeded the single-call test timeout. The contextual suite now allows 30 seconds for a batch of successive provider requests. The first paused-job assertion assumed insertion order. BM25 correctly ranked the shorter passage first. The test now compares the complete response before and during the pause. See `context.log`, `context2.log` and the passing `regression.log`.
 
-The Docker inputs compiled in isolation on Windows (`package.log`). Docker and WSL were unavailable, so the Linux/OpenSSL container remains unverified. No cloud requests or deployment were made. The root `db.exe` matches the tested Phase 00 server with SHA-256 `AD741DA5D0162AB996876CF0F304EE84FAA21FE2D894674A036377E2D553DC16`. The previous executable is saved as `previous-db.exe`. Unset `GRAPHVDB_CONTEXT_WINDOW` to disable new generated indexing. Reindex a stored document with `none` to return both branches to the original text.
+The Docker inputs compiled in isolation on Windows (`package.log`). Docker and WSL were unavailable, so the Linux/OpenSSL container remains unverified. No cloud requests or deployment were made. The root `db.exe` matches the tested Phase 00 server with SHA-256 `AD741DA5D0162AB996876CF0F304EE84FAA21FE2D894674A036377E2D553DC16`. The previous executable is saved as `previous-db.exe`. Unset `VECTORDB_CONTEXT_WINDOW` to disable new generated indexing. Reindex a stored document with `none` to return both branches to the original text.
 
 Next is **14a** after 12d. Start by verifying a controlled CPU scorer reversal and rejecting extra, duplicate and missing IDs. R3 still requires reranking and grounded answers through 15e.
 
@@ -1220,7 +1220,7 @@ Evidence is under `build/evidence/phase14a/`. See `tree.log`, `source.diff` and 
 | `python -X utf8 -u tests/phase01.py --channel chrome` | `chrome.log` and `build/evidence/phase01-browser-emxbjute/`. Chrome 159 passed local and static page checks. |
 | `python -X utf8 -u tests/phase05.py` | `phase05.log` and `build/evidence/phase05-tests-0dg2964p/`. All three metrics, filters, sparse and empty workloads and replay passed. |
 | `npm test` | `npm.log`. All 20 tests passed and the previous dist page was restored by hash. |
-| `python -X utf8 -u tests/hybrid_cpu.py build/evidence/phase01-browser-emxbjute/graphvdb.exe` and the same command with `tests/context_cpu.py` | `hybrid-cpu.log` and `context-cpu.log`. Existing retrieval, generation and contextual indexing passed with installed Ollama 0.40.26 models on CPU. |
+| `python -X utf8 -u tests/hybrid_cpu.py build/evidence/phase01-browser-emxbjute/vectordb.exe` and the same command with `tests/context_cpu.py` | `hybrid-cpu.log` and `context-cpu.log`. Existing retrieval, generation and contextual indexing passed with installed Ollama 0.40.26 models on CPU. |
 
 The Dockerfile inputs compiled in isolation on Windows (`package.log`). Docker and WSL were unavailable, so the Linux/OpenSSL container remains unverified. The root `db.exe` matches the Phase 00 server. The verified Phase 13 binary is saved as `previous-db.exe` for rollback. No cloud inference or deployment took place.
 
@@ -1240,7 +1240,7 @@ The Dockerfile inputs compiled in isolation on Windows (`package.log`). Docker a
 | Full-length calibration | One pair took 66.10 ms, four took 281.09 ms and eight took 542.05 ms. The worker reported 1,627 ms for the client timeout, rounding up three times the slowest run to allow for scheduling and transport. This recalculates at startup. These are single measurements, not p95. |
 | Real scoring | The Paris passage scored 7.374895 alone and in a mixed batch of four. Changing the query to Japan made the Tokyo passage win among eight. Four long passages reported truncation at 512 tokens. Renaming the temporary model directory after startup proved subsequent requests needed no reload. Missing weights and a corrupt tokenizer prevented startup. |
 
-**Verification commands.** All checks below exited 0 from the project root with MinGW g++ 16.1.0, Python 3.12.5 and Node 24.14.1. Paths below use `E = build/evidence/phase14b`, `S = build/evidence/phase00-zrgrei1b/graphvdb.exe`, `B = build/evidence/phase01-browser-3coawpam/graphvdb.exe` and `P = build/reranker/venv/Scripts/python.exe`.
+**Verification commands.** All checks below exited 0 from the project root with MinGW g++ 16.1.0, Python 3.12.5 and Node 24.14.1. Paths below use `E = build/evidence/phase14b`, `S = build/evidence/phase00-zrgrei1b/vectordb.exe`, `B = build/evidence/phase01-browser-3coawpam/vectordb.exe` and `P = build/reranker/venv/Scripts/python.exe`.
 
 | Command | Evidence in E |
 | --- | --- |
@@ -1250,7 +1250,7 @@ The Dockerfile inputs compiled in isolation on Windows (`package.log`). Docker a
 | `python -X utf8 -u tests/hybrid_cpu.py B` and `python -X utf8 -u tests/context_cpu.py B` | `hybrid-cpu.log` and `context-cpu.log` confirm prior local model behavior with scoring off. |
 | `python -X utf8 -u tests/phase01.py --channel chrome`, `python -X utf8 -u tests/phase05.py`, `npm test` | `chrome.log` covers local and static pages in Chrome 159. `phase05.log` covers all metrics, filters and replay in `build/evidence/phase05-tests-fhxyd_am/`. All 20 Node tests passed in `npm.log`. The prior dist page was restored and its hash verified. |
 
-The isolated Windows compile using the Dockerfile inputs passed in `package.log`. Docker and WSL were unavailable, so the Linux/OpenSSL container remains unverified. The local `db.exe` matches S. The prior 14a binary is saved as `E/previous-db.exe`. Unset both worker variables and restart GraphVDB to disable the adapter. No deployment or hosted inference took place.
+The isolated Windows compile using the Dockerfile inputs passed in `package.log`. Docker and WSL were unavailable, so the Linux/OpenSSL container remains unverified. The local `db.exe` matches S. The prior 14a binary is saved as `E/previous-db.exe`. Unset both worker variables and restart VectorDB to disable the adapter. No deployment or hosted inference took place.
 
 **Next is 14c.** The prerequisite 14a passed. Test question preservation at the input boundary, propagate truncation details and verify duration limits and shuffled IDs through the adapter. Tasks 14c–14e and R3 remain open. The 14b fixtures do not establish a general quality or latency improvement.
 
@@ -1270,7 +1270,7 @@ In `reranker/model.py` and `reranker/worker.py`, each input keeps the complete q
 
 **Issues found during verification.** The first 500 ms test failed because the HTTP library waited up to a second for a 100 Continue response at 1 KiB and above. Sending the bounded body immediately reduced the four controlled requests to 32–47 ms under the same 500 ms limit. See `focused.log`, `focused2.log`, `regression.log`, `probe.log` and `probe-final.log`. The initial Windows timer rounded a short run to zero. The final worker uses the high-resolution monotonic performance counter. See `clock.log`, `acceptance.log` and `reranker-cpu.log`.
 
-**Final checks passed on Windows** with MinGW g++ 16.1.0, Python 3.12.5 and Node 24.14.1. All commands below exited 0. Use `E = build/evidence/phase14c`, `S = build/evidence/phase00-9v1easc0/graphvdb.exe` and `P = build/reranker/venv/Scripts/python.exe` from the project root.
+**Final checks passed on Windows** with MinGW g++ 16.1.0, Python 3.12.5 and Node 24.14.1. All commands below exited 0. Use `E = build/evidence/phase14c`, `S = build/evidence/phase00-9v1easc0/vectordb.exe` and `P = build/reranker/venv/Scripts/python.exe` from the project root.
 
 | Command | Evidence in E |
 | --- | --- |
@@ -1287,7 +1287,7 @@ The isolated Windows build from Dockerfile inputs passed in `package.log`. Docke
 
 **Pass on Windows.** Starting from `e79d821` and the local 14a–14c changes, the previous build rejected both Prefer and Require with HTTP 400 when unconfigured. See `build/evidence/phase14d/baseline-check.log`. In `document_search.h` the scorer validates all replies before reordering up to eight hits by descending score, prior rank and ID. Both routes in `main.cpp` use this order before applying k. The worker distinguishes an expired deadline from other outages. The public API returns 503 on required failure. Omitted and off requests bypass the worker.
 
-The focused C++17 build of `tests/document_tests.cpp` and `python -X utf8 -u tests/reranker_api.py build/evidence/phase14d/graphvdb.exe` exited 0. See `native.log` and `adapter.log` in that directory. A thrown timeout preserved all nine IDs, including the unscored tail. With a paused worker and a 500 ms budget, Prefer preserved all five returned contexts and warned about the timeout. Require returned 503 without generation. Invalid numbers and bad IDs discarded the entire batch. Missing settings, a stopped worker and restart on the same port were tested with loopback doubles. The same server recovered without a retry inside the failed request.
+The focused C++17 build of `tests/document_tests.cpp` and `python -X utf8 -u tests/reranker_api.py build/evidence/phase14d/vectordb.exe` exited 0. See `native.log` and `adapter.log` in that directory. A thrown timeout preserved all nine IDs, including the unscored tail. With a paused worker and a 500 ms budget, Prefer preserved all five returned contexts and warned about the timeout. Require returned 503 without generation. Invalid numbers and bad IDs discarded the entire batch. Missing settings, a stopped worker and restart on the same port were tested with loopback doubles. The same server recovered without a retry inside the failed request.
 
 ## Phase 14e verification
 
@@ -1313,7 +1313,7 @@ The run used Ollama 0.40.26 with `nomic-embed-text` (digest prefix `0a109f422b47
 
 ### Reproduction and checks
 
-Both tasks were rechecked together on the final source. Base `e79d821`, staged Git tree before the tracker `b3792816b3e679a80abd6ffc400098351da56338`. The local `build/evidence/phase14e/` directory contains `source.diff`, `fingerprints.log` and the logs below. MinGW g++ 16.1.0, Python 3.12.5 and Node 24.14.1. All listed commands exited 0. Use `S = build/evidence/phase00-_3vo6qhf/graphvdb.exe` and `P = build/reranker/venv/Scripts/python.exe`.
+Both tasks were rechecked together on the final source. Base `e79d821`, staged Git tree before the tracker `b3792816b3e679a80abd6ffc400098351da56338`. The local `build/evidence/phase14e/` directory contains `source.diff`, `fingerprints.log` and the logs below. MinGW g++ 16.1.0, Python 3.12.5 and Node 24.14.1. All listed commands exited 0. Use `S = build/evidence/phase00-_3vo6qhf/vectordb.exe` and `P = build/reranker/venv/Scripts/python.exe`.
 
 | Command | Evidence |
 | --- | --- |
@@ -1351,7 +1351,7 @@ Asking for a missing time, filtering away the answer and introducing a conflicti
 
 ### Reproduce the Windows checks
 
-MinGW g++ 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159. All commands below exited 0. Use `S = build/evidence/phase00-xtuxcvr2/graphvdb.exe`, `B = build/evidence/phase01-browser-hye6rv5g/graphvdb.exe` and `P = build/reranker/venv/Scripts/python.exe`. Both builds used the same application source.
+MinGW g++ 16.1.0, Python 3.12.5, Node 24.14.1 and Chrome 159. All commands below exited 0. Use `S = build/evidence/phase00-xtuxcvr2/vectordb.exe`, `B = build/evidence/phase01-browser-hye6rv5g/vectordb.exe` and `P = build/reranker/venv/Scripts/python.exe`. Both builds used the same application source.
 
 | Command | Evidence in `build/evidence/phase15/` |
 | --- | --- |
@@ -1412,7 +1412,7 @@ PRD Step 16 and plan pages 29–30. Prerequisites 04d, 05b, 08b and 09b passed. 
 
 | Task | Windows result |
 | --- | --- |
-| 16a | The C++ server started with no worker configured. A missing process reported Unavailable. The optional [CPU scan fixture](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/workers/fixture/README.md) answered capabilities, status, build, open, search and close on loopback. Hosted routes and the default HNSW demo stayed independent. |
+| 16a | The C++ server started with no worker configured. A missing process reported Unavailable. The optional [CPU scan fixture](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/workers/fixture/README.md) answered capabilities, status, build, open, search and close on loopback. Hosted routes and the default HNSW demo stayed independent. |
 | 16b | The v1 export preserved insertion order [42, 7, 101] in 12 ID bytes and 24 coordinate bytes. Rows [2, 0] returned IDs [101, 42]. Corrupt lengths, duplicate IDs, changed coordinates and a different manifest version failed before open reached the worker. |
 | 16c | A barrier held the worker during a write. The pending build returned 409 and its directory disappeared. Explicit cancellation also discarded the build. Overlapping operations returned busy. A late response and a process crash left Brute Force and KD-Tree results intact. The final focused run recorded 114 distinct request IDs. |
 | 16d | Raw squared scores [1, 9] became distances [1, 3] after rescoring originals. Reversing candidate order retained the raw order for diagnostics. The host refused unsupported settings, filters, exclusions, wrong dimensions, duplicate or unknown rows, invalid scores, a substituted result set and stale identities. The 768D tie case returned [2, 8, 13] with k = 5. Switching collections closed the prior handle. |
@@ -1433,7 +1433,7 @@ All final commands below exited 0. The checks ran on Windows 11 AMD64 with an In
 
 The initial unoptimized Windows baseline failed at link time. The normal C++17 `-O2` build succeeded. A first API regression exposed a coarse Windows timer in the fixture. Switching to the high-resolution performance counter kept backend measurements inside the measured round trip. Three consecutive repeats passed (`timing.log`). Chrome's disabled option assertion now checks the DOM property directly.
 
-The root `db.exe` matches the tested isolated executable (SHA-256 prefix `09F1287C88C5C998`). The previous executable is in `previous-db.exe`. To disable workers, clear `GRAPHVDB_WORKER_PORT` and restart the host. No snapshot format changes, package installations or cloud operations were required. Docker and WSL were unavailable. Linux execution remains unverified.
+The root `db.exe` matches the tested isolated executable (SHA-256 prefix `09F1287C88C5C998`). The previous executable is in `previous-db.exe`. To disable workers, clear `VECTORDB_WORKER_PORT` and restart the host. No snapshot format changes, package installations or cloud operations were required. Docker and WSL were unavailable. Linux execution remains unverified.
 
 **Next is 17a.** Verify a pinned Faiss CPU build with the required IVF-RaBitQ implementation. The scan fixture does not satisfy any real-backend release check.
 
@@ -1444,11 +1444,11 @@ PRD Step 17, implementation plan tasks 17a–17e and shared worker checks. Prere
 
 | Task | Verified behavior |
 | --- | --- |
-| 17a | [Isolated worker](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/workers/ivfrabitq/README.md) with Python 3.12.5, faiss-cpu 1.16.1, NumPy 2.6.0 and one CPU thread. Inspected the actual IndexPreTransform, RandomRotationMatrix, flat L2 quantizer and residual IndexIVFRaBitQ with one database bit and four query bits. The three-row mapping fixture warned that two centers should have at least 78 training points. The 320-row and 10,000-row builds had no training warnings. |
+| 17a | [Isolated worker](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/workers/ivfrabitq/README.md) with Python 3.12.5, faiss-cpu 1.16.1, NumPy 2.6.0 and one CPU thread. Inspected the actual IndexPreTransform, RandomRotationMatrix, flat L2 quantizer and residual IndexIVFRaBitQ with one database bit and four query bits. The three-row mapping fixture warned that two centers should have at least 78 training points. The 320-row and 10,000-row builds had no training warnings. |
 | 17b | Seed 17, 320 shuffled stable IDs, 768 dimensions, four lists. The serialized matrix equaled a separately initialized seeded rotation. Direct search on transformed coordinates matched raw worker IDs and squared scores. Build `3080017168-3744400471-104839235-215348162` returned identical scores, IDs and final distances after worker restart and explicit reopen. Reload took 44,397 µs. Changed rotation, truncated data, wrong training checksum, seed, dimension and foreign build were rejected. |
 | 17c | The shared loopback protocol preserves short lists and raw ranks. C++ maps unique rows and reranks candidates by Euclidean distance using the original vectors. IDs 101 and 42 returned distances 1 and 3. On the seeded fixture all four probes with 10 candidates reached 50% recall. Rescoring every row reached 100%. Invalid probes, candidate counts below k, unsupported metrics, filters, exclusions and replay failed explicitly. |
-| 17d | [Comparison](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/benchmark/ivfrabitq.py) and independent verification covered 8,700 measured searches. The table below includes every tested probe and shortlist setting. No compressed method met 95% mean recall@10. Keep existing defaults. |
-| 17e | [API](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/ivfrabitq_api.py) and [Chrome](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/ivfrabitq_browser.py) exercised the real worker. Collections used server capabilities and build IDs. Typed and stored queries, changing probes, four successful Compare rows, an incompatible build, disconnect, reopen and a stale write were checked. Missing Faiss left the native scan usable. The protocol regression also passed cancellation, late replies, duplicate IDs, invalid scores and concurrent write cases. |
+| 17d | [Comparison](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/benchmark/ivfrabitq.py) and independent verification covered 8,700 measured searches. The table below includes every tested probe and shortlist setting. No compressed method met 95% mean recall@10. Keep existing defaults. |
+| 17e | [API](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/ivfrabitq_api.py) and [Chrome](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/ivfrabitq_browser.py) exercised the real worker. Collections used server capabilities and build IDs. Typed and stored queries, changing probes, four successful Compare rows, an incompatible build, disconnect, reopen and a stale write were checked. Missing Faiss left the native scan usable. The protocol regression also passed cancellation, late replies, duplicate IDs, invalid scores and concurrent write cases. |
 
 ### Synthetic comparison
 
@@ -1482,7 +1482,7 @@ Final commands exited 0. Run from the repository root with MinGW g++ 16.1.0, C++
 | --- | --- |
 | `python -X utf8 -u tests/phase00.py` | `offline-local.log`, fresh binaries under `build/evidence/phase00-vjifnxuv/`. Native, HTTP, snapshot, worker, reranker and offline document regressions passed with local doubles. |
 | `& $cpu tests/ivfrabitq_api.py db.exe` | `verified-api.log` includes the real worker, missing package, seeded transform, corruption and restart checks. |
-| `python tests/ivfrabitq_browser.py build/evidence/phase00-t1mngfwv/graphvdb.exe $cpu` | `rabit-chrome.log` and `ivfrabitq.png` beside the tested binary. |
+| `python tests/ivfrabitq_browser.py build/evidence/phase00-t1mngfwv/vectordb.exe $cpu` | `rabit-chrome.log` and `ivfrabitq.png` beside the tested binary. |
 | `python -X utf8 -u tests/phase01.py --channel chrome` | `chrome.log`, local and static Chrome 159.0.8154.113 checks under `build/evidence/phase01-browser-hqss76tn/`. |
 | `npm test` and `python -X utf8 -u tests/phase05.py` | `npm.log` with 21 passes and `metrics.log` with 22,800 regression samples including replay. The previous ignored static build was restored. |
 | `& $cpu benchmark/ivfrabitq.py build/evidence/phase17/final` and the same command with `--verify` | `final.log`, `verified-metrics.log`, `final/summary.json`, per-method samples, query fingerprints, truth, settings and worker log. Use a fresh output directory to repeat the build. |
@@ -1497,10 +1497,10 @@ PRD Step 18 and plan tasks 18a–18e cover the native in-memory Euclidean graph.
 
 | Task | Verified behavior |
 | --- | --- |
-| 18a | [Robust pruning](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/vamana.h) merges current links and candidates, removing self and duplicates. V1 at 0 selected ID 42 at 1 first. At α = 1 it discarded ID 7 at 10 because 9 ≤ 10. At α = 1.2 it kept both because 10.8 > 10. Inclusive equality, empty input, existing links only, degree one and ascending ID ties passed. |
-| 18b | On the [five-point chain](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_tests.cpp), query 1 with list size 1 expanded only 42. Size 5 expanded 42, 7, 101, 9, 5 in order and reached ID 5 at distance zero. Eight directed edges were examined, with five scores and no repeat expansions. Trace order matched the actual walk. |
+| 18a | [Robust pruning](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/vamana.h) merges current links and candidates, removing self and duplicates. V1 at 0 selected ID 42 at 1 first. At α = 1 it discarded ID 7 at 10 because 9 ≤ 10. At α = 1.2 it kept both because 10.8 > 10. Inclusive equality, empty input, existing links only, degree one and ascending ID ties passed. |
+| 18b | On the [five-point chain](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_tests.cpp), query 1 with list size 1 expanded only 42. Size 5 expanded 42, 7, 101, 9, 5 in order and reached ID 5 at distance zero. Eight directed edges were examined, with five scores and no repeat expansions. Trace order matched the actual walk. |
 | 18c | Seeded initial links and two shuffled passes use the nearest point to the centroid, expanded candidates and reverse links. Each pass checks degree, valid targets, duplicates, self links and reachability. With degree 1 and seed 42 the three-point fixture failed on pass 1 with missing ID 91. The previous ready graph stayed available. A build finishing after an edit was stale. |
-| 18d | [API](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_api.py) and [Chrome](https://github.com/tanmayskotadia/GraphVDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_browser.py) verified settings from the server, ordered hits, real edge events, early stopping, filters, exclusions, bounded replay and comparison. Seed 83 on IDs 10 through 70 by tens gave entry 40, degree 2, effective construction list 7 of 8, and 12 then 14 edges at α = 1 and 1.35. List size 1 expanded 40, 50, 60, 70 and size 7 expanded all seven with the same build ID. Deletion invalidated the graph and rebuilding excluded 70 from visits and hits. Reopening the pre-deletion snapshot restored its recipe, traversal and results with a fresh build ID. |
+| 18d | [API](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_api.py) and [Chrome](https://github.com/tanmayskotadia/VectorDB/blob/a256ed9c8153afc1f9d545e64c64f18d0b4780c8/tests/vamana_browser.py) verified settings from the server, ordered hits, real edge events, early stopping, filters, exclusions, bounded replay and comparison. Seed 83 on IDs 10 through 70 by tens gave entry 40, degree 2, effective construction list 7 of 8, and 12 then 14 edges at α = 1 and 1.35. List size 1 expanded 40, 50, 60, 70 and size 7 expanded all seven with the same build ID. Deletion invalidated the graph and rebuilding excluded 70 from visits and hits. Reopening the pre-deletion snapshot restored its recipe, traversal and results with a fresh build ID. |
 | 18e | Empty, singleton, tied centroid and clustered inputs passed. Repeated builds on this toolchain reproduced the entry point and every adjacency list. Query scores and recall used the independent [full-sort reference](../../benchmark/reference.h). Full traversal matched the exact ordered IDs on both smaller datasets. |
 
 ### Clustered Euclidean results

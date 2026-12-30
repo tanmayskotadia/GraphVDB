@@ -14,21 +14,23 @@ jobs:
           persist-credentials: false
       - name: Build CPU image and verify both models before publishing
         run: |
-          docker build --platform linux/amd64 --provenance=false --sbom=false -t graphvdb-models sagemaker
-          docker run -d --name models -p 127.0.0.1:18080:8080 --memory=3g --memory-swap=3g --cpus=2 graphvdb-models serve
+          docker build --platform linux/amd64 --provenance=false --sbom=false -t vectordb-models sagemaker
+          docker run -d --name models -p 127.0.0.1:18080:8080 --memory=3g --memory-swap=3g --cpus=2 vectordb-models serve
           trap 'docker logs models' EXIT
           curl -fsS --retry 90 --retry-all-errors --retry-delay 1 http://127.0.0.1:18080/ping
           curl -fsS --max-time 60 -d '{"model":"nomic-embed-text","prompt":"hello"}' http://127.0.0.1:18080/invocations | jq -e '.embedding | length == 768'
           curl -fsS --max-time 60 -d '{"model":"llama3.2:1b","prompt":"Say hello in two words."}' http://127.0.0.1:18080/invocations | jq -e '.response | length > 0'
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
         with:
-          role-to-assume: ${{ vars.GRAPHVDB_BUILD_ROLE }}
+          role-to-assume: ${{ vars.VECTORDB_BUILD_ROLE }}
           aws-region: us-east-1
           mask-aws-account-id: true
       - name: Publish immutable image
+        env:
+          MODEL_REPOSITORY: ${{ vars.VECTORDB_MODEL_REPOSITORY || 'vectordb-models' }}
         run: |
           registry=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
-          image="$registry/graphvdb-models:$GITHUB_SHA"
-          docker tag graphvdb-models "$image"
+          image="$registry/$MODEL_REPOSITORY:$GITHUB_SHA"
+          docker tag vectordb-models "$image"
           docker push --platform linux/amd64 "$image"

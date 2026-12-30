@@ -321,7 +321,7 @@ void benchmark(const std::string& mode, std::vector<Point> train, const Json& da
 
 int main(int argc, char** argv) try {
     if (argc != 2 && argc != 3) throw std::runtime_error("Use run.py or scale.py");
-    if (const char* bytes=std::getenv("GRAPHVDB_BENCH_LIMIT")) limitMemory(std::stoull(bytes));
+    if (const char* bytes=std::getenv("VECTORDB_BENCH_LIMIT")) limitMemory(std::stoull(bytes));
     const auto start=Clock::now();
     const double cpu=cpuSeconds();
     const std::string mode = argv[1];

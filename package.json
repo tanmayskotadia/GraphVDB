@@ -1,5 +1,5 @@
 {
-  "name": "graphvdb",
+  "name": "vectordb",
   "private": true,
   "type": "module",
   "scripts": {

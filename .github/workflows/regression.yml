@@ -1,4 +1,4 @@
-name: GraphVDB regression tests
+name: VectorDB regression tests
 on: [push, pull_request]
 permissions:
   contents: read
@@ -19,4 +19,4 @@ jobs:
       - name: Verify benchmark exports and replay
         run: python3 tests/phase05.py
       - name: Build the standalone CPU image
-        run: docker build -t graphvdb-test .
+        run: docker build -t vectordb-test .

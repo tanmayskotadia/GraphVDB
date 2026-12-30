@@ -4,7 +4,8 @@ import { SageMakerRuntimeClient, InvokeEndpointCommand } from '@aws-sdk/client-s
 import { SageMakerClient, DescribeEndpointCommand } from '@aws-sdk/client-sagemaker';
 import { awsCredentialsProvider } from '@vercel/oidc-aws-credentials-provider';
 
-const EndpointName = 'graphvdb-inference';
+// The existing hosted endpoint has an independent AWS resource name.
+const EndpointName = process.env.SAGEMAKER_ENDPOINT || 'graphvdb-inference';
 let client, control, readyUntil = 0;
 function options() {
   return {
