@@ -1,4 +1,4 @@
-#include "../collections.h"
+#include "../backend/collections.h"
 #include <future>
 
 using namespace collections;
@@ -104,7 +104,27 @@ void agreement() {
     std::cout<<"PASS 384 balanced tree comparisons with exclusions and filters, seed 409\n";
 }
 
+void appendBatches() {
+    Collection c("1","batches","test","euclidean",2);
+    Version v=*c.snapshot();
+    for (int batch=0; batch<100; ++batch) {
+        auto write=c.prepareInsert(v,{{0,"","a",{1,2}},{0,"","b",{3,4}}});
+        require(write.ids==std::vector<int>{2*batch+1,2*batch+2},"auto IDs");
+        v=*c.publish(write);
+        fails(409,[&]{ c.publish(write); });
+    }
+    auto pinned=c.snapshot();
+    auto more=c.prepareInsert(v,{{0,"","a",{5,6}},{0,"","c",{7,8}}});
+    auto newer=c.publish(more);
+    require(pinned->rows.size()==200 && pinned->categories.at("a").size()==100 &&
+            pinned->categories.count("c")==0 && pinned->revision==100,"pinned view changed");
+    require(newer->categories.at("a").size()==101 && newer->categories.at("c").count(202) &&
+            newer->rows.at(202)->position==202 && newer->revision==101,"merged batch");
+    std::cout<<"PASS sequential batches, pinned versions and category membership\n";
+}
+
 int main() {
+    appendBatches();
     ownership();
     writers();
     views();

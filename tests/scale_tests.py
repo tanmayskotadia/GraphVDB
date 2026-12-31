@@ -154,6 +154,12 @@ def check(root, binary):
         workload.save(path,bad)
         rejects(ValueError,reason,lambda: scale_report.verify(folder))
     workload.save(path,summary)
+    schedule_path = folder/"schedule.json"
+    original = scale_report.read(schedule_path)
+    for modified in (original["schedule"][:-1], original["schedule"]+original["schedule"][:1]):
+        workload.save(schedule_path,dict(original,schedule=modified))
+        rejects(ValueError,"rotation",lambda: scale_report.verify(folder))
+    workload.save(schedule_path,original)
     with (folder/"queries.f32").open("ab") as output:
         output.write(b"changed")
     rejects(ValueError,"fingerprint",lambda: scale_report.verify(folder))

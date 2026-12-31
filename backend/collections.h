@@ -4,9 +4,14 @@
 
 namespace collections {
 
-struct Mutation {
-    Snapshot base;
-    Snapshot next;
+class Mutation {
+    friend class Collection;
+    Version base;
+    std::shared_ptr<Data> next;
+    bool append;
+    Mutation(const Version& from, std::shared_ptr<Data> data, std::vector<int> keys, bool insert)
+        : base(from), next(std::move(data)), append(insert), ids(std::move(keys)) {}
+public:
     std::vector<int> ids;
 };
 
@@ -63,7 +68,7 @@ struct Index {
                 return a->position < b->position;
             });
             graph = std::make_unique<HNSW>(distanceFor(spec.metric), spec.settings);
-            for (const auto& row : rows) graph->insert(row);
+            graph->insertAll(rows);
             if (graph->size() != rows.size() || graph->getInfo(false).components > 1)
                 throw std::logic_error("Disconnected or incomplete graph");
         }
@@ -130,7 +135,7 @@ struct View {
 class Collection {
     friend class Registry;
     mutable std::mutex mutex;
-    Snapshot current;
+    std::shared_ptr<Data> current;
     std::vector<Build> builds;
     std::optional<std::uint64_t> savedRevision;
     std::optional<std::uint32_t> savedChecksum;
@@ -213,7 +218,15 @@ public:
     Mutation prepareInsert(const Version& expected, std::vector<VectorItem> batch) const {
         auto base = snapshot(&expected);
         if (batch.empty()) invalid("records", "Provide at least one record");
-        auto next = nextRevision(base);
+        // Stage only the new records. Recopying the entire collection for
+        // every small HTTP batch made sequential imports quadratic.
+        if (base->revision >= Version::maxRevision)
+            throw Error(409,"revision_limit","revision","Revision limit reached. Create a new collection.");
+        auto next = std::make_shared<Data>();
+        next->instanceId=base->instanceId;
+        next->revision=base->revision+1;
+        next->highestId=base->highestId;
+        next->lastPosition=base->lastPosition;
         std::set<int> reserved;
         for (const auto& row : batch) {
             validate(row.emb, metric);
@@ -233,7 +246,7 @@ public:
             next->categories[row.category].insert(row.id);
             next->rows.emplace(row.id, std::make_shared<const VectorItem>(std::move(row)));
         }
-        return {base, next, std::move(ids)};
+        return {*base, next, std::move(ids), true};
     }
 
     Mutation prepareEdit(const Version& expected, int id, std::optional<VectorItem> replacement) const {
@@ -250,13 +263,35 @@ public:
             next->categories[replacement->category].insert(id);
             next->rows.at(id) = std::make_shared<const VectorItem>(std::move(*replacement));
         } else next->rows.erase(id);
-        return {base, next, {id}};
+        return {*base, next, {id}, false};
     }
 
     Snapshot publish(const Mutation& mutation) {
-        std::lock_guard<std::mutex> lock(mutex);
-        check(*mutation.base);
-        current = mutation.next;
+        std::unique_lock<std::mutex> lock(mutex);
+        check(mutation.base);
+        if (!mutation.append || current->rows.empty()) {
+            current = mutation.next;
+        } else {
+            // A pinned reader or snapshot must keep its original version.
+            // Copy outside the lock and recheck before publishing. Otherwise
+            // transfer the preallocated map/set nodes with no coordinate copies.
+            if (current.use_count() != 1) {
+                Snapshot pinned=current;
+                lock.unlock();
+                auto copy=std::make_shared<Data>(*pinned);
+                lock.lock();
+                check(mutation.base);
+                current=std::move(copy);
+            }
+            auto& delta=*mutation.next;
+            current->rows.merge(delta.rows);
+            current->categories.merge(delta.categories);
+            for (auto& group : delta.categories)
+                current->categories.at(group.first).merge(group.second);
+            current->lastPosition=delta.lastPosition;
+            current->highestId=delta.highestId;
+            current->revision=delta.revision;
+        }
         invalidateBuilds();
         return current;
     }

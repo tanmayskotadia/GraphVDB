@@ -241,8 +241,8 @@ def main():
             folder = base/f"{n}x{dims}"
             try:
                 previous, result = execute(binary, folder, n, dims, cfg, previous)
-                if n < args.through and "bruteforce" not in result["methods"]:
-                    print(folder.name, "Cannot advance without verified baseline measurements", flush=True)
+                if "bruteforce" not in result["methods"]:
+                    print(folder.name, "Incomplete benchmark: no timed Brute Force baseline", flush=True)
                     failed = True
                     break
             except (RuntimeError, ValueError, OSError) as error:

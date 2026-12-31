@@ -456,6 +456,17 @@ class HNSW {
     };
 
     std::unordered_map<int, Node> G;
+    // Temporary storage for bulk construction. Never size buffers by an
+    // arbitrary external ID or share mutable visit marks with query threads.
+    struct BuildScratch {
+        std::vector<Node*> nodes;
+        std::vector<unsigned> visited;
+        std::vector<bool> sorted;
+        std::vector<Score> distances;
+        unsigned generation = 0;
+        explicit BuildScratch(size_t count, size_t degree)
+            : nodes(count+1), visited(count+1), sorted(count+1), distances((count+1)*degree) {}
+    };
     // A pruned backlink can leave a node unreachable from the base entry.
     // Keep a deterministic order for restarting a query with breadth left.
     std::vector<int> insertionOrder;
@@ -539,8 +550,18 @@ class HNSW {
 
     std::vector<Neighbor> searchLayer(const std::vector<float>& q, int ep, int ef,
                                       int layer, HnswTrace* trace = nullptr, SearchTrace* log = nullptr,
-                                      bool restartBase = false) const {
-        std::unordered_set<int> seen{ep};
+                                      bool restartBase = false, BuildScratch* work = nullptr) const {
+        std::unordered_set<int> seen;
+        if (work && ++work->generation == 0) {
+            std::fill(work->visited.begin(),work->visited.end(),0);
+            ++work->generation;
+        }
+        auto firstVisit = [&](int id) {
+            if (!work) return seen.insert(id).second;
+            return std::exchange(work->visited[id],work->generation) != work->generation;
+        };
+        auto node = [&](int id) -> const Node& { return work ? *work->nodes[id] : G.at(id); };
+        firstVisit(ep);
         std::priority_queue<Neighbor, std::vector<Neighbor>, std::greater<>> candidates;
         std::priority_queue<Neighbor> found;
         auto measure = [&](int id) -> Neighbor {
@@ -548,7 +569,7 @@ class HNSW {
                 trace->visited.insert(id);
                 ++trace->distanceCount;
             }
-            return {dist(q, G.at(id).item->emb), id};
+            return {dist(q, node(id).item->emb), id};
         };
 
         auto record = [&](const char* type, const char* reason, Neighbor node) {
@@ -572,8 +593,8 @@ class HNSW {
                 break;
             }
             if (log) record("expand","Closest queued candidate",{score,id});
-            for (int next : G.at(id).nbrs.at(layer)) {
-                if (!seen.insert(next).second) continue;
+            for (int next : node(id).nbrs.at(layer)) {
+                if (!firstVisit(next)) continue;
                 auto candidate = measure(next);
                 if (int(found.size()) < ef || candidate < found.top()) {
                     if (log) record("candidate",int(found.size()) < ef ?
@@ -611,7 +632,24 @@ public:
     }
 
     void insert(const VectorItem& item) { insert(std::make_shared<const VectorItem>(item)); }
-    void insert(const Record& record) {
+    void insert(const Record& record) { insertOne(record,nullptr); }
+
+    void insertAll(const std::vector<Record>& rows) {
+        if (!G.empty() || (dist!=euclidean && dist!=collectionCosine && dist!=manhattan) ||
+            !std::all_of(rows.begin(),rows.end(),[&](const auto& r) {
+                return r->id > 0 && size_t(r->id) <= rows.size();
+            })) {
+            for (const auto& row : rows) insert(row);
+            return;
+        }
+        G.reserve(rows.size());
+        insertionOrder.reserve(rows.size());
+        BuildScratch work(rows.size(),capacity(0));
+        for (const auto& row : rows) insertOne(row,&work);
+    }
+
+private:
+    void insertOne(const Record& record, BuildScratch* work) {
         const auto& item = *record;
         const int id = item.id;
         // Reject bad inputs before consuming a random level or publishing a node.
@@ -621,21 +659,58 @@ public:
             throw std::invalid_argument("Cosine requires nonzero vectors");
         const int level = randLevel();
         G.emplace(id, Node{record, level, std::vector<std::vector<int>>(level + 1)});
+        if (work) work->nodes[id]=&G.at(id);
         insertionOrder.push_back(id);
         int ep = entryPt;
         for (int layer = topLayer; layer > level; --layer)
-            ep = searchLayer(item.emb, ep, 1, layer).front().second;
+            ep = searchLayer(item.emb, ep, 1, layer,nullptr,nullptr,false,work).front().second;
         for (int layer = std::min(topLayer, level); layer >= 0; --layer) {
-            auto neighbors = searchLayer(item.emb, ep, settings.efConstruction, layer);
+            auto neighbors = searchLayer(item.emb, ep, settings.efConstruction, layer,nullptr,nullptr,false,work);
             ep = neighbors.front().second;
             const int limit = capacity(layer);
             auto& selected = G.at(id).nbrs.at(layer);
+            selected.reserve(limit);
             for (auto candidate : neighbors) {
                 if (int(selected.size()) == limit) break;
                 const int other = candidate.second;
+                if (work && !layer)
+                    work->distances[size_t(id)*limit+selected.size()]=candidate.first;
                 selected.push_back(other);
-                auto& node = G.at(other);
+                auto& node = work ? *work->nodes[other] : G.at(other);
                 auto& links = node.nbrs.at(layer);
+                // Preserve append order up to the first overflow, then keep
+                // exactly the nearest links by (distance, ID). Cache scores
+                // only during the build, while all coordinates are immutable.
+                if (work && !layer) {
+                    auto scores=work->distances.data()+size_t(other)*limit;
+                    if (int(links.size()) < limit) {
+                        scores[links.size()]=candidate.first;
+                        links.push_back(id);
+                        continue;
+                    }
+                    if (!work->sorted[other]) {
+                        std::vector<Neighbor> sorted;
+                        for (int i=0;i<limit;++i) sorted.emplace_back(scores[i],links[i]);
+                        std::sort(sorted.begin(),sorted.end());
+                        for (int i=0;i<limit;++i) {
+                            scores[i]=sorted[i].first;
+                            links[i]=sorted[i].second;
+                        }
+                        work->sorted[other]=true;
+                    }
+                    Neighbor incoming{candidate.first,id};
+                    if (incoming < Neighbor{scores[limit-1],links.back()}) {
+                        int i=limit-1;
+                        while (i && incoming < Neighbor{scores[i-1],links[i-1]}) {
+                            scores[i]=scores[i-1];
+                            links[i]=links[i-1];
+                            --i;
+                        }
+                        scores[i]=incoming.first;
+                        links[i]=id;
+                    }
+                    continue;
+                }
                 links.push_back(id);
                 if (int(links.size()) > limit) {
                     std::vector<Neighbor> ranked;
@@ -650,6 +725,7 @@ public:
         if (level > topLayer) { topLayer = level; entryPt = id; }
     }
 
+public:
     std::vector<Neighbor> knn(const std::vector<float>& q, int k, int ef,
                               HnswTrace* trace = nullptr, SearchTrace* log = nullptr,
                               const Eligibility* eligible = nullptr, FilterBudget* budget = nullptr) const {
@@ -752,15 +828,18 @@ public:
         std::unordered_set<int> seen;
         auto visit = [&](int start, bool weak) {
             std::vector<int> pending{start};
+            seen.insert(start);
+            auto enqueue = [&](int id) {
+                if (seen.insert(id).second) pending.push_back(id);
+            };
             while (!pending.empty()) {
                 int id = pending.back();
                 pending.pop_back();
-                if (!seen.insert(id).second) continue;
                 const auto& links = G.at(id).nbrs.at(0);
-                pending.insert(pending.end(), links.begin(), links.end());
+                for (int next : links) enqueue(next);
                 if (weak && incoming.count(id)) {
                     const auto& back = incoming.at(id);
-                    pending.insert(pending.end(), back.begin(), back.end());
+                    for (int next : back) enqueue(next);
                 }
             }
         };

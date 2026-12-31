@@ -1,7 +1,7 @@
 #pragma once
 
 #include "collection_data.h"
-#include "json.hpp"
+#include "../third_party/json.hpp"
 
 namespace collections {
 using Json = nlohmann::json;

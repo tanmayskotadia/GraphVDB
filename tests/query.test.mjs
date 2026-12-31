@@ -5,10 +5,10 @@ import {createContext, runInContext} from 'node:vm';
 
 // Exercise the actual inline handlers with controllable HTTP response order.
 // Manually load the demo, without starting the animation loop or model checks.
-const script = readFileSync('index.html', 'utf8').split('<script>')[1].split('resize(); drawFrame();')[0];
+const script = readFileSync('frontend/index.html', 'utf8').split('<script>')[1].split('resize(); drawFrame();')[0];
 const version = {instanceId:'test-1', revision:20};
 const demo={
-  encoder:JSON.parse(readFileSync('demo.json','utf8')).encoder,dimension:16,
+  encoder:JSON.parse(readFileSync('config/demo.json','utf8')).encoder,dimension:16,
   defaultAlgorithm:'hnsw',defaultMetric:'cosine',algorithms:['kdtree','hnsw','bruteforce'],
   kdtree:{label:'KD-Tree'}, hnsw:{label:'HNSW'}, bruteforce:{label:'Brute Force'},
   metrics:['euclidean','cosine','manhattan'],defaultK:3,maxK:12,coordinateLimit:1e10,

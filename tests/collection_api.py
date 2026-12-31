@@ -248,6 +248,23 @@ def run(port):
     call("POST",groups+"/search",dict(version(data),algorithm="hnsw",k=2,sourceId=1,
          buildId=attempt["buildId"]),409)
     print("PASS failed graph preserves ready build", good["buildId"], "failed seed",seed)
+    paged, stamp = create("paged")
+    records = [dict(id=i*2, vector=[i, 0], category="outside" if i==999 else "inside")
+               for i in range(1,1001)]
+    data = call("POST",paged+"/vectors",dict(stamp,records=records))
+    endpoint = paged+"/vectors?startId="
+    for bad in ("0","-1","3.2","10&startId=11","2147483648"):
+        call("GET",endpoint+bad,status=400)
+    first_page = call("GET",endpoint+"1")
+    assert "previousId" not in first_page and "outside" in first_page["categories"]
+    second_page = call("GET",endpoint+str(first_page["nextId"]))
+    assert second_page["previousId"]==2
+    assert [r["id"] for r in first_page["records"]+second_page["records"]]==data["ids"]
+    assert call("GET",endpoint+"1997")["records"][0]["id"]==1998
+    assert call("GET",endpoint+"2001")["records"][-1]["id"]==2000
+    out=call("POST",paged+"/search",dict(version(data),vector=[999,0],algorithm="bruteforce",k=1,trace=True))
+    assert out["results"][0]["id"]==1998 and out["resultVectors"]["1998"]==[999,0]
+    print("PASS paged records, gaps, out-of-page categories and full-collection search")
     print("PASS collection HTTP", count, "requests")
 
 

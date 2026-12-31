@@ -1,4 +1,4 @@
-#include "../snapshots.h"
+#include "../backend/snapshots.h"
 #include <cassert>
 
 using namespace collections;
@@ -11,6 +11,10 @@ template<class F> void reject(F fn) {
 }
 
 int main(int argc,char** argv) {
+    assert(fitsRecordMinimum(1000000,16));
+    assert(fitsRecordMinimum(10000,768));
+    assert(!fitsRecordMinimum(100000,768));
+    assert(!fitsRecordMinimum(maxRows+1,1));
     assert(argc==2);
     fs::path folder=fs::path(argv[1])/VectorDB::newInstance();
     Store store(folder);

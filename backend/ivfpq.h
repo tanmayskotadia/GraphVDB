@@ -2,7 +2,7 @@
 
 // Separate CPU experiment. The IVFFlat build supplies the partition, never query rows.
 #include "compact.h"
-#include "json.hpp"
+#include "../third_party/json.hpp"
 #include <numeric>
 
 namespace pq {

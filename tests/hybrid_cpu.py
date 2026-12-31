@@ -105,7 +105,7 @@ def check_retrieval(port, model_port):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="Freshly compiled main.cpp server")
+    parser.add_argument("binary", type=Path, help="Freshly compiled backend/main.cpp server")
     if not __debug__:
         parser.error("Run without -O to enable assertions")
     binary = parser.parse_args().binary.resolve()

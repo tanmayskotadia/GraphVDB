@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node deploy/build.mjs",
+    "build": "node deploy/vercel/build.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {

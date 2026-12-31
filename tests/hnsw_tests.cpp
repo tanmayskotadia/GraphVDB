@@ -1,4 +1,4 @@
-#include "../vector_engine.h"
+#include "../backend/vector_engine.h"
 // Keep the checks and their operations active in release builds.
 #ifdef NDEBUG
 #undef NDEBUG
@@ -264,7 +264,41 @@ static void sweep() {
     assert(db.execute(q,false).methods.back().graph->nodeCount == 255);
 }
 
+static void bulkLinks() {
+    for (auto metric : {euclidean,collectionCosine,manhattan}) {
+        std::vector<Record> rows;
+        for (int i=1;i<=300;++i) {
+            VectorItem item{i,"","",{float(i%11),float(i%7),1}};
+            rows.push_back(std::make_shared<const VectorItem>(std::move(item)));
+        }
+        std::shuffle(rows.begin(),rows.end(),std::mt19937(913));
+        for (bool sparse : {false,true}) {
+            if (sparse) rows.front()=std::make_shared<const VectorItem>(
+                VectorItem{std::numeric_limits<int>::max(),"","",{3,5,1}});
+            HnswSettings cfg;
+            cfg.M=4;
+            cfg.efConstruction=24;
+            HNSW incremental(metric,cfg), bulk(metric,cfg);
+            for (const auto& item : rows) incremental.insert(item);
+            bulk.insertAll(rows);
+            auto edges=[](const HNSW& g) {
+                std::set<std::tuple<int,int,int>> out;
+                for (auto e : g.getInfo().edges) out.emplace(e.src,e.dst,e.lyr);
+                return out;
+            };
+            assert(edges(bulk)==edges(incremental));
+            for (const auto& item : rows) {
+                HnswTrace a,b;
+                assert(incremental.knn(item->emb,5,12,&a)==bulk.knn(item->emb,5,12,&b));
+                assert(a.visited==b.visited && a.distanceCount==b.distanceCount);
+            }
+        }
+    }
+    std::cout << "PASS bulk and incremental graph links, ties, sparse IDs and search visits\n";
+}
+
 int main() {
+    bulkLinks();
     deletion();
     settings();
     validation();

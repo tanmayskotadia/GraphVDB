@@ -1,4 +1,4 @@
-#include "httplib.h"
+#include "../third_party/httplib.h"
 #include "collection_api.h"
 #include "document_search.h"
 #include "document_context.h"
@@ -91,7 +91,7 @@ struct DemoConfig {
 };
 
 const DemoConfig& demoConfig() {
-    static const DemoConfig config(env("VECTORDB_DEMO_FILE", "demo.json"));
+    static const DemoConfig config(env("VECTORDB_DEMO_FILE", "config/demo.json"));
     return config;
 }
 
@@ -2026,7 +2026,7 @@ void configureServer(httplib::Server& svr, Workspaces& workspaces, ModelClient& 
     // Serve index.html
     svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
         if (hosted) { res.set_content(R"({"service":"VectorDB"})", "application/json"); return; }
-        std::ifstream f("index.html");
+        std::ifstream f("frontend/index.html");
         if (!f.is_open()) { res.status = 404; return; }
         res.set_header("Cache-Control", "no-store");
         res.set_content(

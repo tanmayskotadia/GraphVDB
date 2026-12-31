@@ -1,7 +1,7 @@
 #pragma once
 
 #include "document_search.h"
-#include "json.hpp"
+#include "../third_party/json.hpp"
 #include <cctype>
 #include <regex>
 

@@ -215,6 +215,11 @@ def verify(folder):
                 raise ValueError(f"Independent metrics mismatch for {name}, k={k}")
     schedule = read(folder/"schedule.json")
     completed = {entry["method"] for entry in schedule["schedule"]} - schedule["skipped"].keys()
+    expected_runs = [(name,r) for name in completed for r in repeats]
+    recorded_runs = [(entry["method"],entry["run"]) for entry in schedule["schedule"]
+                     if entry["method"] in completed]
+    if sorted(expected_runs) != sorted(recorded_runs):
+        raise ValueError("Missing or duplicate worker rotation")
     if (completed != info["methods"].keys() or rank(info["methods"], schedule["skipped"], cfg)
             != (info["excluded"], info["ranking"], info["suggested"])):
         raise ValueError("Inconsistent method coverage or recommendation")
@@ -323,10 +328,18 @@ if __name__ == "__main__":
     files = sorted(base.glob("*x*/preflight.json"))
     if not files:
         parser.error("No scale preflights found")
+    incomplete = False
     for file in files:
         folder = file.parent
         if (folder/"failure.json").exists():
             print("Stopped", folder.name, read(folder/"failure.json")["reason"])
+            incomplete = True
         else:
-            print("Verified", folder.name, list(verify(folder)["methods"]))
+            methods = verify(folder)["methods"]
+            print("Verified", folder.name, list(methods))
+            if "bruteforce" not in methods:
+                print("Incomplete benchmark: no timed Brute Force baseline",folder.name)
+                incomplete = True
     report(base)
+    if incomplete:
+        raise SystemExit(1)

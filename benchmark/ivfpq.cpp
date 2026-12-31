@@ -1,5 +1,5 @@
 // A standalone CPU experiment. Run via ivfpq.py on an existing benchmark workload.
-#include "../collections.h"
+#include "../backend/collections.h"
 #include "points.h"
 #include "memory.h"
 

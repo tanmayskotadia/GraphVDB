@@ -1,7 +1,7 @@
 #pragma once
 
-#include "../vector_engine.h"
-#include "../json.hpp"
+#include "../backend/vector_engine.h"
+#include "../third_party/json.hpp"
 #include "reference.h"
 #include <fstream>
 

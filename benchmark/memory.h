@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../json.hpp"
+#include "../third_party/json.hpp"
 #include <fstream>
 #include <sstream>
 #include <ctime>

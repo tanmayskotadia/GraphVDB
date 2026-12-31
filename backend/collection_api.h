@@ -1,7 +1,7 @@
 #pragma once
 
 #include "collections.h"
-#include "httplib.h"
+#include "../third_party/httplib.h"
 #include "snapshots.h"
 #include "collection_json.h"
 #include <charconv>
@@ -36,7 +36,9 @@ inline Json describe(const Collection& collection, const Data& data) {
             {"savedRevision",saved ? Json(*saved) : Json(nullptr)},{"unsaved",unsaved},
             {"source",collection.source},{"metric",collection.metric},{"instanceId",data.instanceId},
             {"revision",data.revision},{"highestId",data.highestId},{"count",data.rows.size()},
-            {"defaultGroups",pq::defaultGroups(collection.dimension)}};
+            {"defaultGroups",pq::defaultGroups(collection.dimension)},
+            {"snapshotTooLarge",!snapshots::fitsRecordMinimum(data.rows.size(),collection.dimension)},
+            {"snapshotMaxBytes",snapshots::maxFile}};
 }
 
 inline Json describeRecord(const VectorItem& row) {
@@ -227,6 +229,7 @@ inline Json ranked(const Read& read, const Method& method, const Ranking& result
         const auto& item = *read.data().rows.at(id);
         row["results"].push_back({{"id",id},{"distance",dist},
                                   {"metadata",item.metadata},{"category",item.category}});
+        if (trace) row["resultVectors"][std::to_string(id)]=item.emb;
     }
     if (reference) {
         auto& missing = row["missingIds"] = Json::array();
@@ -409,7 +412,37 @@ inline Json dispatch(Registry& registry, snapshots::Store& store, const httplib:
         auto view = c->snapshot();
         auto result = describe(*c, *view);
         auto& rows = result["records"] = Json::array();
-        for (const auto& entry : view->rows) rows.push_back(describeRecord(*entry.second));
+        // Keep unpaged exports compatible. The UI seeks by ID so a late page
+        // never scans the whole collection or serializes every coordinate.
+        if (!req.has_param("startId")) {
+            for (const auto& entry : view->rows) rows.push_back(describeRecord(*entry.second));
+            return result;
+        }
+        const auto raw=req.get_param_value("startId");
+        int start=0;
+        const auto end=raw.data()+raw.size();
+        const auto parsed=std::from_chars(raw.data(),end,start);
+        if (req.get_param_value_count("startId")!=1 || parsed.ec!=std::errc{} || parsed.ptr!=end || start<=0)
+            invalid("startId","Expected one positive record ID");
+        constexpr size_t maxRowsPerPage=500, coordinatesPerPage=65536;
+        const size_t limit=std::clamp<size_t>(coordinatesPerPage/c->dimension,1,maxRowsPerPage);
+        auto first=view->rows.lower_bound(start);
+        if (first==view->rows.end() && !view->rows.empty())
+            for (size_t i=0;i<limit && first!=view->rows.begin();++i) --first;
+        auto previous=first;
+        for (size_t i=0;i<limit && previous!=view->rows.begin();++i) --previous;
+        auto it=first;
+        for (;it!=view->rows.end() && rows.size()<limit;++it) rows.push_back(describeRecord(*it->second));
+        if (previous!=first) result["previousId"]=previous->first;
+        if (it!=view->rows.end()) result["nextId"]=it->first;
+        auto& categories=result["categories"]=Json::array();
+        for (const auto& group:view->categories) {
+            if (categories.size()==maxRowsPerPage) {
+                result["moreCategories"]=true;
+                break;
+            }
+            categories.push_back(group.first);
+        }
         return result;
     }
     if (read && action == "indexes") {

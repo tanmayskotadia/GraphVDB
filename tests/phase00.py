@@ -87,7 +87,7 @@ def main():
     run(build(folder, "filter_tests", "tests/filter_tests.cpp"))
     run(build(folder, "snapshot_tests", "tests/snapshot_tests.cpp"), folder)
     run(build(folder, "collection_tests", "tests/collection_tests.cpp"))
-    server = build(folder, "vectordb", "main.cpp", server=True)
+    server = build(folder, "vectordb", "backend/main.cpp", server=True)
     with vector_server(server) as port:
         run(sys.executable, "tests/vector_api.py", f"http://127.0.0.1:{port}")
         run(sys.executable, "tests/collection_api.py", str(port))

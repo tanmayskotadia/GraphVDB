@@ -14,9 +14,15 @@ jobs:
         run: |
           npm ci
           npm test
+          BACKEND_URL=https://api.example.org npm run build
+          test -s dist/index.html
+      - name: Check SageMaker model adapter
+        run: python3 tests/grounded_hosted.py
       - name: Test numeric search, snapshots and offline document retrieval
         run: python3 tests/phase00.py
       - name: Verify benchmark exports and replay
         run: python3 tests/phase05.py
-      - name: Build the standalone CPU image
-        run: docker build -t vectordb-test .
+      - name: Build the Render image and check packaged files
+        run: |
+          docker build -f Dockerfile -t vectordb-test .
+          docker run --rm --entrypoint sh vectordb-test -ec 'test -s config/demo.json && test -s frontend/index.html'

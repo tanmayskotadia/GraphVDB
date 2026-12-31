@@ -1,7 +1,7 @@
 #pragma once
 
 #include "collections.h"
-#include "json.hpp"
+#include "../third_party/json.hpp"
 #include <array>
 #include <cstring>
 #include <filesystem>
@@ -103,10 +103,19 @@ struct Reader {
     }
 };
 
+// Each record stores an ID, position, two string lengths and float32 values.
+// Check the lower bound before allocating a large temporary byte buffer.
+inline bool fitsRecordMinimum(size_t count, size_t dimension) {
+    constexpr size_t fixed = 4 + 8 + 4 + 4;
+    return dimension<=maxDimensions && count<=maxRows &&
+           count<=(maxFile-prefix)/(fixed+sizeof(float)*dimension);
+}
+
 inline Bytes encode(const Collection& c, const View& view, const std::vector<BuildSpec>& recipes) {
     const auto& d=*view.data;
     require(validHandle(c.id),"Invalid collection handle");
     require(size_t(c.dimension)<=maxDimensions && d.rows.size()<=maxRows,"Snapshot dimensions or count exceed limits");
+    require(fitsRecordMinimum(d.rows.size(),c.dimension),"Snapshot records exceed the file limit");
     Writer w;
     w.u64(d.revision);
     w.text(c.id); w.text(c.name); w.text(c.source); w.text(c.metric);

@@ -56,7 +56,7 @@ MIXED = (("kdtree", b""), LEGACY_GRAPH, ("hnsw", b""), ("ivfflat", b""))
 
 def verify_export(source):
     binary=source.parent/("export_records.exe" if os.name=="nt" else "export_records")
-    subprocess.run(["g++","-std=c++17","-I.","tools/export_records.cpp","-o",binary],
+    subprocess.run(["g++","-std=c++17","-Ibackend","tools/export_records.cpp","-o",binary],
                    cwd=ROOT,check=True)
     destination=source.parent/"records"
     original=source.read_bytes()

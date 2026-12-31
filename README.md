@@ -4,13 +4,20 @@
 
 A demo search works as soon as Render is awake. To try document Q&A, add a title and some text under **Documents**, click **Embed and insert**, then choose **Ask with citations** on a stored passage. On desktop the library and question panel appear side by side. The first request after an idle period can take longer while the services start.
 
-**Windows quick start.** Double-click [Start-VectorDB.cmd](Start-VectorDB.cmd). It builds a missing or outdated `db.exe` with MinGW and opens the local page. It reuses an existing server to protect in-memory work. If the launcher reports newer sources, save your numeric collections and keep copies of documents before restarting the server. The launcher respects `PORT` and accepts `--no-browser`. With the default model address it tries to start Ollama from PATH if needed. Numeric search and collections work independently of Ollama.
+**Windows quick start.** Double-click [scripts/Start-VectorDB.cmd](scripts/Start-VectorDB.cmd). It builds a missing or outdated `bin/db.exe` with MinGW and opens the local page. It reuses an existing server to protect in-memory work. If the launcher reports newer sources, save your numeric collections and keep copies of documents before restarting the server. The launcher respects `PORT` and accepts `--no-browser`. With the default model address it tries to start Ollama from PATH if needed. Numeric search and collections work independently of Ollama.
 
-See [the local review](docs/VectorDB-v3/local-review.md) for the algorithm checks, known limits and test commands.
+[Project structure](#project-structure) · [Hosted deployment](#hosted-deployment) · [Vector benchmarks](#vector-search-at-scale)
+
+| Version | Product requirements | Implementation plan |
+|---|---|---|
+| v3 | [PRD](docs/v3/VectorDB-PRD-v3.docx) | [Plan](docs/v3/VectorDB-Implementation-Plan-v3.docx) |
+| v2 | [PRD](docs/v2/VectorDB-PRD-v2.docx) · [Markdown](docs/v2/VectorDB-PRD-v2.md) | [Plan](docs/v2/VectorDB-Implementation-Plan-v2.docx) · [Markdown](docs/v2/VectorDB-Implementation-Plan-v2.md) |
 
 Use non-sensitive sample text in the hosted demo. The browser sends your text to Render, which calls a server-side Vercel function to reach AWS SageMaker. Each browser tab uses a random session key. Documents and custom vectors are held in memory and can disappear when Render sleeps, restarts, or deploys. The server expires inactive sessions after 30 minutes. Keep a separate copy of your documents.
 
 ## Hosted deployment
+
+Use the repository root for Vercel and Render. Vercel runs [the frontend build](deploy/vercel/build.mjs) through `npm run build`. Keep the function at `api/inference.js` so the gateway URL stays the same. Render builds [Dockerfile](Dockerfile) with context `.`. The [AWS image workflow](.github/workflows/model-image.yml) uses [deploy/aws/sagemaker](deploy/aws/sagemaker) as its separate Docker context.
 
 | Component | Where it runs | Configuration |
 |---|---|---|
@@ -181,13 +188,14 @@ cd VectorDB
 Run this command inside the `VectorDB` folder on Windows 10 or later.
 
 ```powershell
-g++ -std=c++17 -D_WIN32_WINNT=0x0A00 -O2 -static main.cpp -o db.exe -lws2_32 -lcrypt32
+New-Item -ItemType Directory -Path bin -Force | Out-Null
+g++ -std=c++17 -D_WIN32_WINNT=0x0A00 -O2 -static backend/main.cpp -o bin/db.exe -lws2_32 -lcrypt32
 ```
 
-This produces `db.exe`. The Windows version flag makes the file APIs used by `httplib.h` available to MinGW.
-Keep `main.cpp`, `vector_engine.h`, `collections.h`, `collection_api.h`, `httplib.h` and `json.hpp` together. The server still compiles from one translation unit. Strict collection requests use the vendored [nlohmann JSON 3.11.3 header](https://github.com/nlohmann/json/releases/tag/v3.11.3) with its [MIT notice](json.LICENSE.MIT). No system JSON package is required.
+This produces `bin/db.exe`. The Windows version flag makes the file APIs used by `httplib.h` available to MinGW.
+Keep the `backend/` and `third_party/` directories side by side. The server still compiles from one translation unit. Strict collection requests use the vendored [nlohmann JSON 3.11.3 header](https://github.com/nlohmann/json/releases/tag/v3.11.3) with its [MIT notice](third_party/json.LICENSE.MIT). No system JSON package is required.
 
-For a local Linux build, use `g++ -std=c++17 -O2 -pthread main.cpp -o vectordb`. The hosted Docker build also enables OpenSSL and links libssl and libcrypto.
+For a local Linux build, use `mkdir -p bin && g++ -std=c++17 -O2 -pthread backend/main.cpp -o bin/vectordb` and run `./bin/vectordb` from the repository root. The hosted Docker build also enables OpenSSL and links libssl and libcrypto.
 
 > **Troubleshooting:**
 > - `g++: command not found` → MSYS2 not in PATH, redo Step 1 point 5
@@ -204,9 +212,9 @@ ollama serve
 ```
 *(If Ollama is already in the system tray, skip this)*
 
-**Terminal 2** — Start the server from the project folder containing `index.html` and `demo.json`.
+**Terminal 2** — Start the server from the repository root so it can read `frontend/index.html` and `config/demo.json`.
 ```powershell
-./db
+./bin/db.exe
 ```
 
 With the default port and local model configuration, the server prints
@@ -223,7 +231,7 @@ http://localhost:8080
 
 Vector search and local numeric collections work without Ollama. Set environment variables in the server terminal before starting the process. Restarting clears in-memory changes.
 
-- The default [demo.json](demo.json) contains the 20 starter items and the keyword encoder. To use a different dataset, copy the file and set `$env:VECTORDB_DEMO_FILE = 'my-demo.json'`. Use a unique ID for each group and reference that ID in each item's category. The number of groups times the number of weights determines the required vector length. The server validates the file at startup. The browser reads the settings and records from the API. Only include public data in a hosted demo.
+- The default [config/demo.json](config/demo.json) contains the 20 starter items and the keyword encoder. To use a different dataset, copy the file and set `$env:VECTORDB_DEMO_FILE = 'my-demo.json'`. Use a unique ID for each group and reference that ID in each item's category. The number of groups times the number of weights determines the required vector length. The server validates the file at startup. The browser reads the settings and records from the API. Only include public data in a hosted demo.
 - Local model settings default to `OLLAMA_URL=http://127.0.0.1:11434`, `OLLAMA_EMBED_MODEL=nomic-embed-text`, `OLLAMA_EMBED_DIMS=768` and `OLLAMA_GEN_MODEL=llama3.2`. Set the embedding dimension to the output width of the chosen model. The hosted inference gateway uses its own approved models.
 
 ---
@@ -237,7 +245,7 @@ uv venv --python 3.12 build/reranker/venv
 $python = '.\build\reranker\venv\Scripts\python.exe'
 uv pip sync --python $python reranker/requirements.txt
 & $python reranker/model.py
-& $python tests/reranker_cpu.py .\db.exe
+& $python tests/reranker_cpu.py .\bin\db.exe
 ```
 
 The model command downloads and verifies the weights and tokenizer under `build/reranker/model`. The acceptance test uses those files offline. After it passes, run `& $python reranker/worker.py` and leave that terminal open. The worker loads once and prints a JSON line with its loopback port, revision, CPU provider, warm memory, token limit and timings. It sets the timeout to three times the slowest full-length measurement for one, four or eight pairs.
@@ -248,7 +256,7 @@ In a second PowerShell terminal, paste the worker's startup line when prompted.
 $worker = (Read-Host 'Worker JSON') | ConvertFrom-Json
 $env:VECTORDB_RERANK_PORT = $worker.port
 $env:VECTORDB_RERANK_TIMEOUT_MS = $worker.timeoutMs
-.\db.exe
+.\bin\db.exe
 ```
 
 With the worker configured, choose **Hybrid** in Ask AI to see the reranking options. Search and Ask AI use the same settings. API clients can set `"retrieval":"hybrid"` on `/doc/search` or `/doc/ask` and choose a `rerank` value.
@@ -265,15 +273,15 @@ On success, the response's `rerank` object reports `status: "applied"`, model ID
 
 Each scored context includes `rerankTokens` (including special tokens, excluding padding) and `rerankTruncated`. The worker keeps the full question and shortens only the second input, which contains the source title and original passage. Ask AI still receives the complete source slice. All batches share one deadline. Scoring fails if the question leaves no room for the second input, the worker request exceeds 128 KiB, or the deadline expires.
 
-To compare against fusion alone, run `& $python tests/reranker_eval.py .\db.exe` with Ollama and `nomic-embed-text` installed. The test uses [labeled synthetic questions](tests/fixtures/reranker.json) and the pinned CPU model. It checks the same candidates and branch scores on both paths, prints each ranking and reports changed winners, recall, reciprocal rank, model calls and p95 search latency. It excludes warm-ups and makes no generation calls.
+To compare against fusion alone, run `& $python tests/reranker_eval.py .\bin\db.exe` with Ollama and `nomic-embed-text` installed. The test uses [labeled synthetic questions](tests/fixtures/reranker.json) and the pinned CPU model. It checks the same candidates and branch scores on both paths, prints each ranking and reports changed winners, recall, reciprocal rank, model calls and p95 search latency. It excludes warm-ups and makes no generation calls.
 
 ## Evaluate document answers
 
-The [document evaluation](docs/VectorDB-v3/document-results.md) compares five retrieval modes on the same [synthetic questions](tests/fixtures/answers-v1.json). The offline suite uses local doubles. For real measurements, use a freshly compiled server, installed Ollama models and the [CPU reranker environment](#optional-local-cpu-reranking). The runner starts temporary local processes and requires a new output folder.
+The [document evaluation](tests/answers_eval.py) compares five retrieval modes on the same [synthetic questions](tests/fixtures/answers-v1.json). The offline suite uses local doubles. For real measurements, use a freshly compiled server, installed Ollama models and the [CPU reranker environment](#optional-local-cpu-reranking). The runner starts temporary local processes and requires a new output folder.
 
 ```powershell
 $run = 'build/evidence/my-answers'
-& $python tests/answers_cpu.py .\db.exe $run
+& $python tests/answers_cpu.py .\bin\db.exe $run
 python tests/answers_eval.py $run
 ```
 
@@ -309,7 +317,7 @@ Suggestions use the lowest pooled p95 at each k among methods meeting the recall
 
 ### Vector search at scale
 
-Run the [synthetic CPU comparison](docs/VectorDB-v3/vector-scale-results.md) locally on Windows or Linux. Start with a new directory. The first command runs both dimensions through one million input rows and can take a long time. For a shorter check, add `--through 10000 --dims 16`.
+Run the [synthetic CPU comparison](benchmark/scale.py) locally on Windows or Linux. Start with a new directory. The first command runs both dimensions through one million input rows and can take a long time. For a shorter check, add `--through 10000 --dims 16`.
 
 ```sh
 python benchmark/scale.py --output build/evidence/vector-scale
@@ -328,6 +336,22 @@ Each method runs in a fresh process for each of three rotations. All methods rec
 | `--block-rows` | 4096 | Maximum training rows per block in the reference scan. |
 
 The second command rechecks saved inputs, exact references, ranks, recall, misses and latency percentiles, then regenerates `report.md`. Each size retains `preflight.json`, split manifests, `truth.jsonl`, worker profiles, `schedule.json`, `samples.jsonl` and `summary.json` as far as the budget permits. Check the report for excluded methods, failed workers and the largest measured size. A reference-only result establishes no engine performance at that size. All data goes directly to local workers. The hosted demo and its limits are unchanged.
+
+Both commands return a nonzero status if the timed Brute Force baseline is missing, including at the largest size. Check the per-method exclusions even after a successful exit. A method needs all three rotations before it appears in the comparison.
+
+### Test the local application at scale
+
+The [application test client](tests/scale_api.py) exercises the local server and records timings, browser checks and recovery results. To test the HTTP service separately, build the server, install NumPy and psutil in your test environment, and use the Euclidean workload generated above. Add Playwright and Chrome for `--browser`. Each output path must be new.
+
+```powershell
+python tests/scale_api.py .\bin\db.exe build/evidence/vector-scale/10000x16 --output build/evidence/app-10k --all --browser
+python tests/scale_api.py .\bin\db.exe build/evidence/vector-scale/1000000x16 --output build/evidence/app-1m --browser --seconds 60
+python tests/scale_tuning.py .\bin\db.exe build/evidence/vector-scale/1000000x16 build/evidence/app-1m/snapshots build/evidence/tune-pq --compact
+```
+
+The application test starts a temporary server on loopback. It checks imports, 100 searches and comparisons, concurrent writes, stale builds and snapshot recovery. It builds KD-Tree by default and compares it with Brute Force. Use `--all` when the combined memory and build time of all indexes fit. Use `--seconds` for timed traffic at 1, 4 and 8 readers. The scale runner's per-worker memory cap does not apply to the server. Allow for JSON, browser and snapshot memory separately.
+
+The tuning client uses the matching saved collection and tuning split. It picks the smallest tested budget meeting the recall target and evaluates it on held-out queries. Use `--algorithm hnsw` in place of `--compact` to tune HNSW search breadth. The local document growth check runs with `python tests/scale_documents.py <path-to-rag_server>` using the fixture executable built by `tests/phase00.py`.
 
 ### Experimental IVF-PQ benchmark
 
@@ -357,7 +381,7 @@ python tests/phase00.py
 python tests/phase05.py
 ```
 
-Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner compiles the engine tests, the normal server and a separate test server, uses disposable loopback ports and stops its own processes. The Phase 05 runner requires Python 3.10+ and checks seeded exports, M1 and M2, all three metrics, same-build replay, memory and manual selection. It recomputes the statistics from raw IDs and latencies. A failed build or check exits nonzero. The existing `db.exe` is never used.
+Each run creates a fresh directory under `build/evidence/`. The Phase 00 runner compiles the engine tests, the normal server and a separate test server, uses disposable loopback ports and stops its own processes. The Phase 05 runner requires Python 3.10+ and checks seeded exports, M1 and M2, all three metrics, same-build replay, memory and manual selection. It recomputes the statistics from raw IDs and latencies. A failed build or check exits nonzero. The existing `bin/db.exe` is never used.
 
 - `tests/vector_tests.cpp` exercises the engine without HTTP. It checks known neighbors, distances, ties, empty indexes, versioning, exclusions, stored-vector precision and deletion.
 - `tests/ivfpq_tests.cpp` checks the P1 and P2 fixtures, persisted models, all 256 byte values, filtered shortlists, stale versions and exhaustive rescoring against an independent full sort.
@@ -401,7 +425,7 @@ python tests/rag_api.py build/check/rag_server.exe
 For the Linux production build with OpenSSL development headers, use the same source inputs and compiler flags as the Dockerfile.
 
 ```sh
-g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT main.cpp -lssl -lcrypto -o build/check/vectordb
+g++ -std=c++17 -O2 -pthread -DCPPHTTPLIB_OPENSSL_SUPPORT backend/main.cpp -lssl -lcrypto -o build/check/vectordb
 ```
 
 ## Using the Application
@@ -445,6 +469,12 @@ Open **Collections** in the local header. Create a named collection with its dim
 1. Enter one vector per line, with comma-separated coordinates. Metadata and category apply to the whole batch. To replace or delete one record, select its ID under **Action**.
 2. Enter query coordinates or select a stored ID. Optionally choose a category and an **Exclude ID**. With a stored query, **Exclude this ID** temporarily overrides that choice and excludes the query itself. Brute Force works immediately. Select KD-Tree, HNSW or IVF-Flat and click **Build index** for the selected metric. Adjust the optional graph settings before building.
 3. Select **Search** for one method or **Compare all** for ordered results and recall. Missing and stale indexes appear alongside the methods that succeeded. Rebuild after a write. If another writer wins, review the latest revision and retained draft before choosing **Retry with latest revision**.
+
+**Working with large collections.** Move between pages or enter a starting ID and select **Go**. The query source and excluded ID stay selected across pages. If the category list is incomplete, enter the full category name in **Other category**. Search and replay still use every eligible record. Selecting a category from the dropdown clears the typed filter.
+
+**Checking approximate results.** Use **Check recall** to compare an unverified HNSW result with Brute Force. If a comparison finds missing IDs, the site can try a larger search breadth, more probes or a larger shortlist when the index allows it. Each retry uses the current query and filter. Choose **Run exact scan** for the exact neighbors. Wider searches may take longer and can still miss neighbors.
+
+**During a build.** Choose **Use Brute Force** to search without waiting for the build. You can also switch collections. Changing records invalidates the build. If a write succeeds but the page fails to reload, click **Refresh** to read the current revision before making another change.
 
 #### Try IVF-PQ
 
@@ -599,7 +629,7 @@ Include the last returned `instanceId` and `revision` at the top level of every 
 
 | Route under the base path | Additional fields and behavior |
 | --- | --- |
-| `GET /vectors` | Collection details with count, highest ID and complete records including insertion position |
+| `GET /vectors` | Full export. Prefer `GET /vectors?startId=1` to load a page starting at the first ID at or above the supplied value. Use returned `nextId` and `previousId` for navigation. Check the instance and revision across pages. |
 | `POST /vectors` | `records` is a nonempty array of objects containing `vector` and optional `id`, `category` and `metadata`. Returns `ids` in batch order. |
 | `PUT /vectors/{id}` | `record` contains the full replacement vector, category and metadata. The ID and insertion position stay fixed. |
 | `DELETE /vectors/{id}` | Retires the ID. A second delete at the new revision returns 404 without a write. |
@@ -608,6 +638,8 @@ Include the last returned `instanceId` and `revision` at the top level of every 
 | `POST /save` | Save the specified instance and revision. Returns current collection details including `savedRevision` and `unsaved`. |
 | `POST /search` | Provide `algorithm`, `k` from 1 through 100, and exactly one of `vector` or `sourceId`. A specific `buildId` is optional. HNSW accepts `efSearch`. Both IVF methods accept `nprobe`. IVF-PQ accepts `shortlist` of at least `k`. |
 | `POST /compare` | Replace the algorithm fields with an ordered `methods` array, for example `[{"algorithm":"bruteforce"},{"algorithm":"kdtree"}]`. Each method can include its search settings. |
+
+The browser loads up to 500 rows or 65,536 coordinates per page, with a minimum of one row. The ID field jumps to a record without fetching the entire collection. Search considers all eligible records. Replay fits PCA to the current page plus any matches outside it. The full event list remains available up to the trace limit. A true `snapshotTooLarge` means the records alone exceed a snapshot limit. A false value still requires a successful save because metadata and recipes take space too.
 
 Use `GET /snapshots` to list saved handles, names, revisions and checksums. Send the selected `handle`, `checksum` and `"confirm":true` to `POST /snapshots/open`. When replacing a live collection, include its current `instanceId` and `revision`. Refresh on a conflict. The returned collection keeps its opaque collection ID and receives a fresh instance and new build IDs. The server accepts no filesystem paths from the page.
 
@@ -637,11 +669,12 @@ Keep an untouched backup. Open a copy in a separate snapshot directory. The read
 Version 1 has no length field for an entire index recipe. If the reader encounters an unknown layout it rejects the file before replacing the active collection. To recover a valid older file, use the [record exporter](tools/export_records.cpp) with headers from the version that created it. For example, run these commands from the project root in PowerShell, using a separate checkout for the compatible version.
 
 ```powershell
-$reader = Read-Host 'Compatible VectorDB source directory'
+$reader = Read-Host 'Folder containing snapshots.h from the compatible version'
 $copy = Read-Host 'Full path to the copy with its original .gvdb filename'
 $output = Read-Host 'New recovery directory'
-g++ -std=c++17 -I "$reader" tools/export_records.cpp -o export_records.exe
-if ($LASTEXITCODE -eq 0) { .\export_records.exe "$copy" "$output" }
+New-Item -ItemType Directory -Path bin -Force | Out-Null
+g++ -std=c++17 -I "$reader" tools/export_records.cpp -o bin/export_records.exe
+if ($LASTEXITCODE -eq 0) { .\bin\export_records.exe "$copy" "$output" }
 ```
 
 The exporter creates a new snapshot without index settings and refuses to overwrite existing files. If the compatible reader also rejects the file, use a known good backup. After a successful export, start a fresh local server with `VECTORDB_SNAPSHOT_DIR` set to the recovery directory. Open the new snapshot and compare `GET /collections/{id}/vectors` against the compatible server's response. Verify IDs, positions, full coordinates, metadata, categories and `highestId`, including any deleted IDs above the largest live ID. Rebuild the indexes you need.
@@ -720,7 +753,7 @@ Only the top k results can supply the answer. The server also checks competing s
 - `source_only` returns passages when the model budget or output cannot be verified. Every selection and review measures the templated prompt with a discarded one-token request and reserves 96 of 2,048 tokens for output. The selection prompt can drop whole lower-overlap sentences while keeping the original labels. Review inputs together have a 2,048-token budget. The response reports token counts for selection and each entry in `reviews`. The hosted gateway separately limits prompts to 32,000 characters.
 - HTTP 409 means the sources changed. HTTP 503 means a required service failed.
 
-The hosted path needs the updated gateway and CPU model image to report token counts. For local verification with installed Ollama models and the [reranker environment](#optional-local-cpu-reranking), run `& $python tests/grounded_cpu.py .\db.exe`. With Playwright and Chrome installed, run `python tests/grounded_browser.py .\db.exe --channel chrome --scorer-python $python` to exercise the real UI and models. The regular API and browser suites use loopback doubles.
+The hosted path needs the updated gateway and CPU model image to report token counts. For local verification with installed Ollama models and the [reranker environment](#optional-local-cpu-reranking), run `& $python tests/grounded_cpu.py .\bin\db.exe`. With Playwright and Chrome installed, run `python tests/grounded_browser.py .\bin\db.exe --channel chrome --scorer-python $python` to exercise the real UI and models. The regular API and browser suites use loopback doubles.
 
 ### Example: Search via curl
 
@@ -742,23 +775,29 @@ curl -X POST http://localhost:8080/doc/ask `
 
 ```
 VectorDB/
-├── main.cpp        ← HTTP handlers, workspaces, document store and model client
-├── document_search.h ← Shared keyword index, BM25, TF-IDF and reciprocal rank fusion
-├── demo.json       ← Starter vectors, category labels and keyword encoder settings
-├── collection_data.h ← Shared version and record types
-├── collections.h   ← Versioned records, immutable builds and pinned queries
-├── ivfpq.h         ← Residual codebooks, approximate scoring and exact rescoring
-├── compact.h       ← Temporary originals and checked reads by ID
-├── snapshots.h     ← Local snapshot validation, atomic save and index restoration
-├── collection_api.h ← Local collection handlers and strict input validation
-├── json.hpp        ← Pinned nlohmann JSON header
-├── vector_engine.h ← Metrics, BruteForce, KDTree, HNSW, IVFFlat and VectorDB
-├── benchmark/      ← Local workload generator, independent reference and CPU runner
-├── tests/          ← Engine, benchmark, HTTP, model fixtures, smoke and gateway checks
-├── httplib.h       ← Single-header HTTP server library (cpp-httplib)
-├── index.html      ← Frontend (PCA scatter plot, chat UI, benchmark)
-└── README.md       ← This file
+├── frontend/           Website, interactive PCA plot and document tools
+├── backend/            C++ server, search algorithms, collections and snapshots
+├── config/             Starter vectors and demo encoder settings
+├── third_party/        Vendored HTTP and JSON headers and license notice
+├── api/                Vercel inference gateway
+├── deploy/
+│   ├── vercel/         Static site build script
+│   └── aws/sagemaker/  CPU model image and inference adapter
+├── reranker/           Optional local model and scoring worker
+├── scripts/            Windows launcher
+├── tools/              Snapshot recovery utility
+├── benchmark/          Synthetic workloads, CPU runners and result audits
+├── tests/              C++, Python, Node and browser tests with fixtures
+├── docs/               v2 and v3 product requirements and implementation plans
+├── .github/workflows/  Regression and SageMaker image workflows
+├── Dockerfile          Render service build
+├── vercel.json         Vercel output and function settings
+├── package*.json       Node dependencies and build commands
+├── LICENSE
+└── README.md
 ```
+
+Generated files stay in `bin/` (local binaries), `build/` (test evidence and model caches), `dist/` (Vercel output) and `node_modules/`. Local snapshots stay under `.vectordb/` unless configured otherwise.
 
 ### Architecture
 
@@ -804,7 +843,7 @@ As dimensions increase, the split bound can become less useful. Compare timings 
 | Model connection failed | Run `ollama serve`, then select the model badge to retry. |
 | `MISSING MODEL` | Check `ollama list`. For the defaults, install missing models with `ollama pull nomic-embed-text` and `ollama pull llama3.2`. |
 | `g++: command not found` | Add `C:\msys64\ucrt64\bin` to Windows PATH |
-| Port 8080 already in use | In PowerShell set `$env:PORT='8081'` and run `.\Start-VectorDB.cmd` from the same window. |
+| Port 8080 already in use | In PowerShell set `$env:PORT='8081'` and run `.\scripts\Start-VectorDB.cmd` from the same window. |
 | LLM answer is slow | Normal — llama3.2 takes 10–30s on a laptop CPU. Use llama3.2:1b for faster answers |
 
 ### Use a Smaller/Faster LLM
@@ -818,6 +857,6 @@ ollama pull llama3.2:1b
 Start the local server with the new model in the same PowerShell session.
 ```powershell
 $env:OLLAMA_GEN_MODEL = 'llama3.2:1b'
-./db
+./bin/db.exe
 ```
 

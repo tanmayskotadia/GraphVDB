@@ -5,6 +5,140 @@ from trace_browser import playback
 from hybrid_browser import run_hybrid
 
 
+def paged_collections(page, origin, folder):
+    """Use unique categories and jump between pages during a single search."""
+    loc = page.locator
+    def post(path, **data):
+        result = page.request.post(origin+path, data=data)
+        assert result.ok, result.text()
+        return result.json()
+
+    c = post("/collections", name="Paged", dimension=2, source="fixture", metric="euclidean")
+    base = "/collections/"+c["collectionId"]
+    post(base+"/vectors", instanceId=c["instanceId"], revision=c["revision"],
+         records=[dict(vector=[i,1], category=f"group-{i:04d}") for i in range(1,541)])
+    loc("#openCollections").click()
+    expect(loc("#collections")).to_have_js_property("inert", False)
+    loc("#collectionPicker").select_option(c["collectionId"])
+    expect(loc("#cVersion")).to_contain_text("540 vectors")
+    loc("#cQuerySource").select_option("2")
+    loc("#cExcludeId").select_option("1")
+    loc("#cNext").click()
+    expect(loc("#cPrevious")).to_be_enabled()
+    expect(loc("#cQuerySource")).to_have_value("2")
+    expect(loc("#cExcludeId")).to_have_value("1")
+    loc("#cFilter").select_option("group-0535")
+    loc("#cPrevious").click()
+    expect(loc("#cPrevious")).to_be_disabled()
+    expect(loc("#cFilter option:checked")).to_have_text("group-0535")
+    loc("#cRecord").check()
+    loc("#cSearch").click()
+    expect(loc("#cResults")).to_contain_text("ID 535 (533)")
+    expect(loc("#cReplay canvas")).to_be_visible()
+    loc("#cRecord").uncheck()
+    loc("#cFilter").select_option(index=0)
+    loc("#cCustomCategory").fill("group-0537")
+    loc("#cSearch").click()
+    expect(loc("#cResults")).to_contain_text("ID 537 (535)")
+    loc("#cCustomCategory").fill("")
+    loc("#cVectors").fill("10,1")
+    loc("#cSave").click()
+    expect(loc("#cStatus")).to_contain_text("Inserted IDs 541")
+    expect(loc('#cEdit option[value="541"]')).to_have_count(1)
+    expect(loc("#cQuerySource")).to_have_value("2")
+    loc("#cRecord").check()
+    loc("#cSearch").click()
+    expect(loc("#cReplay canvas")).to_be_visible()
+    expect(loc("#cResults")).to_contain_text("ID 2 (0)")
+    loc("#cStart").fill("1")
+    loc("#cGo").click()
+    expect(loc("#cPrevious")).to_be_disabled()
+    loc("#cEdit").select_option("2")
+    loc("#cDelete").click()
+    expect(loc("#cStatus")).to_contain_text("Deleted ID 2")
+    expect(loc("#cQuerySource")).to_have_value("")
+    loc("#cQuery").fill("2,1")
+    loc("#cSearch").click()
+    expect(loc("#cResults")).to_contain_text("ID 3 (1)")
+    loc("#cRecord").uncheck()
+    held = []
+    def pause_build(route):
+        held.append((route, route.fetch()))
+    page.route(origin+base+"/indexes", pause_build, times=1)
+    loc("#cMethod").select_option("kdtree")
+    with page.expect_request(origin+base+"/indexes"):
+        loc("#cBuild").click()
+    expect(loc("#cBuildProgress")).to_be_visible()
+    expect(loc("#cBuild")).to_be_disabled()
+    loc("#cUseScan").click()
+    loc("#cSearch").click()
+    expect(loc("#cResults")).to_contain_text("ID 3 (1)")
+    route, reply = held.pop()
+    route.fulfill(response=reply)
+    expect(loc("#cBuildProgress")).to_be_hidden()
+    expect(loc("#cIndexes")).to_contain_text("KD-Tree")
+    expect(loc("#cResults")).to_contain_text("ID 3 (1)")
+    expect(loc("#cMethod")).to_have_value("bruteforce")
+    loc("#cMethod").select_option("hnsw")
+    loc("#cBuild").click()
+    expect(loc("#cStatus")).to_contain_text("Ready")
+    loc("#cSearch").click()
+    expect(loc("#cExactScan")).to_be_visible()
+    loc("#cCheckRecall").click()
+    expect(loc("#cResults")).to_contain_text("Recall")
+    loc("#cExactScan").click()
+    expect(loc("#cResults")).to_contain_text("Exact")
+    loc("#cK").fill("0")
+    loc("#cSearch").click()
+    expect(loc("#cStatus")).to_contain_text("Top K")
+    expect(loc("#cResults")).to_be_empty()
+    loc("#cK").fill("5")
+    loc("#cStart").fill("530")
+    loc("#cGo").click()
+    expect(loc("#cPrevious")).to_be_enabled()
+    page.set_viewport_size({"width":360,"height":740})
+    for field in ("#cStart", "#cNext", "#cGo", "#cQuerySource", "#cFilter", "#cCustomCategory"):
+        assert loc(field).bounding_box()["width"] >= 52, field
+    assert loc("#collections").evaluate("d=>d.scrollWidth<=d.clientWidth")
+    loc("#cSearch").click()
+    expect(loc("#cResults")).to_be_in_viewport()
+    page.screenshot(path=folder/"mobile-paged-search.png")
+    # A malformed success must not leave plausible-looking neighbors on screen.
+    def mismatched(route):
+        response = route.fetch()
+        body = response.json()
+        body["results"][1] = body["results"][0]
+        route.fulfill(response=response, json=body)
+    page.route(origin+base+"/search", mismatched, times=1)
+    loc("#cSearch").click()
+    expect(loc("#cStatus")).to_contain_text("Results do not match")
+    expect(loc("#cResults")).to_be_empty()
+    # Confirmed insert, followed by a transient failure reading the new page.
+    page.route(origin+base+"/vectors?startId=*", lambda route: route.fulfill(
+        status=503, json={"error":"Temporarily unavailable"}), times=1)
+    loc("#cVectors").fill("12,1")
+    loc("#cSave").click()
+    expect(loc("#cStatus")).to_contain_text("Inserted IDs 542")
+    expect(loc("#cStatus")).to_contain_text("Refresh failed")
+    expect(loc("#cWorkspace")).to_be_hidden()
+    expect(loc("#cRetry")).to_be_hidden()
+    loc("#refreshCollections").click()
+    expect(loc("#cVersion")).to_contain_text("541 vectors")
+    expect(loc("#cVectors")).to_have_value("")
+    # Losing an excluded record must not silently retry a different query.
+    loc("#cQuerySource").select_option("3")
+    loc("#cExcludeId").select_option("4")
+    state = page.request.get(origin+base+"/indexes").json()
+    assert page.request.delete(origin+base+"/vectors/4", data={
+        "instanceId":state["instanceId"],"revision":state["revision"]}).ok
+    loc("#cSearch").click()
+    expect(loc("#cStatus")).to_contain_text("no longer available")
+    expect(loc("#cRetry")).to_be_hidden()
+    expect(loc("#cExcludeId")).to_have_value("")
+    loc("#closeCollections").click()
+    print("PASS paged collections, category overflow, retained source and exclusion, mobile and recall")
+
+
 def run_collections(page, origin, folder):
     loc = page.locator
 
@@ -203,7 +337,7 @@ def run_collections(page, origin, folder):
     playback(loc("#cReplay"))
     assert page.evaluate("currentCollection.projection(currentCollection.records[0].vector)") == [0,0,0]
     loc("#cRecord").uncheck()
-    page.route(f"**/collections/{first}/vectors", lambda route: route.fulfill(
+    page.route(f"**/collections/{first}/vectors?startId=*", lambda route: route.fulfill(
         status=503, json={"error":"Temporarily unavailable"}), times=1)
     choose("collectionPicker",first)
     expect(status).to_contain_text("Temporarily unavailable")

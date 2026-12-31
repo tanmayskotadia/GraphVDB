@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -14,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from phase00 import ROOT, build, vector_server
 from rag_api import fixture_server
-from collection_browser import run_collections, run_overlay, run_sources
+from collection_browser import paged_collections, run_collections, run_overlay, run_sources
 from trace_browser import run_replay
 from filter_browser import demo_filters, collection_filters
 from snapshot_browser import run_snapshots
@@ -26,9 +25,8 @@ from keyword_browser import run_keywords
 
 def static_build(folder):
     # Use the production build script without overwriting the user's dist/.
-    shutil.copyfile(ROOT / "index.html", folder / "index.html")
     env = dict(os.environ, BACKEND_URL="https://example.onrender.com")
-    subprocess.run(["node", ROOT / "deploy/build.mjs"], cwd=folder, env=env, check=True)
+    subprocess.run(["node", ROOT / "deploy/vercel/build.mjs"], cwd=folder, env=env, check=True)
     html = (folder / "dist/index.html").read_text("utf-8")
     assert html.count(env["BACKEND_URL"]) == 1
     return html
@@ -198,6 +196,9 @@ def run_page(browser, port, folder, static=None):
             row = comparison["methods"][index]
             loc("#benchBars .inspect").nth(index).click()
             expect(loc(".algo-btn.on")).to_have_attribute("data-algo", row["algo"])
+            expect(loc("#exactScan")).to_have_js_property("hidden", row["exact"])
+            if row.get("recall") is not None:
+                expect(loc("#coverage")).to_contain_text("Recall")
             expect(ranks).to_have_count(len(row["results"]))
             assert [int(text.split("ID ")[1]) for text in ranks.all_inner_texts()] == [r["id"] for r in row["results"]]
             loc("#backToComparison").click()
@@ -581,6 +582,58 @@ def alternate_demo(browser, server, folder):
             page.context.close()
 
 
+def five_group_demo(browser, server, folder):
+    words = ["alpine", "river", "forest", "valley", "island"]
+    groups = [dict(id=w, label=w.title(), keywords=[w]) for w in words]
+    items = [dict(metadata=w, category=w,
+                  embedding=[0.1] * (2*i) + [0.6, 0.2] + [0.1] * (2*(len(words)-i-1)))
+             for i, w in enumerate(words)]
+    path = folder / "five-groups.json"
+    path.write_text(json.dumps(dict(
+        encoder=dict(baseline=0.1, floor=0, weights=[0.6, 0.2], groups=groups),
+        items=items)), encoding="utf8")
+    with vector_server(server, demo_file=path) as port:
+        page = browser.new_page(viewport={"width": 360, "height": 740})
+        origin = f"http://127.0.0.1:{port}"
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin+"/") else r.abort())
+        page.route(origin+"/status", lambda r: r.fulfill(json={"ollamaAvailable": False, "provider": "Fixture"}))
+        loc = page.locator
+        try:
+            page.goto(origin)
+            expect(loc("#statsLabel")).to_contain_text("5 vectors · 10 dims")
+            expect(loc("#addCat option")).to_have_count(len(words))
+            expect(loc("#legend")).to_contain_text("Island")
+            expect(loc("#numericMode")).to_have_text("10 coordinates")
+            loc("#qInput").fill("unmatched")
+            expect(loc("#keywordHint")).to_contain_text("baseline")
+            loc("#qInput").fill(words[-1])
+            expect(loc("#keywordHint")).to_be_hidden()
+            page.get_by_role("button", name=re.compile("SEARCH$")).click()
+            expect(loc("#results .rrank").first).to_contain_text("ID 5")
+            expect(loc("#queryVector")).to_have_text(", ".join(map(str,items[-1]["embedding"])))
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            print("PASS five groups, 10D encoding, unknown words and fifth-category mobile search")
+        finally:
+            page.context.close()
+
+
+def check_paging(browser, server, folder):
+    with vector_server(server, snapshot_dir=folder/"paged-snapshots") as port:
+        origin = f"http://127.0.0.1:{port}"
+        page = browser.new_page()
+        page.set_default_timeout(6000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin+"/") else r.abort())
+        page.route(origin+"/status", lambda r: r.fulfill(json={"ollamaAvailable":False}))
+        try:
+            page.goto(origin)
+            paged_collections(page, origin, folder)
+            assert not errors, errors
+        finally:
+            page.context.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--channel", help="Installed Chromium channel, e.g. chrome or msedge")
@@ -590,7 +643,7 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="phase01-browser-", dir=evidence))
     print("Evidence in", folder)
     html = static_build(folder)
-    server = build(folder, "vectordb", "main.cpp", server=True)
+    server = build(folder, "vectordb", "backend/main.cpp", server=True)
     fixture = build(folder, "rag_server", "tests/rag_server.cpp", server=True)
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, channel=args.channel)
@@ -600,6 +653,8 @@ def main():
                 responsive_demo(browser, port, folder)
                 run_page(browser, port, folder)
             alternate_demo(browser,server,folder)
+            five_group_demo(browser,server,folder)
+            check_paging(browser,server,folder)
             run_snapshots(browser,server,folder)
             with fixture_server(fixture, True) as (port, model):
                 run_page(browser, port, folder, html)

@@ -1,7 +1,7 @@
 // Exercise the real handlers with a loopback-only model endpoint. The production
 // entry point and deployment configuration checks remain in the normal build.
 #define VECTORDB_NO_MAIN
-#include "../main.cpp"
+#include "../backend/main.cpp"
 
 #include <stdexcept>
 

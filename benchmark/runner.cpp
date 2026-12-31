@@ -1,5 +1,5 @@
 // Local, single-threaded worker. Run via run.py in a disposable directory.
-#include "../collections.h"
+#include "../backend/collections.h"
 #include "points.h"
 #include "memory.h"
 #include <tuple>

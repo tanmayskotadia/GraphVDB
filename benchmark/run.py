@@ -24,7 +24,7 @@ def build(folder):
     libs = ["-lpsapi"] if os.name == "nt" else ["-pthread"]
     binary = folder / ("runner.exe" if os.name == "nt" else "runner")
     subprocess.run(["g++", *flags, "benchmark/runner.cpp", "-o", binary, *libs], cwd=ROOT, check=True)
-    sources = ["collections.h", "collection_data.h", "compact.h", "ivfpq.h", "vector_engine.h", "json.hpp", "demo.json",
+    sources = ["backend/collections.h", "backend/collection_data.h", "backend/compact.h", "backend/ivfpq.h", "backend/vector_engine.h", "third_party/json.hpp", "config/demo.json",
                "benchmark/runner.cpp", "benchmark/points.h", "benchmark/reference.h", "benchmark/memory.h",
                "benchmark/run.py", "benchmark/workload.py", "benchmark/scale.py", "benchmark/scale_report.py"]
     try:
@@ -241,7 +241,7 @@ def main():
         base = Path(tempfile.mkdtemp(prefix="phase05-", dir=parent))
     print("Evidence in", base, settings, flush=True)
     binary = build(base)
-    shutil.copyfile(ROOT / "demo.json", base / "demo.json")
+    shutil.copyfile(ROOT / "config/demo.json", base / "demo.json")
     with (base / "demo-profile.json").open("wb") as out:
         subprocess.run([binary, "demo"], cwd=base, stdout=out, check=True)
     if args.replay:

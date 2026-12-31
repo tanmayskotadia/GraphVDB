@@ -38,6 +38,8 @@ def run_pq(page,origin,folder):
             loc(button).click()
         assert response.value.ok, response.value.text()
         expect(loc("#collections")).to_have_js_property("inert", False)
+        if path=="indexes":
+            expect(loc("#cBuildProgress")).to_be_hidden()
         return response.value.json()
     built=perform("#cBuild","indexes")
     expect(loc("#cStatus")).to_contain_text(config["label"]+" · Ready")

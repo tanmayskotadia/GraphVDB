@@ -335,19 +335,32 @@ summary:hover { color:var(--text); }
 #collections .c-row[hidden] { display:none; }
 #collections .c-row > * { min-width:0; }
 #collections .c-row button { width:auto; flex-shrink:0; }
-#cWorkspace .c-row button { flex:1; }
+#collections #cWorkspace .c-row button { flex:1; }
+#collections #cPaging .c-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto 9em auto; }
+#cRange { text-align:center; font-variant-numeric:tabular-nums; }
+#cStatus:not(:empty) { padding:8px 0; }
+#cResults, #cReplay, #cStatus { scroll-margin-block:12px; }
+#cAccuracy { margin:10px 0; padding:10px; background:var(--card); border:1px solid var(--border); border-radius:8px; }
+#cAccuracy .c-row { flex-wrap:wrap; margin:6px 0 0; }
+#collections #cWorkspace #cAccuracy button { flex:1 1 auto; }
 #collections .c-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 24px; }
 #collections .c-grid section { min-width:0; }
 #cVersion, #cStatus { color:var(--green); }
 #cSaved[data-unsaved=true] { color:var(--text); }
-#cWorkspace #saveSnapshot { flex:none; margin-left:auto; }
+#collections #cWorkspace .c-row #saveSnapshot { flex:none; margin-left:auto; }
 #cStatus[data-error=true], #cDelete, #cResults .missing { color:var(--red); }
 #cResults > div, #cIndexes > div { border-top:1px solid var(--border); padding:8px 0; }
 #cResults strong { color:var(--text); }
 #cIndexes { max-height:140px; overflow:auto; }
 @media (max-width:620px) {
+  #collections { padding:14px; }
   #collections .c-grid { grid-template-columns:1fr; }
   #collections .c-row { flex-wrap:wrap; }
+  #collections #cPaging .c-row { grid-template-columns:auto minmax(0,1fr) minmax(64px,auto); gap:6px; }
+  #cStart { grid-column:span 2; }
+  #collectionPicker, #snapshotPicker { flex:1 0 100%; }
+  #collections .c-row button { padding-inline:9px; }
+  #collections #cWorkspace .c-row #saveSnapshot { flex-basis:100%; }
 }
 /* Keep the library, question and passage preview together on wider screens. */
 .inline-action {
@@ -702,6 +715,16 @@ summary:hover { color:var(--text); }
       <strong id="cVersion"></strong>
       <span id="cSourceInfo" class="hint"></span>
     </div>
+    <div id="cPaging" hidden>
+      <div class="c-row">
+        <button class="btn-s" id="cPrevious">Previous</button>
+        <span id="cRange" class="hint"></span>
+        <button class="btn-s" id="cNext">Next</button>
+        <input type="number" id="cStart" min="1" placeholder="Start ID" aria-label="First ID to display">
+        <button class="btn-s" id="cGo">Go</button>
+      </div>
+      <p class="hint" id="cPageHint"></p>
+    </div>
     <div class="c-row">
       <span id="cSaved" class="hint" role="status"></span>
       <button class="btn-s" id="saveSnapshot">Save snapshot</button>
@@ -727,11 +750,14 @@ summary:hover { color:var(--text); }
           <label>Category<select id="cFilter"></select></label>
           <label id="cExcludeChoice">Exclude ID<select id="cExcludeId"></select></label>
         </div>
+        <label id="cCustomCategoryBox" hidden>Other category
+          <input id="cCustomCategory" type="text" placeholder="Enter an exact category name">
+        </label>
         <label id="cExcludeBox" hidden><input type="checkbox" id="cExclude"> Exclude this ID</label>
         <div class="hint" id="cEligibility"></div>
         <div class="c-row">
           <label>Metric<select id="cMetric"></select></label>
-          <label>Top K<input type="number" min="1" id="cK"></label>
+          <label>Top K<input type="number" min="1" id="cK" required></label>
         </div>
         <div class="c-row">
           <label>Algorithm<select id="cMethod" autocomplete="off"></select></label>
@@ -763,6 +789,10 @@ summary:hover { color:var(--text); }
           <label>Seed<input type="number" id="cSeed" min="0"></label>
         </details>
         <button class="btn-s" id="cBuild" hidden>Build index</button>
+        <div id="cBuildProgress" class="hint" role="status" hidden>
+          <span id="cBuildNote"></span>
+          <button id="cUseScan" class="inline-action">Use Brute Force</button>
+        </div>
         <label class="record" id="cRecordOption" hidden><input type="checkbox" id="cRecord"> Record search for replay</label>
         <div class="c-row">
           <button class="btn-p" id="cSearch">Search</button>
@@ -772,7 +802,14 @@ summary:hover { color:var(--text); }
     </div>
     <section class="replay" id="cReplay" hidden></section>
     <div id="cResults" aria-live="polite"></div>
-    <button class="btn-s" id="cExactScan" hidden>Run exact scan</button>
+    <section id="cAccuracy" hidden>
+      <div id="cAccuracyHint"></div>
+      <div class="c-row">
+        <button class="btn-s" id="cCheckRecall" hidden>Check recall</button>
+        <button class="btn-s" id="cWiden" hidden></button>
+        <button class="btn-s" id="cExactScan" hidden>Run exact scan</button>
+      </div>
+    </section>
     <h3>Index builds</h3>
     <div id="cIndexes" class="hint"></div>
   </section>
@@ -1740,8 +1777,20 @@ function showReplay(row,collection=null) {
   const list=panel.querySelector('ol'), status=panel.querySelector('[role=status]');
   const [back,step,finish]=panel.querySelectorAll('nav button');
   const finalIds=row.results.map(r=>r.id);
-  const project=collection ? (collection.projection ??= fitPCA(collection.records.map(r=>r.vector),3).project) : projectQuery;
-  const points=collection ? collection.records.map(item=>({...projected(project,item.vector),item}))
+  const paged=collection && collection.count>collection.records.length;
+  const visible=collection?.records.slice();
+  if (paged) {
+    const shown=new Set(visible.map(item=>item.id));
+    for (const item of row.results) {
+      const vector=row.resultVectors?.[item.id];
+      if (vector && !shown.has(item.id)) visible.push({...item,vector});
+    }
+  }
+  // A jump to the last ID can leave just one row on the page. Include the
+  // returned neighbors in that fit so the entire replay doesn't collapse.
+  const project=paged ? fitPCA(visible.map(r=>r.vector),3).project :
+    collection ? (collection.projection ??= fitPCA(visible.map(r=>r.vector),3).project) : projectQuery;
+  const points=collection ? visible.map(item=>({...projected(project,item.vector),item}))
     : pcaPoints.filter(p=>!p.chunkId);
   const centers=((row.ivfflat || row).centers || []).map(c=>projected(project,c));
   const star=points.length ? projected(project,row.vector) : null;
@@ -1754,6 +1803,7 @@ function showReplay(row,collection=null) {
     panel.querySelector('strong').textContent='Recording truncated at '+events.length+' events. Final results are complete.';
   const hint=panel.querySelector('.hint');
   hint.textContent='White ring · current ID';
+  if (paged) hint.append('   /   PCA fitted to this page and the final matches. Events outside this view remain in the list.');
   if (method==='hnsw') hint.append('   /   Blue rings · visited');
   if (method==='kdtree') hint.append('   /   Orange ring · branch root. Axes refer to original coordinates.');
   if (centers.length) hint.append('   /   Squares · routing centers. Green · selected.');
@@ -1857,7 +1907,7 @@ function selectedCategory(select) {
   return select.selectedIndex>0 ? select.value : undefined;
 }
 
-function categoryChoices(select,records,preserve) {
+function categoryChoices(select,records,preserve,partial=false) {
   const previous=preserve ? selectedCategory(select) : undefined;
   const categories=[...new Set(records.map(row=>row.category))].sort();
   select.replaceChildren(new Option('All categories',''));
@@ -1865,7 +1915,7 @@ function categoryChoices(select,records,preserve) {
     select.append(new Option(category || '(empty category)',category));
   if (previous!==undefined && !categories.includes(previous)) {
     categories.push(previous);
-    select.append(new Option((previous || '(empty category)')+' · no matches',previous));
+    select.append(new Option((previous || '(empty category)')+(partial?'':' · no matches'),previous));
   }
   select.selectedIndex=categories.indexOf(previous)+1;
 }
@@ -2048,9 +2098,8 @@ function coverageText(row) {
   return parts.join(' · ');
 }
 
-function offerScan(button,rows,filtered) {
-  button.hidden=!rows.some(row=>row.budgetShortfall || row.missingIds?.length ||
-    (filtered && !row.exact && row.eligibleCount && row.eligibilityShortfall));
+function offerScan(row) {
+  el('exactScan').hidden=row.status==='error' || row.exact || !row.eligibleCount;
 }
 
 function parseCoordinates(input,dimension,limit) {
@@ -2120,7 +2169,8 @@ function renderComparison(data) {
     setAlgo(method,true);
     for (const other of buttons) other.setAttribute('aria-pressed',String(other===button));
     showQuery(data,row);
-    el('coverage').textContent=coverageText(row);
+    el('coverage').textContent=[coverageText(row),quality(row)].filter(Boolean).join(' · ');
+    offerScan(row);
     message('');
     el('matches').scrollIntoView({block:'start'});
     el('backToComparison').focus({preventScroll:true});
@@ -2210,7 +2260,7 @@ async function runQuery(compare,build=false) {
     const graph=rows.find(m=>m.algo==='hnsw');
     if (graph?.status==='error' || data.eligibleCount===0) resetGraph();
     else if (graph) renderGraph(graph.hnsw,q.params);
-    offerScan(el('exactScan'),rows,q.category!==undefined);
+    offerScan(selected);
     if (compare) {
       renderComparison(data);
       el('tab-search').scrollTop=0;
@@ -2232,7 +2282,7 @@ async function runQuery(compare,build=false) {
     }
     showQuery(data,selected);
     el('coverage').textContent=[coverageText(selected),
-      !compare && !selected.ivfflat ? quality(selected) : ''].filter(Boolean).join(' · ');
+      compare || !selected.ivfflat ? quality(selected) : ''].filter(Boolean).join(' · ');
     if (q.params.has('trace')) showReplay(data);
     const ivf=rows.find(m=>m.ivfflat);
     if (ivf) {
@@ -3111,6 +3161,7 @@ async function askAI(ask=true) {
 // Local numeric data stays separate from the demo projection and its requests.
 const collectionPanel=el('collections');
 let catalog, currentCollection, snapshots=[];
+const pendingBuilds=new Map();
 const valueOf=id=>el(id).value;
 const collectionPath=()=>'/collections/'+encodeURIComponent(currentCollection.collectionId);
 const collectionVersion=()=>({instanceId:currentCollection.instanceId,revision:currentCollection.revision});
@@ -3118,9 +3169,10 @@ const collectionVersion=()=>({instanceId:currentCollection.instanceId,revision:c
 function collectionMessage(message='',error=false) {
   el('cStatus').textContent=message;
   el('cStatus').dataset.error=String(error);
+  if (message && collectionPanel.open) el('cStatus').scrollIntoView({block:'nearest'});
 }
 function clearCollectionOutput() {
-  el('cExactScan').hidden=true;
+  el('cAccuracy').hidden=el('cExactScan').hidden=el('cCheckRecall').hidden=el('cWiden').hidden=true;
   clearReplay(el('cReplay'));
   el('cResults').replaceChildren();
   el('cRetry').hidden=true;
@@ -3139,13 +3191,19 @@ function collectionExclusion() {
   const source=valueOf('cQuerySource');
   return source && el('cExclude').checked ? source : valueOf('cExcludeId');
 }
+function collectionCategory() {
+  return valueOf('cCustomCategory') || selectedCategory(el('cFilter'));
+}
+function queryRecords(view) {
+  return view.records.concat(view.pinned || []);
+}
 function sourceMode() {
   const stored=!!valueOf('cQuerySource');
   el('cQuery').hidden=stored;
   el('cExcludeBox').hidden=!stored;
   el('cExcludeChoice').hidden=stored && el('cExclude').checked;
-  el('cEligibility').textContent=stored ? sourceEligibility(valueOf('cQuerySource'),currentCollection.records,
-    selectedCategory(el('cFilter')),collectionExclusion()===valueOf('cQuerySource')) : '';
+  el('cEligibility').textContent=stored ? sourceEligibility(valueOf('cQuerySource'),queryRecords(currentCollection),
+    collectionCategory(),collectionExclusion()===valueOf('cQuerySource')) : '';
 }
 function methodMode() {
   const method=valueOf('cMethod');
@@ -3185,21 +3243,41 @@ function loadIvfSettings(view,state,metric) {
   lists.value=ready?.nlist ?? (view.count ? Math.min(view.count,catalog.ivfflat.nlist) : '');
   el('cIvfSeed').value=ready?.seed ?? catalog.defaultSeed;
   probes.max=lists.value;
-  probes.value=catalog.ivfflat.nprobe;
+  probes.value=lists.value ? Math.min(Number(lists.value),catalog.ivfflat.nprobe) : catalog.ivfflat.nprobe;
   if (catalog.ivfpq) {
     el('cGroups').value=pq?.groups ?? view.defaultGroups;
     el('cCompact').checked=pq?.compact ?? false;
   }
 }
 
-async function loadCollection(id,preserve=false) {
+// Record editing follows the current page. The query source and exclusion
+// belong to the search and may refer to two other, independently paged IDs.
+async function pinSelections(base,view,ids) {
+  view.pinned=[];
+  const old=queryRecords(currentCollection);
+  for (const id of new Set(ids.filter(Boolean).map(Number))) {
+    if (view.records.some(r=>r.id===id)) continue;
+    let row;
+    if (view.revision===currentCollection.revision) row=old.find(r=>r.id===id);
+    else if (id<=view.highestId) {
+      const page=await demoJSON(base+'/vectors?startId='+id);
+      if (page.instanceId!==view.instanceId || page.revision!==view.revision || page.collectionId!==view.collectionId)
+        throw new Error('Collection changed while refreshing. Refresh again.');
+      row=page.records.find(r=>r.id===id);
+    }
+    if (row) view.pinned.push(row);
+  }
+}
+
+async function loadCollection(id,preserve=false,startId,changePage=false) {
   if (!preserve) {
     // A failed switch must never send edits to the previously selected collection.
     currentCollection=null;
     el('cWorkspace').hidden=true;
   }
   const base='/collections/'+encodeURIComponent(id);
-  const [view,state]=await Promise.all([demoJSON(base+'/vectors'),demoJSON(base+'/indexes')]);
+  const first=startId ?? (preserve ? currentCollection.records[0]?.id : null) ?? 1;
+  const [view,state]=await Promise.all([demoJSON(base+'/vectors?startId='+first),demoJSON(base+'/indexes')]);
   if (state.instanceId!==view.instanceId || state.revision!==view.revision)
     throw new Error('Collection changed while refreshing. Refresh again.');
   if (view.collectionId!==id || state.collectionId!==id)
@@ -3209,7 +3287,9 @@ async function loadCollection(id,preserve=false) {
     el('cWorkspace').hidden=true;
     throw new Error('This collection was replaced. Refresh to load the new records.');
   }
-  const edit=preserve?valueOf('cEdit'):'', source=preserve?valueOf('cQuerySource'):'';
+  const edit=preserve && !changePage ? valueOf('cEdit') : '';
+  const source=preserve ? valueOf('cQuerySource') : '', excluded=preserve ? valueOf('cExcludeId') : '';
+  if (preserve) await pinSelections(base,view,[source,excluded]);
   currentCollection=view;
   if (catalog.ivfpq && !preserve) {
     el('cGroups').max=view.dimension;
@@ -3229,17 +3309,35 @@ async function loadCollection(id,preserve=false) {
   el('createCollection').hidden=true;
   el('cVersion').textContent=`${view.count} vectors · ${view.dimension}D · rev ${view.revision}`;
   el('cSourceInfo').textContent=view.source+' · '+view.metric+' default';
-  categoryChoices(el('cFilter'),view.records,preserve);
+  el('cPaging').hidden=view.count<=view.records.length;
+  el('cPrevious').disabled=!view.previousId;
+  el('cNext').disabled=!view.nextId;
+  el('cStart').max=view.highestId;
+  el('cStart').value='';
+  el('cRange').textContent=view.records.length?'IDs '+view.records[0].id+' – '+view.records.at(-1).id:'';
+  el('cPageHint').textContent='Record controls use this page. Search covers all '+view.count.toLocaleString()+' vectors.'
+    +(view.moreCategories?' Type an exact category to filter beyond the dropdown.':'');
+  const custom=el('cCustomCategory');
+  if (!preserve) custom.value='';
+  el('cCustomCategoryBox').hidden=!view.moreCategories && !custom.value;
+  const choices=queryRecords(view);
+  categoryChoices(el('cFilter'),[...choices,...(view.categories||[]).map(category=>({category}))],preserve,view.moreCategories);
   for (const [control,placeholder,selected] of [['cEdit','Add records',edit],['cQuerySource','Enter coordinates',source],
-       ['cExcludeId','No exclusion',preserve ? valueOf('cExcludeId') : '']]) {
+       ['cExcludeId','No exclusion',excluded]]) {
     const select=el(control);
-    select.replaceChildren(new Option(placeholder,''));
-    for (const row of view.records)
-      select.append(new Option('ID '+row.id+(row.metadata?' · '+row.metadata:''),String(row.id)));
-    if (selected && !view.records.some(row=>String(row.id)===selected))
-      select.append(new Option('ID '+selected+' · unavailable',selected));
-    select.value=selected;
+    const options=[new Option(placeholder,'')];
+    for (const row of control==='cEdit' ? view.records : choices)
+      options.push(new Option('ID '+row.id+(row.metadata?' · '+row.metadata:''),String(row.id)));
+    if (control==='cEdit' && selected && !view.records.some(row=>String(row.id)===selected))
+      options.push(new Option('ID '+selected+' · unavailable',selected));
+    select.replaceChildren(...options);
+    select.value=options.some(o=>o.value===selected) ? selected : '';
   }
+  if (source && !valueOf('cQuerySource')) {
+    el('cQuery').value='';
+    el('cExclude').checked=false;
+  }
+  if (changePage) resetEditor();
   if (!preserve) {
     resetEditor();
     el('cQuery').value='';
@@ -3264,10 +3362,13 @@ async function loadCollection(id,preserve=false) {
 }
 
 function showIndexes(view,state) {
+  showPendingBuild();
+  el('saveSnapshot').disabled=!!state.snapshotTooLarge;
   el('cSaved').dataset.unsaved=String(state.unsaved);
   el('cSaved').textContent=(state.savedRevision==null?'Never saved':'Last saved revision '+state.savedRevision)
     +(state.unsaved?' · Unsaved changes':' · Up to date');
   if (state.unsaved && state.savedRevision===state.revision) el('cSaved').append(' (index settings)');
+  if (state.snapshotTooLarge) el('cSaved').append(' · Too large for a '+(state.snapshotMaxBytes/2**20)+' MiB snapshot. Earlier saves are unchanged.');
   view.indexes=state.indexes;
   const list=el('cIndexes');
   list.replaceChildren();
@@ -3289,10 +3390,11 @@ function showIndexes(view,state) {
   if (state.indexes.some(b=>b.state==='Building')) {
     list.prepend('Rebuilding indexes. Brute Force is available.');
     setTimeout(async()=>{
-      if (currentCollection!==view || !collectionPanel.open) return;
+      if (currentCollection!==view || view.indexes!==state.indexes || !collectionPanel.open) return;
       try {
         const next=await demoJSON(collectionPath()+'/indexes');
-        if (currentCollection===view && next.instanceId===view.instanceId && next.revision===view.revision)
+        if (currentCollection===view && view.indexes===state.indexes &&
+            next.instanceId===view.instanceId && next.revision===view.revision)
           showIndexes(view,next);
       } catch {
         if (currentCollection===view) list.prepend('Refresh to check index status. ');
@@ -3314,9 +3416,10 @@ async function loadSnapshots(selected) {
 async function saveSnapshot() {
   collectionMessage('Saving revision '+currentCollection.revision+'…');
   const result=await sendCollection(collectionPath()+'/save','POST',collectionVersion());
-  await loadCollection(result.collectionId,true);
-  await loadSnapshots(result.collectionId);
-  collectionMessage('Saved revision '+result.savedRevision+'.');
+  await afterCollectionWrite('Saved revision '+result.savedRevision+'.',async()=>{
+    await loadCollection(result.collectionId,true);
+    await loadSnapshots(result.collectionId);
+  });
 }
 
 async function openSnapshot() {
@@ -3332,10 +3435,10 @@ async function openSnapshot() {
   }
   if (!window.confirm(prompt)) return;
   const opened=await sendCollection('/snapshots/open','POST',body);
-  await loadCatalog(opened.collectionId);
   const skipped=opened.skippedIndexes;
-  collectionMessage('Opened revision '+opened.revision+'.'+
-    (skipped?.length?' Skipped unsupported index settings for '+skipped.join(', ')+'.':''));
+  await afterCollectionWrite('Opened revision '+opened.revision+'.'+
+    (skipped?.length?' Skipped unsupported index settings for '+skipped.join(', ')+'.':''),
+    ()=>loadCatalog(opened.collectionId));
 }
 
 async function loadCatalog(selected) {
@@ -3373,16 +3476,33 @@ async function collectionAction(action) {
       } catch (refreshError) { collectionMessage(error.message+' '+refreshError.message,true); }
     } else if (error.code==='version_conflict' && currentCollection) {
       const previous=currentCollection;
+      const selection=['cQuerySource','cExcludeId','cEdit'].map(control=>[control,valueOf(control)]);
       try {
         await loadCollection(previous.collectionId,true);
         collectionMessage('Collection changed. Latest revision '+currentCollection.revision+'. Review your inputs.',true);
-        if (previous.instanceId===currentCollection.instanceId) {
+        const records=queryRecords(currentCollection);
+        if (selection.some(([control,id])=>id && (id!==valueOf(control) || !records.some(r=>String(r.id)===id)))) {
+          collectionMessage('Collection changed. A selected record is no longer available. Review the IDs before retrying.',true);
+        } else if (previous.instanceId===currentCollection.instanceId) {
           el('cRetry').hidden=false;
           el('cRetry').onclick=()=>collectionAction(action);
         }
       } catch (refreshError) { collectionMessage(refreshError.message,true); }
     } else collectionMessage(error.message,true);
   } finally { collectionPanel.inert=false; }
+}
+
+// Only retry the read after a confirmed write. Retrying the original action
+// could insert a duplicate batch or replace newer changes.
+async function afterCollectionWrite(message,refresh,failed=false) {
+  try {
+    await refresh();
+    collectionMessage(message,failed);
+  } catch (error) {
+    currentCollection=null;
+    el('cWorkspace').hidden=el('createCollection').hidden=true;
+    collectionMessage(message+' Refresh failed. Use Refresh to reload the collection. '+error.message,true);
+  }
 }
 
 function sendCollection(path,method,body) {
@@ -3408,8 +3528,13 @@ async function changeCollection(remove=false) {
   const path=collectionPath()+'/vectors'+(id?'/'+id:'');
   const result=await sendCollection(path,remove?'DELETE':id?'PUT':'POST',body);
   resetEditor();
-  await loadCollection(currentCollection.collectionId,true);
-  collectionMessage(remove?'Deleted ID '+result.id:id?'Updated ID '+result.id:'Inserted IDs '+result.ids.join(', '));
+  const firstAdded=result.ids?.[0];
+  const message=remove?'Deleted ID '+result.id:id?'Updated ID '+result.id:'Inserted IDs '+result.ids.join(', ');
+  await afterCollectionWrite(message,async()=>{
+    await loadCollection(result.collectionId,true,currentCollection.nextId ? firstAdded : undefined);
+    if (firstAdded && !currentCollection.records.some(r=>r.id===firstAdded))
+      await loadCollection(result.collectionId,true,firstAdded);
+  });
 }
 
 function graphSettings() {
@@ -3418,9 +3543,20 @@ function graphSettings() {
   return {M:Number(valueOf('cM')),efConstruction:Number(valueOf('cConstruction')),seed:Number(valueOf('cSeed'))};
 }
 
+function showPendingBuild() {
+  const pending=pendingBuilds.get(currentCollection?.instanceId);
+  el('cBuild').disabled=!!pending;
+  el('cBuildProgress').hidden=!pending;
+  if (pending) {
+    el('cBuildNote').textContent='Building '+methodName(catalog,pending.type)+' for revision '+pending.revision+
+      '. You can search while it runs. Editing records will invalidate this build.';
+  }
+}
+
 async function buildIndex() {
+  if (!currentCollection || collectionPanel.inert || pendingBuilds.has(currentCollection.instanceId)) return;
+  clearCollectionOutput();
   const type=valueOf('cMethod');
-  collectionMessage('Building '+methodName(catalog,type)+'…');
   const body={...collectionVersion(),type,metric:valueOf('cMetric')};
   if (type==='hnsw') {
     Object.assign(body,graphSettings());
@@ -3436,19 +3572,41 @@ async function buildIndex() {
         throw new Error('Groups must divide the vector dimension.');
     }
   }
-  const result=await sendCollection(collectionPath()+'/indexes','POST',body);
-  await loadCollection(currentCollection.collectionId,true);
-  collectionMessage(methodName(catalog,type)+' · '+result.state+(result.message?' \u00b7 '+result.message:''),result.state!=='Ready');
+  // The POST can take minutes. Keep the query controls and collection picker
+  // usable and never apply a late build to another instance or revision.
+  const path=collectionPath()+'/indexes';
+  const active=()=>currentCollection?.instanceId===body.instanceId && currentCollection.revision===body.revision;
+  pendingBuilds.set(body.instanceId,body);
+  showPendingBuild();
+  try {
+    const result=await sendCollection(path,'POST',body);
+    if (!active()) return;
+    const state=await demoJSON(path,{cache:'no-store'});
+    if (!active()) return;
+    if (state.instanceId!==body.instanceId || state.revision!==body.revision)
+      throw new Error('Collection changed during build. Refresh to check the current indexes.');
+    showIndexes(currentCollection,state);
+    const finished=state.indexes.find(b=>b.buildId===result.buildId);
+    const message=methodName(catalog,type)+' · '+(finished?.state || result.state)+(result.message?' · '+result.message:'');
+    if (!collectionPanel.inert && !el('cStatus').textContent && valueOf('cMethod')===type)
+      collectionMessage(message,finished?.state!=='Ready');
+  } catch (error) {
+    if (active()) collectionMessage(error.message+' Refresh to check index status.',true);
+  } finally {
+    pendingBuilds.delete(body.instanceId);
+    showPendingBuild();
+  }
 }
 
 async function queryCollection(compare) {
+  if (!el('cK').checkValidity()) throw new Error('Top K must be an integer from 1 to '+catalog.maxK+'.');
   const source=Number(valueOf('cQuerySource'));
   const body={...collectionVersion(),metric:valueOf('cMetric'),k:Number(valueOf('cK'))};
   if (source) body.sourceId=source;
   else body.vector=vectorLine(valueOf('cQuery'));
   const excluded=collectionExclusion();
   if (excluded) body.excludeId=Number(excluded);
-  const category=selectedCategory(el('cFilter'));
+  const category=collectionCategory();
   if (category!==undefined) body.filter={category};
   const method=algorithm=>{
     const requireBuild=match=>{
@@ -3496,13 +3654,23 @@ async function queryCollection(compare) {
     throw Object.assign(new Error('Collection version changed.'),{code:'version_conflict'});
   const results=el('cResults');
   const rows=compare ? response.methods : [response];
-  if (response.filter?.category!==category || response.excludeId!==body.excludeId ||
-      rows.some(row=>row.status!=='error' && row.results.some(hit=>hit.id===body.excludeId ||
-        (category!==undefined && hit.category!==category))))
+  const requested=compare ? body.methods : [body];
+  if (response.metric!==body.metric || response.k!==body.k ||
+      (compare && response.collectionId!==currentCollection.collectionId) ||
+      response.filter?.category!==category || response.excludeId!==body.excludeId ||
+      !Array.isArray(rows) || rows.length!==requested.length ||
+      rows.some((row,i)=>row.algorithm!==requested[i].algorithm || (row.status==='error' ? !compare :
+        row.instanceId!==body.instanceId || row.revision!==body.revision || row.metric!==body.metric ||
+        row.k!==body.k || (requested[i].buildId && requested[i].buildId!==row.buildId) ||
+        !Array.isArray(row.results) || row.results.length>body.k ||
+        new Set(row.results.map(hit=>hit.id)).size!==row.results.length ||
+        row.results.some(hit=>!Number.isInteger(hit.id) || hit.id<1 || hit.id>currentCollection.highestId ||
+          !Number.isFinite(hit.distance) || hit.id===body.excludeId ||
+          (category!==undefined && hit.category!==category)))))
     throw new Error('Results do not match this selection. Refresh and retry.');
-  offerScan(el('cExactScan'),rows,category!==undefined);
   if (body.trace) {
-    const vector=source ? currentCollection.records.find(r=>r.id===source).vector : body.vector;
+    const vector=source ? queryRecords(currentCollection).find(r=>r.id===source)?.vector : body.vector;
+    if (!vector) throw new Error('Load the page containing this source ID before recording.');
     if (response.collectionId!==currentCollection.collectionId || response.algorithm!==body.algorithm ||
         response.metric!==body.metric || response.k!==body.k || response.vector?.length!==vector.length ||
         response.vector.some((n,i)=>Math.fround(n)!==Math.fround(vector[i])) ||
@@ -3556,6 +3724,53 @@ async function queryCollection(compare) {
     }
     results.append(line);
   }
+  collectionAccuracy(rows,compare);
+  (body.trace ? el('cReplay') : results).scrollIntoView({block:'nearest'});
+}
+
+// Use evidence from this query. Wider settings cost more and never rebuild
+// an index or silently replace the user's chosen algorithm.
+function collectionAccuracy(rows,compare) {
+  const approximate=rows.filter(r=>r.status!=='error' && !r.exact && r.eligibleCount>0);
+  const missed=approximate.filter(r=>r.missingIds?.length);
+  const selected=approximate.find(r=>r.algorithm===valueOf('cMethod'));
+  const row=missed.find(r=>r===selected) || missed[0] || selected;
+  if (!row) return;
+  const check=row.recall==null;
+  const label=methodName(catalog,row.algorithm);
+  el('cAccuracy').hidden=false;
+  el('cCheckRecall').hidden=!check || compare;
+  el('cExactScan').hidden=false;
+  el('cAccuracyHint').textContent=check
+    ? label+' is approximate. Compare with Brute Force to check for missing neighbors.'
+    : row.missingIds?.length
+      ? label+' missed '+row.missingIds.length+' of the nearest neighbors. Try a wider search or use the exact results.'
+      : label+' matched the exact results for this query.';
+  if (!row.missingIds?.length) return;
+  let field, setting, next;
+  if (row.algorithm==='hnsw') {
+    field='cEf'; setting='efSearch';
+    next=Math.min(catalog.hnswDefaults.maxBreadth,currentCollection.count,row.effectiveEfSearch*2);
+    if (next<=row.effectiveEfSearch) return;
+  } else if (row.algorithm==='ivfpq' && row.rescored<row.candidatesEvaluated) {
+    field='cShortlist'; setting='shortlist';
+    next=Math.min(row.candidatesEvaluated,row.shortlist*2);
+  } else if (row.algorithm==='ivfpq' || row.algorithm==='ivfflat') {
+    field='cProbes'; setting='probes';
+    const probes=Number(valueOf(field)), lists=Number(valueOf('cLists'));
+    if (probes>=lists) return;
+    next=Math.min(lists,probes*2);
+  } else return;
+  if (!Number.isInteger(next) || next<1) return;
+  const widen=el('cWiden');
+  widen.hidden=false;
+  widen.textContent='Try '+setting+' '+next+' and compare';
+  widen.onclick=()=>{
+    el('cMethod').value=row.algorithm;
+    el(field).value=next;
+    methodMode();
+    return collectionAction(()=>queryCollection(true));
+  };
 }
 
 el('openCollections').onclick=()=>{
@@ -3572,6 +3787,17 @@ el('newCollection').onclick=()=>{
   el('cName').focus();
 };
 el('collectionPicker').onchange=()=>collectionAction(()=>loadCollection(valueOf('collectionPicker')));
+function seekRecords(start) {
+  if (!Number.isInteger(start) || start<1 || start>currentCollection.highestId)
+    return collectionMessage('Choose a starting ID from 1 to '+currentCollection.highestId+'.',true);
+  if ((valueOf('cVectors') || valueOf('cMetadata') || valueOf('cCategory')) &&
+      !confirm('Changing pages clears the record editor. Continue?')) return;
+  return collectionAction(()=>loadCollection(currentCollection.collectionId,true,start,true));
+}
+el('cPrevious').onclick=()=>seekRecords(currentCollection.previousId);
+el('cNext').onclick=()=>seekRecords(currentCollection.nextId);
+el('cGo').onclick=()=>seekRecords(Number(valueOf('cStart')));
+el('cStart').onkeydown=e=>{if (e.key==='Enter') el('cGo').click();};
 el('refreshCollections').onclick=()=>collectionAction(()=>loadCatalog(valueOf('collectionPicker')));
 el('createCollection').onsubmit=event=>{
   event.preventDefault();
@@ -3581,7 +3807,7 @@ el('createCollection').onsubmit=event=>{
       metric:valueOf('cDefaultMetric'),source:valueOf('cSource').trim()
     });
     el('cName').value=el('cDims').value='';
-    await loadCatalog(created.collectionId);
+    await afterCollectionWrite('Created '+created.name+'.',()=>loadCatalog(created.collectionId));
   });
 };
 el('cEdit').onchange=()=>{
@@ -3596,7 +3822,16 @@ el('cEdit').onchange=()=>{
     editorMode();
   }
 };
-el('cQuerySource').onchange=el('cFilter').onchange=el('cExclude').onchange=el('cExcludeId').onchange=sourceMode;
+el('cQuerySource').onchange=el('cExclude').onchange=el('cExcludeId').onchange=sourceMode;
+el('cFilter').onchange=()=>{
+  el('cCustomCategory').value='';
+  sourceMode();
+};
+el('cCustomCategory').oninput=()=>{
+  el('cFilter').selectedIndex=0;
+  sourceMode();
+};
+el('cCheckRecall').onclick=()=>collectionAction(()=>queryCollection(true));
 el('cExactScan').onclick=()=>{
   el('cMethod').value=catalog.defaultAlgorithm;
   methodMode();
@@ -3612,7 +3847,13 @@ el('cLists').oninput=()=>{el('cProbes').max=valueOf('cLists');};
 el('cWorkspace').addEventListener('input',clearCollectionOutput);
 el('cSave').onclick=()=>collectionAction(()=>changeCollection());
 el('cDelete').onclick=()=>collectionAction(()=>changeCollection(true));
-el('cBuild').onclick=()=>collectionAction(buildIndex);
+el('cBuild').onclick=()=>buildIndex().catch(error=>collectionMessage(error.message,true));
+el('cUseScan').onclick=()=>{
+  clearCollectionOutput();
+  el('cMethod').value='bruteforce';
+  methodMode();
+  el(valueOf('cQuerySource')?'cSearch':'cQuery').focus();
+};
 el('cK').oninput=()=>{
   if (catalog.ivfpq) el('cShortlist').placeholder=Number(valueOf('cK'))*catalog.ivfpq.shortlistFactor;
 };

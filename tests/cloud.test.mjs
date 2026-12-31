@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -70,8 +70,7 @@ test('the configured SageMaker endpoint is independent of the app name', async t
 test('production build contains only a public API URL and valid JavaScript', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'vectordb-build-'));
   t.after(() => rmSync(cwd, {recursive:true, force:true}));
-  copyFileSync('index.html', join(cwd, 'index.html'));
-  execFileSync(process.execPath, [resolve('deploy/build.mjs')], {
+  execFileSync(process.execPath, [resolve('deploy/vercel/build.mjs')], {
     cwd, env:{...process.env, BACKEND_URL:'https://example.onrender.com'}
   });
   const page = readFileSync(join(cwd, 'dist/index.html'), 'utf8');
@@ -80,7 +79,7 @@ test('production build contains only a public API URL and valid JavaScript', t =
   assert.ok(!page.includes('localhost:8080'));
   assert.doesNotMatch(page, /vamana|ivfrabitq|cWorker|cCandidates|candidateCount|searchList|VECTORDB_WORKER_/i);
   new Script(page.split('<script>')[1].split('</script>')[0]);
-  const build = url => execFileSync(process.execPath, [resolve('deploy/build.mjs')], {
+  const build = url => execFileSync(process.execPath, [resolve('deploy/vercel/build.mjs')], {
     cwd, env:{...process.env,BACKEND_URL:url}, stdio:'pipe'
   });
   build('https://api.example.org:8443/');

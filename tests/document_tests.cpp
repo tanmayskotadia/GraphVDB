@@ -1,6 +1,6 @@
-#include "../document_search.h"
-#include "../document_context.h"
-#include "../document_grounding.h"
+#include "../backend/document_search.h"
+#include "../backend/document_context.h"
+#include "../backend/document_grounding.h"
 #include <iostream>
 
 using namespace retrieval;
