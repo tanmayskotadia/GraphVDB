@@ -152,6 +152,52 @@ test('3D PCA sorts the true axes, preserves full-rank distances and reports reta
   assert.deepEqual([...fit([],3).project([1,2])],[0,0,0]);
 });
 
+test('Rotating the 3D plot keeps its pivot and scale fixed',async()=>{
+  const {run}=await page();
+  const scene3D=run('scene3D');
+  const points=[{x:-2,y:0,z:1},{x:4,y:5,z:4}];
+  let scale;
+  for (const yaw of [0,-.67,1.5,Math.PI]) for (const pitch of [0,.39,-.8,1.5]) {
+    const scene=scene3D(points,800,600,{yaw,pitch,zoom:1,panX:.1,panY:-.1});
+    assert.deepEqual([...scene.pixel({x:1,y:2.5,z:2.5})],[480,240,1]);
+    // A unit offset parallel to the screen has no perspective foreshortening.
+    const offset=scene.screen([Math.cos(yaw),-Math.sin(yaw),0])[0]-480;
+    scale??=offset;
+    assert.ok(Math.abs(offset-scale)<1e-9);
+  }
+});
+
+test('3D drag batches input, eases to rest and stops immediately on reset',async()=>{
+  const {ctx,element,run}=await page();
+  const canvas=element('scatter'),camera=run('camera'),start=camera.yaw;
+  const frames=[];
+  ctx.requestAnimationFrame=fn=>frames.push(fn);
+  canvas.setPointerCapture=()=>{};
+  const pointer=clientX=>({button:0,pointerId:1,clientX,clientY:0});
+  canvas.pointerdown(pointer(0));
+  canvas.pointermove(pointer(20));
+  canvas.pointermove(pointer(60));
+  canvas.pointerup(pointer(60));
+  assert.equal(camera.yaw,start);
+  const samples=[];
+  for (let time=0;frames.length && time<500;time+=16) {
+    assert.equal(frames.length,1);
+    frames.shift()(time);
+    samples.push(camera.yaw);
+  }
+  assert.ok(samples.length>1 && samples[0]<start);
+  assert.ok(samples.every((yaw,i)=>!i || yaw<samples[i-1]));
+  assert.ok(Math.abs(camera.yaw-(start-60*.006))<1e-9);
+  assert.equal(frames.length,0);
+  canvas.pointerdown(pointer(0));
+  canvas.pointermove(pointer(-30));
+  frames.shift()(500);
+  run('resetCamera()');
+  frames.shift()(516);
+  assert.equal(camera.yaw,start);
+  assert.equal(frames.length,0);
+});
+
 test('Demo roles, keyword fallback and extra category colors follow the current configuration', async()=>{
   const {run,element}=await page();
   assert.ok(run("textToEmbedding('a').every(x=>x===demo.encoder.baseline)"));
